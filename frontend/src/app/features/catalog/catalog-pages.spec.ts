@@ -95,7 +95,25 @@ describe('catalog pages', () => {
       expect(navigate).toHaveBeenCalledWith(['/'], {
         queryParams: { category: 'cookies', q: 'choc chip', page: undefined },
       });
-      expect(root.textContent).toContain('No products match');
+      expect(root.textContent).toContain('No matching products found.');
+    });
+
+    it('says search is unavailable when a search request fails, and menu otherwise', async () => {
+      for (const [q, message] of [
+        ['fudge', 'Search is temporarily unavailable. Please try again.'],
+        ['', 'We could not load the menu.'],
+      ]) {
+        const fixture = TestBed.createComponent(CatalogPage);
+        fixture.componentRef.setInput('q', q);
+        await settle();
+        http.expectOne('/api/v1/categories').flush([]);
+        http
+          .expectOne((r) => r.url === '/api/v1/products')
+          .flush('down', { status: 500, statusText: 'Error' });
+        await fixture.whenStable();
+        expect((fixture.nativeElement as HTMLElement).textContent).toContain(message);
+        fixture.destroy();
+      }
     });
 
     it('renders product names as text, never as HTML', async () => {

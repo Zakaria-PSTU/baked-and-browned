@@ -4,59 +4,67 @@
   [class.bg-stone-50]="isAdminRoute()"
   [class.text-stone-900]="isAdminRoute()"
 >
-  <header
-    class="border-b bg-white"
-    [class.border-line]="!isAdminRoute()"
-    [class.border-stone-200]="isAdminRoute()"
-  >
-    <div class="bb-shell-bar mx-auto flex max-w-6xl items-center justify-between px-4 py-4">
-      <a routerLink="/" class="bb-wordmark text-xl font-semibold tracking-tight">{{ brandName }}</a>
-      <nav aria-label="Account" class="flex items-center gap-4 text-sm">
-        <a
-          routerLink="/cart"
-          routerLinkActive="font-semibold"
-          class="hover:underline"
-          data-testid="cart-link"
-          >Cart
-          @if (cartCount() > 0) {
-            <span
-              class="bb-badge ml-1 rounded-full px-2 py-0.5 text-xs text-white"
-              [class.bg-amber-800]="isAdminRoute()"
-              >{{ cartCount() }}</span
-            >
-          }
-        </a>
-        @if (user(); as u) {
-          @if (isAdmin()) {
-            <a routerLink="/admin" routerLinkActive="font-semibold" class="hover:underline"
-              >Dashboard</a
-            >
-          }
+  @if (isAdminRoute()) {
+    <header
+      class="border-b bg-white"
+      [class.border-line]="!isAdminRoute()"
+      [class.border-stone-200]="isAdminRoute()"
+    >
+      <div class="bb-shell-bar mx-auto flex max-w-6xl items-center justify-between px-4 py-4">
+        <a routerLink="/" class="bb-wordmark text-xl font-semibold tracking-tight">{{
+          brandName
+        }}</a>
+        <nav aria-label="Account" class="flex items-center gap-4 text-sm">
           <a
-            routerLink="/orders"
+            routerLink="/cart"
             routerLinkActive="font-semibold"
-            [routerLinkActiveOptions]="{ exact: true }"
             class="hover:underline"
-            >My orders</a
-          >
-          <a routerLink="/account" routerLinkActive="font-semibold" class="hover:underline">{{
-            u.fullName
-          }}</a>
-          <button type="button" class="hover:underline" (click)="logout()">Log out</button>
-        } @else {
-          <a routerLink="/login" routerLinkActive="font-semibold" class="hover:underline">Log in</a>
-          <a
-            routerLink="/register"
-            class="bb-nav-cta rounded-md px-3 py-1.5 font-medium"
-            [class.bg-amber-800]="isAdminRoute()"
-            [class.text-white]="isAdminRoute()"
-            [class.hover:bg-amber-900]="isAdminRoute()"
-            >Register</a
-          >
-        }
-      </nav>
-    </div>
-  </header>
+            data-testid="cart-link"
+            >Cart
+            @if (cartCount() > 0) {
+              <span
+                class="bb-badge ml-1 rounded-full px-2 py-0.5 text-xs text-white"
+                [class.bg-amber-800]="isAdminRoute()"
+                >{{ cartCount() }}</span
+              >
+            }
+          </a>
+          @if (user(); as u) {
+            @if (isAdmin()) {
+              <a routerLink="/admin" routerLinkActive="font-semibold" class="hover:underline"
+                >Dashboard</a
+              >
+            }
+            <a
+              routerLink="/orders"
+              routerLinkActive="font-semibold"
+              [routerLinkActiveOptions]="{ exact: true }"
+              class="hover:underline"
+              >My orders</a
+            >
+            <a routerLink="/account" routerLinkActive="font-semibold" class="hover:underline">{{
+              u.fullName
+            }}</a>
+            <button type="button" class="hover:underline" (click)="logout()">Log out</button>
+          } @else {
+            <a routerLink="/login" routerLinkActive="font-semibold" class="hover:underline"
+              >Log in</a
+            >
+            <a
+              routerLink="/register"
+              class="bb-nav-cta rounded-md px-3 py-1.5 font-medium"
+              [class.bg-amber-800]="isAdminRoute()"
+              [class.text-white]="isAdminRoute()"
+              [class.hover:bg-amber-900]="isAdminRoute()"
+              >Register</a
+            >
+          }
+        </nav>
+      </div>
+    </header>
+  } @else {
+    <bb-site-header (logoutRequested)="logout()" />
+  }
   <main class="mx-auto max-w-6xl px-4 py-8">
     @if (adminAccessRemoved()) {
       <div

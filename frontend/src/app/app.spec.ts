@@ -6,12 +6,33 @@ import { Router, provideRouter } from '@angular/router';
 import { App } from './app';
 import { AdminAccess } from './core/auth/admin-access';
 import { AuthSession } from './core/auth/auth-session';
+import { CatalogApi } from './features/catalog/catalog-api';
+import { of } from 'rxjs';
+
+/** The header loads categories. An empty, immediate answer keeps these shell tests settled. */
+const categoriesStub = { provide: CatalogApi, useValue: { categories: () => of([]) } };
+
+/** The storefront keeps account actions behind one control; admin screens show them directly. */
+async function openAccountMenu(fixture: {
+  nativeElement: unknown;
+  whenStable(): Promise<unknown>;
+}) {
+  (fixture.nativeElement as HTMLElement)
+    .querySelector<HTMLButtonElement>('button[aria-label="Account menu"]')
+    ?.click();
+  await fixture.whenStable();
+}
 
 describe('App', () => {
   beforeEach(async () => {
     await TestBed.configureTestingModule({
       imports: [App],
-      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting()],
+      providers: [
+        categoriesStub,
+        provideRouter([]),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+      ],
     }).compileComponents();
   });
 
@@ -38,6 +59,7 @@ describe('App', () => {
   it('offers log in and registration when signed out', async () => {
     const fixture = TestBed.createComponent(App);
     await fixture.whenStable();
+    await openAccountMenu(fixture);
     const nav = (fixture.nativeElement as HTMLElement).querySelector('nav');
     expect(nav?.textContent).toContain('Log in');
     expect(nav?.textContent).toContain('Register');
@@ -52,6 +74,7 @@ describe('App', () => {
     });
     const fixture = TestBed.createComponent(App);
     await fixture.whenStable();
+    await openAccountMenu(fixture);
     const nav = (fixture.nativeElement as HTMLElement).querySelector('nav');
     expect(nav?.textContent).toContain('<img src=x onerror=alert(1)>');
     expect(nav?.querySelector('img')).toBeNull();
@@ -79,6 +102,7 @@ describe('App, after admin access is removed (F-2)', () => {
     await TestBed.configureTestingModule({
       imports: [App],
       providers: [
+        categoriesStub,
         provideRouter([
           { path: 'admin', component: AdminStubPage },
           { path: '', component: ShopStubPage },
@@ -95,6 +119,7 @@ describe('App, after admin access is removed (F-2)', () => {
     await TestBed.inject(Router).navigateByUrl(url);
     await fixture.whenStable();
     const root = fixture.nativeElement as HTMLElement;
+    await openAccountMenu(fixture);
     expect(root.querySelector('nav a[href="/admin"]')).not.toBeNull();
 
     TestBed.inject(AdminAccess).confirmAfterForbidden().subscribe();
