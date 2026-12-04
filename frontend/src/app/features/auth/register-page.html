@@ -1,10 +1,10 @@
 <section class="mx-auto max-w-md">
-  <h1 class="text-2xl font-semibold tracking-tight">Create an account</h1>
-  <p class="mt-1 text-sm text-stone-600">You need an account to order. We deliver within Dhaka.</p>
+  <h1 class="bb-heading">Create an account</h1>
+  <p class="mt-1 text-sm text-muted">You need an account to order. We deliver within Dhaka.</p>
 
   <form class="mt-6 space-y-4" [formGroup]="form" (ngSubmit)="submit()" novalidate>
     @if (error(); as message) {
-      <p class="rounded-md bg-red-50 px-3 py-2 text-sm text-red-800" role="alert">{{ message }}</p>
+      <p class="bb-alert bb-alert-error" role="alert">{{ message }}</p>
     }
 
     <div>
@@ -14,7 +14,7 @@
         type="text"
         formControlName="fullName"
         autocomplete="name"
-        class="mt-1 w-full rounded-md border border-stone-300 px-3 py-2"
+        class="mt-1 w-full bb-field"
         [attr.aria-invalid]="showError('fullName')"
         aria-describedby="fullName-error"
       />
@@ -33,7 +33,7 @@
         formControlName="phone"
         autocomplete="tel"
         placeholder="01712345678"
-        class="mt-1 w-full rounded-md border border-stone-300 px-3 py-2"
+        class="mt-1 w-full bb-field"
         [attr.aria-invalid]="showError('phone')"
         aria-describedby="phone-error"
       />
@@ -46,14 +46,14 @@
 
     <div>
       <label for="email" class="block text-sm font-medium">
-        Email <span class="font-normal text-stone-500">(optional)</span>
+        Email <span class="font-normal text-muted">(optional)</span>
       </label>
       <input
         id="email"
         type="email"
         formControlName="email"
         autocomplete="email"
-        class="mt-1 w-full rounded-md border border-stone-300 px-3 py-2"
+        class="mt-1 w-full bb-field"
         [attr.aria-invalid]="showError('email')"
         aria-describedby="email-error"
       />
@@ -69,7 +69,7 @@
         type="password"
         formControlName="password"
         autocomplete="new-password"
-        class="mt-1 w-full rounded-md border border-stone-300 px-3 py-2"
+        class="mt-1 w-full bb-field"
         [attr.aria-invalid]="showError('password')"
         aria-describedby="password-help"
       />
@@ -85,7 +85,7 @@
         type="password"
         formControlName="confirmPassword"
         autocomplete="new-password"
-        class="mt-1 w-full rounded-md border border-stone-300 px-3 py-2"
+        class="mt-1 w-full bb-field"
         [attr.aria-invalid]="
           form.hasError('passwordsDiffer') && form.controls.confirmPassword.touched
         "
@@ -98,17 +98,13 @@
       }
     </div>
 
-    <button
-      type="submit"
-      class="w-full rounded-md bg-amber-800 px-4 py-2 font-medium text-white hover:bg-amber-900 disabled:opacity-60"
-      [disabled]="submitting()"
-    >
+    <button type="submit" class="w-full bb-btn bb-btn-solid" [disabled]="submitting()">
       {{ submitting() ? 'Creating account…' : 'Create account' }}
     </button>
   </form>
 
-  <p class="mt-6 text-sm text-stone-600">
+  <p class="mt-6 text-sm text-muted">
     Already have an account?
-    <a routerLink="/login" class="font-medium text-amber-800 underline">Log in</a>
+    <a routerLink="/login" class="bb-link font-medium">Log in</a>
   </p>
 </section>

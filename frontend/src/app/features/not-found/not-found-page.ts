@@ -6,9 +6,9 @@ import { RouterLink } from '@angular/router';
   imports: [RouterLink],
   template: `
     <section class="py-12 text-center">
-      <h1 class="text-2xl font-semibold tracking-tight">Page not found</h1>
-      <p class="mt-3 text-stone-600">
-        <a routerLink="/" class="font-medium text-amber-800 underline">Back to the home page</a>
+      <h1 class="bb-heading">Page not found</h1>
+      <p class="mt-3 text-muted">
+        <a routerLink="/" class="bb-link font-medium">Back to the home page</a>
       </p>
     </section>
   `,

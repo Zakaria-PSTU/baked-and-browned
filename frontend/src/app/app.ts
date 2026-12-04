@@ -33,6 +33,9 @@ export class App {
     { initialValue: this.router.url },
   );
 
+  /** Display only: admin screens keep their own look, so storefront styling is left off them. */
+  protected readonly isAdminRoute = computed(() => this.url().startsWith('/admin'));
+
   /**
    * F-2: the admin page on screen was opened before this user's admin access was removed. It stays
    * visible but read-only, under an inline message, until the user leaves it.
