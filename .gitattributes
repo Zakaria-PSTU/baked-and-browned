@@ -10,3 +10,5 @@
 *.png binary
 *.jpg binary
 *.jar binary
+*.mp4 binary
+*.webp binary

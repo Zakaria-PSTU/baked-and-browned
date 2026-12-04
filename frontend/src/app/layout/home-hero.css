@@ -1,0 +1,64 @@
+/* The height is fixed by the viewport alone, so nothing moves when the media arrives. */
+.hero {
+  height: max(16rem, 69vw);
+}
+.hero-media {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: var(--hero-focus-narrow);
+}
+
+/*
+ * Targeted shading, not a veil over the whole picture: behind the words, and (from the tablet
+ * width) behind the transparent header. Strengths were set against the video's brightest frames.
+ */
+.hero-shade {
+  background: linear-gradient(
+    to right,
+    rgb(0 0 0 / 0.62) 0%,
+    rgb(0 0 0 / 0.56) 50%,
+    rgb(0 0 0 / 0) 82%
+  );
+}
+
+.hero-title {
+  font-size: clamp(1.5rem, 7vw, 2rem);
+  font-weight: 300;
+  line-height: 1.18;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.hero :focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px rgb(0 0 0 / 0.7);
+}
+
+@media (width >= 48rem) {
+  .hero {
+    height: clamp(30rem, 49.3vw, calc(100svh - 2.75rem));
+  }
+  .hero-media {
+    object-position: var(--hero-focus-wide);
+  }
+  .hero-shade {
+    background:
+      linear-gradient(
+        to bottom,
+        rgb(0 0 0 / 0.62) 0,
+        rgb(0 0 0 / 0.58) 5.75rem,
+        rgb(0 0 0 / 0) 10rem
+      ),
+      linear-gradient(to right, rgb(0 0 0 / 0.6) 0%, rgb(0 0 0 / 0.52) 38%, rgb(0 0 0 / 0) 64%);
+  }
+  /* Keeps the words clear of the header that overlays the top of the hero. */
+  .hero-content {
+    padding-top: 5.625rem;
+  }
+  .hero-title {
+    font-size: clamp(2.5rem, 4.3vw, 4rem);
+  }
+}

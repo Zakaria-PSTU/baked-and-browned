@@ -1,11 +1,14 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   ElementRef,
+  afterNextRender,
   computed,
   inject,
   output,
   signal,
+  viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { NavigationEnd, Router, RouterLink } from '@angular/router';
@@ -13,10 +16,12 @@ import { filter, map } from 'rxjs';
 import { AuthSession } from '../core/auth/auth-session';
 import { CartStore } from '../features/cart/cart-store';
 import { AnnouncementBar } from './announcement-bar';
+import { mediaQuery } from './media-query';
 import { MobileDrawer } from './mobile-drawer';
 import { SearchPanel } from './search-panel';
 import { StorefrontCategories } from './storefront-categories';
 import { primaryNavLinks, visibleSupportChannels } from './storefront-config';
+import { CatalogueLink, StorefrontView } from './storefront-view';
 
 /** The one disclosure that can be open at a time (the mobile drawer is separate). */
 type Panel = 'menu' | 'search' | 'account' | 'help';
@@ -26,16 +31,19 @@ type Panel = 'menu' | 'search' | 'account' | 'help';
  * (utilities and wordmark, then a single-line category row); one compact row below it, with the
  * drawer. The account and help actions are disclosures: a button that shows a short list.
  *
- * The header is solid white in F2. `data-header-mode` marks the presentation boundary that F3 will
- * use for the transparent hero header and the scrolled state.
+ * On the hero view the header is sticky. From the tablet width it starts transparent over the hero
+ * and turns solid once it reaches the top, or while a menu is open. `data-header-mode` says which.
+ * Everywhere else, and on phones, it is solid white.
  */
 @Component({
   selector: 'bb-site-header',
-  imports: [RouterLink, AnnouncementBar, SearchPanel, MobileDrawer],
+  imports: [RouterLink, AnnouncementBar, SearchPanel, MobileDrawer, CatalogueLink],
   templateUrl: './site-header.html',
+  styleUrl: './site-header.css',
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
-    class: 'relative block',
+    // No box of its own, so the sticky wrapper can stay for the whole page.
+    class: 'contents',
     '(document:click)': 'onDocumentClick($event)',
     '(document:keydown.escape)': 'onEscape()',
   },
@@ -57,6 +65,21 @@ export class SiteHeader {
 
   protected readonly openPanel = signal<Panel | null>(null);
   protected readonly drawerOpen = signal(false);
+
+  private readonly view = inject(StorefrontView);
+  protected readonly heroView = this.view.isHeroView;
+  private readonly wide = mediaQuery('(min-width: 48rem)', true);
+  private readonly scrollMarker = viewChild.required<ElementRef<HTMLElement>>('scrollMarker');
+  protected readonly scrolled = signal(false);
+
+  protected readonly transparent = computed(
+    () =>
+      this.heroView() &&
+      this.wide() &&
+      !this.scrolled() &&
+      this.openPanel() === null &&
+      !this.drawerOpen(),
+  );
 
   /** The control that opened the current overlay; focus returns to it when the overlay closes. */
   private restoreTarget: HTMLElement | null = null;
@@ -104,6 +127,24 @@ export class SiteHeader {
         takeUntilDestroyed(),
       )
       .subscribe(() => this.closeAll());
+
+    // Watching a marker avoids running change detection on every scroll.
+    let observer: IntersectionObserver | undefined;
+    afterNextRender(() => {
+      if (!('IntersectionObserver' in window)) return;
+      observer = new IntersectionObserver((entries) =>
+        this.scrolled.set(!(entries.at(-1)?.isIntersecting ?? true)),
+      );
+      observer.observe(this.scrollMarker().nativeElement);
+    });
+    inject(DestroyRef).onDestroy(() => observer?.disconnect());
+  }
+
+  /** On the hero view the wordmark's link goes nowhere new, so it returns to the top instead. */
+  protected onWordmark(): void {
+    if (this.heroView()) {
+      this.view.scrollToTop();
+    }
   }
 
   protected toggle(panel: Panel, event: Event): void {

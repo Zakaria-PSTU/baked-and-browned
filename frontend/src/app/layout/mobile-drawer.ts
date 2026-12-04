@@ -13,6 +13,7 @@ import {
 import { RouterLink } from '@angular/router';
 import { StorefrontCategories } from './storefront-categories';
 import { visibleSupportChannels } from './storefront-config';
+import { CatalogueLink } from './storefront-view';
 
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -24,7 +25,7 @@ const FOCUSABLE =
  */
 @Component({
   selector: 'bb-mobile-drawer',
-  imports: [RouterLink],
+  imports: [RouterLink, CatalogueLink],
   template: `
     <div class="fixed inset-0 z-50 bg-black/40" aria-hidden="true" (click)="close()"></div>
     <div
@@ -70,7 +71,8 @@ const FOCUSABLE =
           <ul class="mt-2 text-base">
             <li>
               <a
-                routerLink="/"
+                bbCatalogueLink
+                href="/"
                 (click)="close()"
                 class="flex min-h-11 items-center border-b border-line"
                 [attr.aria-current]="!activeCategory() ? 'page' : null"
