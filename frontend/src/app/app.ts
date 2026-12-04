@@ -6,10 +6,11 @@ import { AdminAccess } from './core/auth/admin-access';
 import { AuthService } from './core/auth/auth.service';
 import { AuthSession } from './core/auth/auth-session';
 import { CartStore } from './features/cart/cart-store';
+import { SiteHeader } from './layout/site-header';
 
 @Component({
   selector: 'bb-root',
-  imports: [RouterOutlet, RouterLink, RouterLinkActive],
+  imports: [RouterOutlet, RouterLink, RouterLinkActive, SiteHeader],
   templateUrl: './app.html',
   styleUrl: './app.css',
   changeDetection: ChangeDetectionStrategy.OnPush,

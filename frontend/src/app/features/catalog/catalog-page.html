@@ -23,7 +23,7 @@
       [attr.aria-current]="!category() ? 'page' : null"
       >All</a
     >
-    @for (c of categories.value() ?? []; track c.id) {
+    @for (c of categories.error() ? [] : (categories.value() ?? []); track c.id) {
       <a
         routerLink="/"
         [queryParams]="{ category: c.slug, q: q() }"
@@ -37,12 +37,16 @@
 
   @if (products.error()) {
     <p class="mt-8 bb-alert bb-alert-error" role="alert">
-      We could not load the menu. Please try again in a moment.
+      @if (q()) {
+        Search is temporarily unavailable. Please try again.
+      } @else {
+        We could not load the menu. Please try again in a moment.
+      }
     </p>
   } @else if (products.hasValue()) {
     @let result = products.value();
     @if (result.content.length === 0) {
-      <p class="mt-8 text-muted">No products match. Try another search or category.</p>
+      <p class="mt-8 text-muted">No matching products found.</p>
     } @else {
       <ul class="mt-6 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
         @for (p of result.content; track p.id) {
