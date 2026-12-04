@@ -1,5 +1,7 @@
 <section>
-  <h1 class="bb-heading">Our menu</h1>
+  <h1 id="catalogue" tabindex="-1" class="scroll-mt-[4.75rem] bb-heading md:scroll-mt-28">
+    Our menu
+  </h1>
 
   <form class="mt-4 flex gap-2" role="search" [formGroup]="searchForm" (ngSubmit)="submitSearch()">
     <label for="catalog-search" class="sr-only">Search products</label>
@@ -18,6 +20,7 @@
     <a
       routerLink="/"
       [queryParams]="{ q: q() }"
+      (click)="showAll($event)"
       class="bb-chip"
       [class.bb-chip-active]="!category()"
       [attr.aria-current]="!category() ? 'page' : null"

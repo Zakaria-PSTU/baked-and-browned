@@ -2,6 +2,7 @@ import { ChangeDetectionStrategy, Component, computed, effect, inject, input } f
 import { rxResource } from '@angular/core/rxjs-interop';
 import { FormControl, FormGroup, ReactiveFormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
+import { StorefrontView, isPlainClick } from '../../layout/storefront-view';
 import { BdtPipe } from '../../shared/bdt.pipe';
 import { CatalogApi, PAGE_SIZE } from './catalog-api';
 
@@ -18,6 +19,7 @@ import { CatalogApi, PAGE_SIZE } from './catalog-api';
 export class CatalogPage {
   private readonly api = inject(CatalogApi);
   private readonly router = inject(Router);
+  private readonly storefrontView = inject(StorefrontView);
 
   readonly category = input<string | undefined>();
   readonly q = input<string | undefined>();
@@ -54,7 +56,17 @@ export class CatalogPage {
     void this.navigate({ category: this.category(), q: q || undefined, page: undefined });
   }
 
+  /** "All" with no search brings the hero back above the list. */
+  protected showAll(event: MouseEvent): void {
+    if (isPlainClick(event) && !this.q()) {
+      this.storefrontView.keepCatalogueInView();
+    }
+  }
+
   protected goToPage(page: number): void {
+    if (page <= 0 && !this.category() && !this.q()) {
+      this.storefrontView.keepCatalogueInView();
+    }
     void this.navigate({
       category: this.category(),
       q: this.q(),

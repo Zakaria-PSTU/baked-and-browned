@@ -65,7 +65,18 @@
   } @else {
     <bb-site-header (logoutRequested)="logout()" />
   }
-  <main class="mx-auto max-w-6xl px-4 py-8">
+  @if (showHero()) {
+    <bb-home-hero />
+  }
+  <!--
+    The extra space below lets a page's last controls scroll clear of the back-to-top button. On the
+    hero view the page also stays tall enough for the catalogue to scroll to the top.
+  -->
+  <main
+    class="mx-auto max-w-6xl px-4 py-8"
+    [class.pb-24]="!isAdminRoute()"
+    [class.min-h-svh]="showHero()"
+  >
     @if (adminAccessRemoved()) {
       <div
         role="alert"
@@ -88,4 +99,7 @@
       <router-outlet />
     </div>
   </main>
+  @if (!isAdminRoute()) {
+    <bb-back-to-top />
+  }
 </div>

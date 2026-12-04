@@ -1,117 +1,30 @@
 <bb-announcement-bar />
 
-<header
-  class="relative border-b border-line bg-white"
-  data-testid="site-header"
-  data-header-mode="solid"
->
-  <div
-    class="mx-auto grid max-w-6xl grid-cols-[5.5rem_1fr_5.5rem] items-center px-2 md:grid-cols-[1fr_auto_1fr] md:px-6"
+<!-- Once this leaves the screen the header has reached the top and turns solid. -->
+<div #scrollMarker class="-mb-px h-px" aria-hidden="true"></div>
+
+<!--
+  On the hero view this wrapper is sticky. From the tablet width it has no height, so the header
+  lies over the top of the hero and nothing moves when it changes from transparent to solid.
+-->
+<div [class.bb-header-stick]="heroView()">
+  <header
+    class="relative border-b border-line bg-white"
+    [class.bb-header-stuck]="heroView() && scrolled()"
+    data-testid="site-header"
+    [attr.data-header-mode]="transparent() ? 'transparent' : 'solid'"
   >
-    <div class="flex items-center justify-start">
-      <button
-        type="button"
-        class="inline-flex min-h-11 min-w-11 items-center justify-center md:hidden"
-        aria-label="Open menu"
-        aria-controls="mobile-drawer"
-        [attr.aria-expanded]="drawerOpen()"
-        (click)="openDrawer($event)"
-      >
-        <svg
-          aria-hidden="true"
-          width="22"
-          height="22"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.5"
-        >
-          <path d="M3 7h18M3 12h18M3 17h18" />
-        </svg>
-      </button>
-
-      @if (supportChannels.length > 0) {
-        <div class="relative hidden md:block" data-overlay="help">
-          <button
-            type="button"
-            class="inline-flex min-h-11 min-w-11 items-center text-sm hover:underline"
-            aria-controls="help-menu"
-            [attr.aria-expanded]="openPanel() === 'help'"
-            (click)="toggle('help', $event)"
-          >
-            Help
-          </button>
-          @if (openPanel() === 'help') {
-            <ul
-              id="help-menu"
-              class="absolute top-full left-0 z-50 w-56 border border-line bg-white py-1 text-sm"
-            >
-              @for (channel of supportChannels; track channel.id) {
-                <li>
-                  @if (channel.external) {
-                    <a
-                      [href]="channel.href"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      (click)="close(false)"
-                      class="flex min-h-11 items-center px-4 hover:underline"
-                      >{{ channel.label }}</a
-                    >
-                  } @else {
-                    <a
-                      [routerLink]="channel.href"
-                      (click)="close(false)"
-                      class="flex min-h-11 items-center px-4 hover:underline"
-                      >{{ channel.label }}</a
-                    >
-                  }
-                </li>
-              }
-            </ul>
-          }
-        </div>
-      }
-    </div>
-
-    <!-- Not `bb-wordmark`: that unlayered F1 rule would override the narrow-width sizes. -->
-    <a
-      routerLink="/"
-      data-wordmark
-      class="inline-flex min-h-11 items-center justify-self-center text-[length:clamp(0.75rem,3.6vw,0.95rem)] font-medium tracking-[0.06em] whitespace-nowrap uppercase sm:tracking-[0.12em] md:text-lg md:tracking-[0.16em]"
-      >{{ brandName }}</a
+    <div
+      class="mx-auto grid max-w-6xl grid-cols-[5.5rem_1fr_5.5rem] items-center px-2 md:grid-cols-[1fr_auto_1fr] md:px-6"
     >
-
-    <div class="flex items-center justify-end">
-      <button
-        type="button"
-        class="inline-flex min-h-11 min-w-11 items-center justify-center"
-        aria-label="Search"
-        aria-controls="site-search"
-        [attr.aria-expanded]="openPanel() === 'search'"
-        (click)="toggle('search', $event)"
-      >
-        <svg
-          aria-hidden="true"
-          width="22"
-          height="22"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.5"
-        >
-          <circle cx="11" cy="11" r="6.5" />
-          <path d="M20 20l-4.2-4.2" />
-        </svg>
-      </button>
-
-      <div class="relative hidden md:block" data-overlay="account">
+      <div class="flex items-center justify-start">
         <button
           type="button"
-          class="inline-flex min-h-11 min-w-11 items-center justify-center"
-          aria-label="Account menu"
-          aria-controls="account-menu"
-          [attr.aria-expanded]="openPanel() === 'account'"
-          (click)="toggle('account', $event)"
+          class="inline-flex min-h-11 min-w-11 items-center justify-center md:hidden"
+          aria-label="Open menu"
+          aria-controls="mobile-drawer"
+          [attr.aria-expanded]="drawerOpen()"
+          (click)="openDrawer($event)"
         >
           <svg
             aria-hidden="true"
@@ -122,237 +35,343 @@
             stroke="currentColor"
             stroke-width="1.5"
           >
-            <circle cx="12" cy="8.5" r="4" />
-            <path d="M4.5 20.5c1.2-3.6 4-5.5 7.5-5.5s6.3 1.9 7.5 5.5" />
+            <path d="M3 7h18M3 12h18M3 17h18" />
           </svg>
         </button>
-        @if (openPanel() === 'account') {
-          <nav
-            id="account-menu"
-            aria-label="Account"
-            data-testid="account-menu"
-            class="absolute top-full right-0 z-50 w-56 border border-line bg-white py-1 text-left text-sm"
-          >
-            @if (user(); as u) {
-              <p class="truncate border-b border-line px-4 py-2 text-muted">{{ u.fullName }}</p>
-              @if (isAdmin()) {
-                <a
-                  routerLink="/admin"
-                  (click)="close(false)"
-                  class="flex min-h-11 items-center px-4 hover:underline"
-                  >Dashboard</a
-                >
-              }
-              <a
-                routerLink="/account"
-                (click)="close(false)"
-                class="flex min-h-11 items-center px-4 hover:underline"
-                >My Account</a
+
+        @if (supportChannels.length > 0) {
+          <div class="relative hidden md:block" data-overlay="help">
+            <button
+              type="button"
+              class="inline-flex min-h-11 min-w-11 items-center text-sm hover:underline"
+              aria-controls="help-menu"
+              [attr.aria-expanded]="openPanel() === 'help'"
+              (click)="toggle('help', $event)"
+            >
+              Help
+            </button>
+            @if (openPanel() === 'help') {
+              <ul
+                id="help-menu"
+                class="absolute top-full left-0 z-50 w-56 border border-line bg-white py-1 text-sm"
               >
-              <a
-                routerLink="/orders"
-                (click)="close(false)"
-                class="flex min-h-11 items-center px-4 hover:underline"
-                >My Orders</a
-              >
-              <button
-                type="button"
-                class="flex min-h-11 w-full items-center px-4 text-left hover:underline"
-                (click)="logout()"
-              >
-                Log out
-              </button>
-            } @else {
-              <a
-                routerLink="/login"
-                (click)="close(false)"
-                class="flex min-h-11 items-center px-4 hover:underline"
-                >Log in</a
-              >
-              <a
-                routerLink="/register"
-                (click)="close(false)"
-                class="flex min-h-11 items-center px-4 hover:underline"
-                >Register</a
-              >
+                @for (channel of supportChannels; track channel.id) {
+                  <li>
+                    @if (channel.external) {
+                      <a
+                        [href]="channel.href"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        (click)="close(false)"
+                        class="flex min-h-11 items-center px-4 hover:underline"
+                        >{{ channel.label }}</a
+                      >
+                    } @else {
+                      <a
+                        [routerLink]="channel.href"
+                        (click)="close(false)"
+                        class="flex min-h-11 items-center px-4 hover:underline"
+                        >{{ channel.label }}</a
+                      >
+                    }
+                  </li>
+                }
+              </ul>
             }
-          </nav>
+          </div>
         }
       </div>
 
+      <!-- Not `bb-wordmark`: that unlayered F1 rule would override the narrow-width sizes. -->
       <a
-        routerLink="/cart"
-        data-testid="cart-link"
-        class="relative inline-flex min-h-11 min-w-11 items-center justify-center"
-        [attr.aria-label]="cartLabel()"
+        routerLink="/"
+        (click)="onWordmark()"
+        data-wordmark
+        class="inline-flex min-h-11 items-center justify-self-center text-[length:clamp(0.75rem,3.6vw,0.95rem)] font-medium tracking-[0.06em] whitespace-nowrap uppercase sm:tracking-[0.12em] md:text-lg md:tracking-[0.16em]"
+        >{{ brandName }}</a
       >
-        <svg
-          aria-hidden="true"
-          width="22"
-          height="22"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.5"
-        >
-          <path d="M5 8h14l-1 12H6L5 8z" />
-          <path d="M9 8V6.5a3 3 0 016 0V8" />
-        </svg>
-        @if (cartCount() > 0) {
-          <span
-            class="bb-badge absolute top-1 right-0 rounded-full bg-ink px-1.5 py-0.5 text-[11px] leading-none text-white"
-            >{{ cartCount() }}</span
-          >
-        }
-      </a>
-    </div>
-  </div>
 
-  @if (openPanel() === 'search') {
-    <bb-search-panel (closed)="close(true)" />
-  }
-
-  <nav
-    aria-label="Shop categories"
-    class="relative hidden border-t border-line md:block"
-    data-testid="category-nav"
-  >
-    <ul
-      class="mx-auto flex max-w-6xl flex-nowrap items-center justify-center gap-x-6 px-4 text-xs font-medium tracking-[0.14em] whitespace-nowrap uppercase lg:gap-x-12"
-    >
-      @if (storefront.categories.error()) {
-        <li role="alert" class="tracking-normal normal-case">
-          Categories could not be loaded. Please try again.
-          <button type="button" class="min-h-11 min-w-11 underline" (click)="storefront.reload()">
-            Try again
-          </button>
-        </li>
-      } @else if (storefront.categories.hasValue()) {
-        @for (link of primaryLinks(); track link.slug) {
-          <li>
-            <a
-              [routerLink]="['/']"
-              [queryParams]="{ category: link.slug }"
-              class="inline-flex min-h-11 min-w-11 items-center justify-center border-b-2 border-transparent"
-              [class.border-ink]="activeCategory() === link.slug"
-              [attr.aria-current]="activeCategory() === link.slug ? 'page' : null"
-              >{{ link.label }}</a
-            >
-          </li>
-        }
-        @if (storefront.categories.value().length === 0) {
-          <li class="tracking-normal text-muted normal-case">Our menu is currently unavailable.</li>
-        }
-      } @else {
-        <li class="tracking-normal text-muted normal-case" aria-live="polite">
-          Loading categories…
-        </li>
-      }
-      <li>
+      <div class="flex items-center justify-end">
         <button
           type="button"
-          class="inline-flex min-h-11 items-center gap-1 border-b-2 border-transparent uppercase"
-          aria-controls="collections-panel"
-          [attr.aria-expanded]="openPanel() === 'menu'"
-          [class.border-ink]="openPanel() === 'menu' || activeInCollections()"
-          (click)="toggle('menu', $event)"
+          class="inline-flex min-h-11 min-w-11 items-center justify-center"
+          aria-label="Search"
+          aria-controls="site-search"
+          [attr.aria-expanded]="openPanel() === 'search'"
+          (click)="toggle('search', $event)"
         >
-          Collections
           <svg
             aria-hidden="true"
-            width="12"
-            height="12"
-            viewBox="0 0 12 12"
+            width="22"
+            height="22"
+            viewBox="0 0 24 24"
             fill="none"
             stroke="currentColor"
             stroke-width="1.5"
           >
-            <path d="M2 4l4 4 4-4" />
+            <circle cx="11" cy="11" r="6.5" />
+            <path d="M20 20l-4.2-4.2" />
           </svg>
         </button>
-      </li>
-      <li>
-        <a
-          routerLink="/"
-          class="inline-flex min-h-11 min-w-11 items-center justify-center border-b-2 border-transparent"
-          [class.border-ink]="allActive()"
-          [attr.aria-current]="allActive() ? 'page' : null"
-          >Menu</a
-        >
-      </li>
-    </ul>
 
-    @if (openPanel() === 'menu') {
-      <div
-        id="collections-panel"
-        data-testid="mega-menu"
-        class="absolute inset-x-0 top-full z-40 border-b border-line bg-white"
-      >
-        <div class="mx-auto grid max-w-6xl gap-8 px-6 py-8 md:grid-cols-[14rem_1fr]">
-          <div>
-            <h2 class="text-xs font-medium tracking-[0.14em] text-muted uppercase">
-              SHOP BY CATEGORY
-            </h2>
-            <ul class="mt-3 text-sm">
-              <li>
-                <a
-                  routerLink="/"
-                  (click)="close(false)"
-                  class="flex min-h-11 items-center justify-between border-b border-line"
-                  >All products</a
-                >
-              </li>
-              @if (!storefront.categories.error() && storefront.categories.hasValue()) {
-                @for (c of storefront.categories.value(); track c.id) {
-                  <li>
-                    <a
-                      [routerLink]="['/']"
-                      [queryParams]="{ category: c.slug }"
-                      (click)="close(false)"
-                      class="flex min-h-11 items-center justify-between border-b border-line"
-                      [attr.aria-current]="activeCategory() === c.slug ? 'page' : null"
-                      >{{ c.name }}<span aria-hidden="true">›</span></a
-                    >
-                  </li>
+        <div class="relative hidden md:block" data-overlay="account">
+          <button
+            type="button"
+            class="inline-flex min-h-11 min-w-11 items-center justify-center"
+            aria-label="Account menu"
+            aria-controls="account-menu"
+            [attr.aria-expanded]="openPanel() === 'account'"
+            (click)="toggle('account', $event)"
+          >
+            <svg
+              aria-hidden="true"
+              width="22"
+              height="22"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+            >
+              <circle cx="12" cy="8.5" r="4" />
+              <path d="M4.5 20.5c1.2-3.6 4-5.5 7.5-5.5s6.3 1.9 7.5 5.5" />
+            </svg>
+          </button>
+          @if (openPanel() === 'account') {
+            <nav
+              id="account-menu"
+              aria-label="Account"
+              data-testid="account-menu"
+              class="absolute top-full right-0 z-50 w-56 border border-line bg-white py-1 text-left text-sm"
+            >
+              @if (user(); as u) {
+                <p class="truncate border-b border-line px-4 py-2 text-muted">{{ u.fullName }}</p>
+                @if (isAdmin()) {
+                  <a
+                    routerLink="/admin"
+                    (click)="close(false)"
+                    class="flex min-h-11 items-center px-4 hover:underline"
+                    >Dashboard</a
+                  >
                 }
+                <a
+                  routerLink="/account"
+                  (click)="close(false)"
+                  class="flex min-h-11 items-center px-4 hover:underline"
+                  >My Account</a
+                >
+                <a
+                  routerLink="/orders"
+                  (click)="close(false)"
+                  class="flex min-h-11 items-center px-4 hover:underline"
+                  >My Orders</a
+                >
+                <button
+                  type="button"
+                  class="flex min-h-11 w-full items-center px-4 text-left hover:underline"
+                  (click)="logout()"
+                >
+                  Log out
+                </button>
+              } @else {
+                <a
+                  routerLink="/login"
+                  (click)="close(false)"
+                  class="flex min-h-11 items-center px-4 hover:underline"
+                  >Log in</a
+                >
+                <a
+                  routerLink="/register"
+                  (click)="close(false)"
+                  class="flex min-h-11 items-center px-4 hover:underline"
+                  >Register</a
+                >
               }
-            </ul>
-          </div>
-          <div>
-            <h2 class="text-xs font-medium tracking-[0.14em] text-muted uppercase">
-              EXPLORE OUR COLLECTIONS
-            </h2>
-            @if (storefront.categories.error()) {
-              <p role="alert" class="mt-3 text-sm">
-                Categories could not be loaded. Please try again.
-              </p>
-            } @else if (storefront.categories.hasValue()) {
-              <ul class="mt-3 grid grid-cols-2 gap-3 md:grid-cols-4">
-                @for (c of storefront.categories.value(); track c.id) {
-                  <li>
-                    <a
-                      [routerLink]="['/']"
-                      [queryParams]="{ category: c.slug }"
-                      (click)="close(false)"
-                      class="flex aspect-square items-end bg-wash p-3 text-xs font-medium tracking-[0.12em] uppercase hover:underline"
-                      >{{ c.name }}</a
-                    >
-                  </li>
-                } @empty {
-                  <li class="col-span-full text-sm text-muted">
-                    Our menu is currently unavailable.
-                  </li>
+            </nav>
+          }
+        </div>
+
+        <a
+          routerLink="/cart"
+          data-testid="cart-link"
+          class="relative inline-flex min-h-11 min-w-11 items-center justify-center"
+          [attr.aria-label]="cartLabel()"
+        >
+          <svg
+            aria-hidden="true"
+            width="22"
+            height="22"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+          >
+            <path d="M5 8h14l-1 12H6L5 8z" />
+            <path d="M9 8V6.5a3 3 0 016 0V8" />
+          </svg>
+          @if (cartCount() > 0) {
+            <span
+              class="bb-badge absolute top-1 right-0 rounded-full bg-ink px-1.5 py-0.5 text-[11px] leading-none text-white"
+              >{{ cartCount() }}</span
+            >
+          }
+        </a>
+      </div>
+    </div>
+
+    @if (openPanel() === 'search') {
+      <bb-search-panel (closed)="close(true)" />
+    }
+
+    <nav
+      aria-label="Shop categories"
+      class="relative hidden border-t border-line md:block"
+      data-testid="category-nav"
+    >
+      <ul
+        class="mx-auto flex max-w-6xl flex-nowrap items-center justify-center gap-x-6 px-4 text-xs font-medium tracking-[0.14em] whitespace-nowrap uppercase lg:gap-x-12"
+      >
+        @if (storefront.categories.error()) {
+          <li role="alert" class="tracking-normal normal-case">
+            Categories could not be loaded. Please try again.
+            <button type="button" class="min-h-11 min-w-11 underline" (click)="storefront.reload()">
+              Try again
+            </button>
+          </li>
+        } @else if (storefront.categories.hasValue()) {
+          @for (link of primaryLinks(); track link.slug) {
+            <li>
+              <a
+                [routerLink]="['/']"
+                [queryParams]="{ category: link.slug }"
+                class="inline-flex min-h-11 min-w-11 items-center justify-center border-b-2"
+                [class.border-ink]="activeCategory() === link.slug"
+                [class.border-transparent]="activeCategory() !== link.slug"
+                [attr.aria-current]="activeCategory() === link.slug ? 'page' : null"
+                >{{ link.label }}</a
+              >
+            </li>
+          }
+          @if (storefront.categories.value().length === 0) {
+            <li class="tracking-normal text-muted normal-case">
+              Our menu is currently unavailable.
+            </li>
+          }
+        } @else {
+          <li class="tracking-normal text-muted normal-case" aria-live="polite">
+            Loading categories…
+          </li>
+        }
+        <li>
+          <button
+            type="button"
+            class="inline-flex min-h-11 items-center gap-1 border-b-2 uppercase"
+            aria-controls="collections-panel"
+            [attr.aria-expanded]="openPanel() === 'menu'"
+            [class.border-ink]="openPanel() === 'menu' || activeInCollections()"
+            [class.border-transparent]="openPanel() !== 'menu' && !activeInCollections()"
+            (click)="toggle('menu', $event)"
+          >
+            Collections
+            <svg
+              aria-hidden="true"
+              width="12"
+              height="12"
+              viewBox="0 0 12 12"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+            >
+              <path d="M2 4l4 4 4-4" />
+            </svg>
+          </button>
+        </li>
+        <li>
+          <a
+            bbCatalogueLink
+            href="/"
+            (click)="close(false)"
+            class="inline-flex min-h-11 min-w-11 items-center justify-center border-b-2"
+            [class.border-ink]="allActive()"
+            [class.border-transparent]="!allActive()"
+            [attr.aria-current]="allActive() ? 'page' : null"
+            >Menu</a
+          >
+        </li>
+      </ul>
+
+      @if (openPanel() === 'menu') {
+        <div
+          id="collections-panel"
+          data-testid="mega-menu"
+          class="absolute inset-x-0 top-full z-40 border-b border-line bg-white"
+        >
+          <div class="mx-auto grid max-w-6xl gap-8 px-6 py-8 md:grid-cols-[14rem_1fr]">
+            <div>
+              <h2 class="text-xs font-medium tracking-[0.14em] text-muted uppercase">
+                SHOP BY CATEGORY
+              </h2>
+              <ul class="mt-3 text-sm">
+                <li>
+                  <a
+                    bbCatalogueLink
+                    href="/"
+                    (click)="close(false)"
+                    class="flex min-h-11 items-center justify-between border-b border-line"
+                    >All products</a
+                  >
+                </li>
+                @if (!storefront.categories.error() && storefront.categories.hasValue()) {
+                  @for (c of storefront.categories.value(); track c.id) {
+                    <li>
+                      <a
+                        [routerLink]="['/']"
+                        [queryParams]="{ category: c.slug }"
+                        (click)="close(false)"
+                        class="flex min-h-11 items-center justify-between border-b border-line"
+                        [attr.aria-current]="activeCategory() === c.slug ? 'page' : null"
+                        >{{ c.name }}<span aria-hidden="true">›</span></a
+                      >
+                    </li>
+                  }
                 }
               </ul>
-            } @else {
-              <p class="mt-3 text-sm text-muted" aria-live="polite">Loading categories…</p>
-            }
+            </div>
+            <div>
+              <h2 class="text-xs font-medium tracking-[0.14em] text-muted uppercase">
+                EXPLORE OUR COLLECTIONS
+              </h2>
+              @if (storefront.categories.error()) {
+                <p role="alert" class="mt-3 text-sm">
+                  Categories could not be loaded. Please try again.
+                </p>
+              } @else if (storefront.categories.hasValue()) {
+                <ul class="mt-3 grid grid-cols-2 gap-3 md:grid-cols-4">
+                  @for (c of storefront.categories.value(); track c.id) {
+                    <li>
+                      <a
+                        [routerLink]="['/']"
+                        [queryParams]="{ category: c.slug }"
+                        (click)="close(false)"
+                        class="flex aspect-square items-end bg-wash p-3 text-xs font-medium tracking-[0.12em] uppercase hover:underline"
+                        >{{ c.name }}</a
+                      >
+                    </li>
+                  } @empty {
+                    <li class="col-span-full text-sm text-muted">
+                      Our menu is currently unavailable.
+                    </li>
+                  }
+                </ul>
+              } @else {
+                <p class="mt-3 text-sm text-muted" aria-live="polite">Loading categories…</p>
+              }
+            </div>
           </div>
         </div>
-      </div>
-    }
-  </nav>
-</header>
+      }
+    </nav>
+  </header>
+</div>
 
 @if (drawerOpen()) {
   <bb-mobile-drawer

@@ -1,0 +1,44 @@
+.bb-header-stick {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+}
+@media (width >= 48rem) {
+  .bb-header-stick {
+    height: 0;
+  }
+}
+
+/* A sticky header cannot be scrolled past, so a tall menu scrolls within itself. */
+.bb-header-stick #collections-panel {
+  max-height: calc(100svh - 6rem);
+  overflow-y: auto;
+}
+
+.bb-header-stuck {
+  box-shadow: 0 1px 8px rgb(0 0 0 / 0.1);
+}
+
+header[data-header-mode='transparent'] {
+  border-color: transparent;
+  background-color: transparent;
+  color: #fff;
+}
+/* The active underline is white over the hero. Its specificity beats the solid-header rule. */
+header[data-header-mode='transparent'] .border-ink {
+  border-color: #fff;
+}
+header[data-header-mode='transparent'] nav[data-testid='category-nav'] {
+  border-color: rgb(255 255 255 / 0.4);
+}
+header[data-header-mode='transparent'] .text-muted {
+  color: #fff;
+}
+header[data-header-mode='transparent'] .bb-badge {
+  background-color: #fff;
+  color: var(--color-ink);
+}
+header[data-header-mode='transparent'] :focus-visible {
+  outline-color: #fff;
+  box-shadow: 0 0 0 4px rgb(0 0 0 / 0.7);
+}

@@ -25,6 +25,10 @@ async function openAccountMenu(fixture: {
 
 describe('App', () => {
   beforeEach(async () => {
+    // The shell renders the hero on the root address; jsdom has no media playback.
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined);
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => undefined);
     await TestBed.configureTestingModule({
       imports: [App],
       providers: [

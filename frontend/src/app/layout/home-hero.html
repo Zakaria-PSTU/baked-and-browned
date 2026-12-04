@@ -1,0 +1,63 @@
+<section
+  class="hero relative isolate overflow-hidden bg-ink text-white"
+  aria-labelledby="hero-title"
+  data-testid="home-hero"
+  [style.--hero-focus-narrow]="content.media.focus.narrow"
+  [style.--hero-focus-wide]="content.media.focus.wide"
+>
+  <img [src]="content.media.posterSrc" alt="" class="hero-media" data-testid="hero-poster" />
+  <video
+    #video
+    class="hero-media"
+    [class.opacity-0]="!started() || failed()"
+    loop
+    playsinline
+    disablepictureinpicture
+    disableremoteplayback
+    aria-hidden="true"
+    tabindex="-1"
+    (playing)="onPlaying()"
+    (pause)="playing.set(false)"
+    (error)="onError()"
+  ></video>
+  <div class="hero-shade absolute inset-0" aria-hidden="true"></div>
+
+  <div class="hero-content absolute inset-0">
+    <div class="mx-auto flex h-full max-w-6xl flex-col items-start justify-center px-4 md:px-6">
+      <h2 id="hero-title" class="hero-title">
+        @for (line of content.headline; track line) {
+          <span class="block">{{ line }} </span>
+        }
+      </h2>
+      <a
+        [href]="catalogueHref"
+        class="hero-cta mt-2 inline-flex min-h-11 items-center bb-link-caps md:mt-6"
+        (click)="discover($event)"
+        >{{ content.cta }}</a
+      >
+    </div>
+  </div>
+
+  @if (!failed()) {
+    <button
+      type="button"
+      class="hero-control absolute right-3 bottom-3 inline-flex size-11 items-center justify-center rounded-full border border-white bg-black/60 md:right-6 md:bottom-6"
+      [attr.aria-label]="playing() ? 'Pause video' : 'Play video'"
+      (click)="toggle()"
+    >
+      <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+        @if (playing()) {
+          <path d="M4 3h2.5v10H4zM9.5 3H12v10H9.5z" />
+        } @else {
+          <path d="M5 3l8 5-8 5z" />
+        }
+      </svg>
+    </button>
+  } @else {
+    <p
+      class="absolute right-3 bottom-3 rounded-full border border-white/70 bg-black/60 px-4 py-2 text-xs tracking-[0.12em] uppercase md:hidden"
+    >
+      Video unavailable
+    </p>
+  }
+</section>

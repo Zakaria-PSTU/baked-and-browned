@@ -427,4 +427,45 @@ describe('SiteHeader', () => {
       expect($('[role="dialog"]')).toBeNull();
     });
   });
+  describe('active underline', () => {
+    const underlined = (element: HTMLElement | undefined) => ({
+      ink: element?.classList.contains('border-ink') ?? false,
+      transparent: element?.classList.contains('border-transparent') ?? false,
+    });
+    const collections = () =>
+      root.querySelector<HTMLButtonElement>('button[aria-controls="collections-panel"]')!;
+    const menu = () => rowLinks().find((a) => a.textContent?.trim() === 'Menu')!;
+    const brownies = () => rowLinks().find((a) => a.textContent?.trim() === 'Brownies')!;
+
+    it('marks only the active category, and never both states at once', async () => {
+      create();
+      await loadCategories();
+      await TestBed.inject(Router).navigateByUrl('/?category=brownies');
+      await settle();
+      fixture.detectChanges();
+      expect(underlined(brownies())).toEqual({ ink: true, transparent: false });
+      expect(underlined(menu())).toEqual({ ink: false, transparent: true });
+      expect(underlined(collections())).toEqual({ ink: false, transparent: true });
+    });
+
+    it('marks Menu on the default view and clears it under a category', async () => {
+      create();
+      await loadCategories();
+      expect(underlined(menu())).toEqual({ ink: true, transparent: false });
+      await TestBed.inject(Router).navigateByUrl('/?category=swiss-roll');
+      await settle();
+      fixture.detectChanges();
+      expect(underlined(menu())).toEqual({ ink: false, transparent: true });
+      expect(underlined(collections())).toEqual({ ink: true, transparent: false });
+    });
+
+    it('shows Collections as expanded while its panel is open', async () => {
+      create();
+      await loadCategories();
+      press(collections());
+      expect(underlined(collections())).toEqual({ ink: true, transparent: false });
+      press(collections());
+      expect(underlined(collections())).toEqual({ ink: false, transparent: true });
+    });
+  });
 });

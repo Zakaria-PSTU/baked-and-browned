@@ -6,11 +6,14 @@ import { AdminAccess } from './core/auth/admin-access';
 import { AuthService } from './core/auth/auth.service';
 import { AuthSession } from './core/auth/auth-session';
 import { CartStore } from './features/cart/cart-store';
+import { BackToTop } from './layout/back-to-top';
+import { HomeHero } from './layout/home-hero';
 import { SiteHeader } from './layout/site-header';
+import { StorefrontView } from './layout/storefront-view';
 
 @Component({
   selector: 'bb-root',
-  imports: [RouterOutlet, RouterLink, RouterLinkActive, SiteHeader],
+  imports: [RouterOutlet, RouterLink, RouterLinkActive, SiteHeader, HomeHero, BackToTop],
   templateUrl: './app.html',
   styleUrl: './app.css',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -36,6 +39,11 @@ export class App {
 
   /** Display only: admin screens keep their own look, so storefront styling is left off them. */
   protected readonly isAdminRoute = computed(() => this.url().startsWith('/admin'));
+
+  private readonly storefrontView = inject(StorefrontView);
+  protected readonly showHero = computed(
+    () => !this.isAdminRoute() && this.storefrontView.isHeroView(),
+  );
 
   /**
    * F-2: the admin page on screen was opened before this user's admin access was removed. It stays
