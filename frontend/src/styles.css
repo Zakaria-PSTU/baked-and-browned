@@ -1,3 +1,256 @@
 /* You can add global styles to this file, and also import other style files */
 
 @import 'tailwindcss';
+
+/*
+ * Jost (SIL OFL 1.1), self-hosted. Source and checksums: public/fonts/jost/PROVENANCE.md.
+ * Not preloaded. It has no Bengali glyphs, so the taka sign comes from a system fallback.
+ */
+@font-face {
+  font-family: 'Jost';
+  font-style: normal;
+  font-weight: 300 600;
+  font-display: swap;
+  src: url('/fonts/jost/jost-latin-ext.woff2') format('woff2');
+  unicode-range:
+    U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
+    U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F,
+    U+A720-A7FF;
+}
+@font-face {
+  font-family: 'Jost';
+  font-style: normal;
+  font-weight: 300 600;
+  font-display: swap;
+  src: url('/fonts/jost/jost-latin.woff2') format('woff2');
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+/* Monochrome storefront tokens. The default font tokens are left alone for the admin screens. */
+@theme {
+  --font-brand:
+    'Jost', system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans Bengali', 'Nirmala UI', Arial,
+    sans-serif;
+  --color-ink: #0a0a0a;
+  --color-muted: #5f5f5f;
+  --color-disabled: #767676;
+  --color-field: #8a8a8a;
+  --color-line: #e5e5e5;
+  --color-wash: #f5f5f5;
+  /* Status colour, not decoration. */
+  --color-warning: #92400e;
+  --radius-brand: 0.25rem;
+}
+
+@layer base {
+  .bb-store {
+    background-color: #fff;
+    color: var(--color-ink);
+    font-family: var(--font-brand);
+    line-height: 1.6;
+  }
+  .bb-store :focus-visible {
+    outline: 2px solid var(--color-ink);
+    outline-offset: 2px;
+  }
+  .bb-store input[type='radio'],
+  .bb-store input[type='checkbox'] {
+    accent-color: var(--color-ink);
+  }
+}
+
+@layer components {
+  .bb-heading {
+    font-size: 1.375rem;
+    font-weight: 300;
+    line-height: 1.25;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    overflow-wrap: anywhere;
+  }
+  @media (width >= 48rem) {
+    .bb-heading {
+      font-size: 1.75rem;
+    }
+  }
+  .bb-subheading {
+    font-size: 0.875rem;
+    font-weight: 500;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+  }
+  .bb-product-name {
+    font-size: 0.875rem;
+    font-weight: 500;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    overflow-wrap: anywhere;
+  }
+
+  .bb-btn {
+    display: inline-flex;
+    min-height: 2.75rem;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid var(--color-ink);
+    border-radius: 9999px;
+    padding: 0.5rem 1.5rem;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    letter-spacing: 0.08em;
+    text-align: center;
+    text-transform: uppercase;
+    cursor: pointer;
+  }
+  .bb-btn-solid {
+    background-color: var(--color-ink);
+    color: #fff;
+  }
+  .bb-btn-solid:hover:not(:disabled) {
+    background-color: #333;
+  }
+  .bb-btn-outline {
+    background-color: transparent;
+    color: var(--color-ink);
+  }
+  .bb-btn-outline:hover:not(:disabled) {
+    background-color: var(--color-ink);
+    color: #fff;
+  }
+  .bb-btn-danger {
+    border-color: var(--color-red-700);
+    background-color: var(--color-red-700);
+    color: #fff;
+    /* The label carries an order number: keep it readable and on one line. */
+    letter-spacing: normal;
+    text-transform: none;
+  }
+  .bb-btn-danger:hover:not(:disabled) {
+    background-color: var(--color-red-800);
+  }
+  .bb-btn-danger-outline {
+    border-color: var(--color-red-700);
+    color: var(--color-red-800);
+  }
+  .bb-btn-danger-outline:hover:not(:disabled) {
+    background-color: var(--color-red-50);
+  }
+  .bb-btn:disabled {
+    border-color: var(--color-line);
+    background-color: var(--color-line);
+    color: var(--color-muted);
+    cursor: not-allowed;
+  }
+
+  .bb-link {
+    text-decoration: underline;
+    text-underline-offset: 0.25em;
+  }
+  .bb-link-caps {
+    font-size: 0.8125rem;
+    font-weight: 500;
+    letter-spacing: 0.1em;
+    text-decoration: underline;
+    text-underline-offset: 0.4em;
+    text-transform: uppercase;
+  }
+
+  .bb-chip {
+    display: inline-flex;
+    min-height: 2.25rem;
+    align-items: center;
+    border: 1px solid var(--color-line);
+    border-radius: 9999px;
+    padding: 0.25rem 1rem;
+    font-size: 0.8125rem;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+  .bb-chip:hover {
+    border-color: var(--color-ink);
+  }
+  .bb-chip-active {
+    border-color: var(--color-ink);
+    background-color: var(--color-ink);
+    color: #fff;
+  }
+
+  .bb-field {
+    min-height: 2.75rem;
+    border: 1px solid var(--color-field);
+    border-radius: var(--radius-brand);
+    background-color: #fff;
+    padding: 0.5rem 0.75rem;
+    font-size: 1rem;
+  }
+  .bb-field::placeholder {
+    color: var(--color-disabled);
+  }
+  .bb-field[aria-invalid='true'] {
+    border-color: var(--color-red-700);
+    box-shadow: 0 0 0 1px var(--color-red-700);
+  }
+
+  .bb-alert {
+    border-left: 3px solid;
+    border-radius: var(--radius-brand);
+    padding: 0.5rem 0.75rem;
+    font-size: 0.875rem;
+  }
+  .bb-alert-error {
+    border-color: var(--color-red-700);
+    background-color: var(--color-red-50);
+    color: var(--color-red-800);
+  }
+  .bb-alert-success {
+    border-color: var(--color-green-700);
+    background-color: var(--color-green-50);
+    color: var(--color-green-900);
+  }
+  .bb-alert-warning {
+    border-color: var(--color-warning);
+    background-color: var(--color-amber-50);
+    color: var(--color-amber-950);
+  }
+  .bb-alert-info {
+    border-color: var(--color-ink);
+    background-color: var(--color-wash);
+  }
+  .bb-panel-warning {
+    border: 1px solid var(--color-warning);
+    border-radius: var(--radius-brand);
+    background-color: var(--color-amber-50);
+  }
+}
+
+/* Shell overrides are unlayered so they win over the utilities already on those elements. */
+.bb-store .bb-shell-bar {
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+.bb-store .bb-shell-bar nav {
+  flex-wrap: wrap;
+  letter-spacing: 0.04em;
+}
+.bb-store .bb-wordmark {
+  font-size: 1.125rem;
+  font-weight: 500;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+.bb-store .bb-badge {
+  background-color: var(--color-ink);
+}
+.bb-store .bb-nav-cta {
+  border: 1px solid var(--color-ink);
+  border-radius: 9999px;
+  background-color: transparent;
+  padding-inline: 1rem;
+  color: var(--color-ink);
+}
+.bb-store .bb-nav-cta:hover {
+  background-color: var(--color-ink);
+  color: #fff;
+}

@@ -1,23 +1,23 @@
 <p class="text-sm">
-  <a routerLink="/cart" class="text-amber-800 underline">← Back to your cart</a>
+  <a routerLink="/cart" class="bb-link">← Back to your cart</a>
 </p>
-<h1 class="mt-4 text-2xl font-semibold tracking-tight">Checkout</h1>
+<h1 class="mt-4 bb-heading">Checkout</h1>
 
 @if (redirecting()) {
   <section class="py-10 text-center" aria-live="polite" data-testid="redirecting">
     <p class="font-medium">Your order is placed.</p>
-    <p class="mt-2 text-stone-600">Taking you to the secure payment page…</p>
+    <p class="mt-2 text-muted">Taking you to the secure payment page…</p>
   </section>
 } @else if (cart.items().length === 0) {
   <section class="py-10 text-center">
-    <p class="text-stone-600">Your cart is empty.</p>
-    <a routerLink="/" class="mt-4 inline-block text-amber-800 underline">Browse the menu</a>
+    <p class="text-muted">Your cart is empty.</p>
+    <a routerLink="/" class="mt-4 bb-link-caps inline-block">Browse the menu</a>
   </section>
 } @else {
   <div class="mt-6 grid gap-8 md:grid-cols-[1fr_20rem]">
     <form [formGroup]="form" class="space-y-6" (ngSubmit)="review()" novalidate>
       <fieldset class="space-y-4">
-        <legend class="font-medium">Delivery details</legend>
+        <legend class="bb-subheading">Delivery details</legend>
 
         <div>
           <label for="name" class="block text-sm font-medium">Recipient's name</label>
@@ -26,7 +26,7 @@
             type="text"
             formControlName="name"
             autocomplete="name"
-            class="mt-1 w-full rounded-md border border-stone-300 px-3 py-2"
+            class="mt-1 w-full bb-field"
             [attr.aria-invalid]="form.controls.name.invalid && form.controls.name.touched"
           />
           @if (form.controls.name.invalid && form.controls.name.touched) {
@@ -42,7 +42,7 @@
             formControlName="phone"
             autocomplete="tel"
             placeholder="01712345678"
-            class="mt-1 w-full rounded-md border border-stone-300 px-3 py-2"
+            class="mt-1 w-full bb-field"
             [attr.aria-invalid]="phoneInvalid()"
           />
           @if (phoneInvalid()) {
@@ -55,7 +55,7 @@
           <select
             id="area"
             formControlName="area"
-            class="mt-1 w-full rounded-md border border-stone-300 bg-white px-3 py-2"
+            class="mt-1 w-full bb-field"
             [attr.aria-invalid]="form.controls.area.invalid && form.controls.area.touched"
           >
             <option value="" disabled>Choose your area</option>
@@ -79,7 +79,7 @@
             rows="2"
             formControlName="address"
             autocomplete="street-address"
-            class="mt-1 w-full rounded-md border border-stone-300 px-3 py-2"
+            class="mt-1 w-full bb-field"
             [attr.aria-invalid]="form.controls.address.invalid && form.controls.address.touched"
           ></textarea>
           @if (form.controls.address.invalid && form.controls.address.touched) {
@@ -89,37 +89,33 @@
 
         <div>
           <label for="notes" class="block text-sm font-medium"
-            >Notes for the rider <span class="font-normal text-stone-500">(optional)</span></label
+            >Notes for the rider <span class="font-normal text-muted">(optional)</span></label
           >
           <textarea
             id="notes"
             rows="2"
             formControlName="notes"
-            class="mt-1 w-full rounded-md border border-stone-300 px-3 py-2"
+            class="mt-1 w-full bb-field"
           ></textarea>
         </div>
       </fieldset>
 
       <fieldset>
-        <legend class="font-medium">Delivery time</legend>
+        <legend class="bb-subheading">Delivery time</legend>
         <label for="date" class="mt-2 block text-sm font-medium">Date</label>
-        <select
-          id="date"
-          class="mt-1 w-full rounded-md border border-stone-300 bg-white px-3 py-2"
-          (change)="chooseDate($event)"
-        >
+        <select id="date" class="mt-1 w-full bb-field" (change)="chooseDate($event)">
           @for (d of dates; track d) {
             <option [value]="d" [selected]="d === date()">{{ formatDay(d) }}</option>
           }
         </select>
         @if (slots.isLoading()) {
-          <p class="mt-3 text-sm text-stone-600" aria-live="polite">Loading times…</p>
+          <p class="mt-3 text-sm text-muted" aria-live="polite">Loading times…</p>
         } @else if (slots.error()) {
           <p class="mt-3 text-sm text-red-700">
             We could not load delivery times. Please try again.
           </p>
         } @else if ((slots.value() ?? []).length === 0) {
-          <p class="mt-3 text-sm text-stone-600">No delivery times left on this day.</p>
+          <p class="mt-3 text-sm text-muted">No delivery times left on this day.</p>
         } @else {
           <ul class="mt-3 space-y-1 text-sm">
             @for (s of slots.value() ?? []; track s.id) {
@@ -141,7 +137,7 @@
       </fieldset>
 
       <fieldset>
-        <legend class="font-medium">Payment</legend>
+        <legend class="bb-subheading">Payment</legend>
         <label class="mt-2 flex items-center gap-2 text-sm">
           <input
             type="radio"
@@ -164,7 +160,7 @@
             Bank or mobile wallet transfer
           </label>
           @if (paymentMethod() === 'MANUAL') {
-            <p class="mt-1 text-xs text-stone-600" data-testid="manual-hint">
+            <p class="mt-1 text-xs text-muted" data-testid="manual-hint">
               After placing the order you have 15 minutes to send the money and give us the
               transaction ID. We confirm the order once we have checked our statement.
             </p>
@@ -182,7 +178,7 @@
             Card or mobile wallet, online
           </label>
           @if (paymentMethod() === 'ONLINE') {
-            <p class="mt-1 text-xs text-stone-600" data-testid="online-hint">
+            <p class="mt-1 text-xs text-muted" data-testid="online-hint">
               After placing the order you go to our payment provider's secure page and have 15
               minutes to pay. We confirm the order once the provider confirms the payment to us.
             </p>
@@ -191,36 +187,30 @@
       </fieldset>
 
       @if (error(); as message) {
-        <p class="rounded-md bg-red-50 px-3 py-2 text-sm text-red-800" role="alert">
+        <p class="bb-alert bb-alert-error" role="alert">
           {{ message }}
         </p>
       }
 
       @if (!quote()) {
-        <button
-          type="submit"
-          class="rounded-md bg-amber-800 px-4 py-2 font-medium text-white hover:bg-amber-900 disabled:opacity-50"
-          [disabled]="busy()"
-        >
-          Review total
-        </button>
+        <button type="submit" class="bb-btn bb-btn-solid" [disabled]="busy()">Review total</button>
       }
     </form>
 
-    <aside class="h-fit rounded-lg border border-stone-200 bg-white p-4">
-      <h2 class="font-medium">Your order</h2>
+    <aside class="h-fit rounded-brand border-line border bg-white p-4">
+      <h2 class="bb-subheading">Your order</h2>
       <ul class="mt-2 space-y-2 text-sm">
         @for (item of cart.items(); track item.id) {
           <li>
             <span class="font-medium">{{ item.line.quantity }} × {{ item.productName }}</span>
             @for (choice of item.choices; track $index) {
-              <span class="block break-words text-stone-600">{{ choice }}</span>
+              <span class="block break-words text-muted">{{ choice }}</span>
             }
           </li>
         }
       </ul>
       @if (quote(); as q) {
-        <dl class="mt-4 space-y-1 border-t border-stone-200 pt-3 text-sm" data-testid="quote">
+        <dl class="mt-4 space-y-1 border-t border-line pt-3 text-sm" data-testid="quote">
           <div class="flex justify-between">
             <dt>Subtotal</dt>
             <dd>{{ q.subtotal | bdt }}</dd>
@@ -242,7 +232,7 @@
         </dl>
         <button
           type="button"
-          class="mt-4 w-full rounded-md bg-amber-800 px-4 py-2 font-medium text-white hover:bg-amber-900 disabled:opacity-50"
+          class="mt-4 w-full bb-btn bb-btn-solid"
           [disabled]="busy()"
           (click)="place()"
         >
@@ -257,7 +247,7 @@
           }}
         </button>
       } @else {
-        <p class="mt-4 border-t border-stone-200 pt-3 text-sm text-stone-600">
+        <p class="mt-4 border-t border-line pt-3 text-sm text-muted">
           Review the total to see prices and the delivery fee.
         </p>
       }

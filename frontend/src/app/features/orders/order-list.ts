@@ -10,23 +10,23 @@ import { statusLabel } from './order-status';
   selector: 'bb-order-list',
   imports: [RouterLink, BdtPipe],
   template: `
-    <ul class="mt-3 divide-y divide-stone-200 rounded-lg border border-stone-200 bg-white">
+    <ul class="mt-3 divide-y divide-line rounded-brand border-line border bg-white">
       @for (o of orders(); track o.orderId) {
         <li data-testid="order-row">
           <a
             [routerLink]="['/orders', o.orderId]"
-            class="flex flex-wrap items-center justify-between gap-2 p-4 hover:bg-stone-50"
+            class="flex flex-wrap items-center justify-between gap-2 p-4 hover:bg-wash"
           >
             <span>
               <span class="block font-medium">Order {{ o.orderNumber }}</span>
               @if (o.createdAt) {
-                <span class="block text-sm text-stone-600">Placed {{ placed(o.createdAt) }}</span>
+                <span class="block text-sm text-muted">Placed {{ placed(o.createdAt) }}</span>
               }
             </span>
             <span class="text-right">
               <span
                 class="block text-sm font-medium"
-                [class.text-amber-800]="o.status === 'PENDING_PAYMENT'"
+                [class.text-warning]="o.status === 'PENDING_PAYMENT'"
                 data-testid="row-status"
                 >{{ label(o) }}</span
               >
