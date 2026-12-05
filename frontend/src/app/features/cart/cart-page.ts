@@ -1,3 +1,4 @@
+import { KeepClear } from '../../layout/back-to-top';
 import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { CartStore, MAX_QUANTITY } from './cart-store';
@@ -5,7 +6,7 @@ import { CartStore, MAX_QUANTITY } from './cart-store';
 /** The cart: lines and quantities only. Prices are calculated by the server at checkout. */
 @Component({
   selector: 'bb-cart-page',
-  imports: [RouterLink],
+  imports: [RouterLink, KeepClear],
   templateUrl: './cart-page.html',
   changeDetection: ChangeDetectionStrategy.OnPush,
 })

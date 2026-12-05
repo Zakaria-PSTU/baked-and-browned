@@ -1,8 +1,4 @@
-<section
-  class="rounded-brand border-line border bg-white p-4 text-sm"
-  aria-labelledby="cancel-heading"
-  data-testid="cancel-panel"
->
+<section class="bb-panel p-5 text-sm" aria-labelledby="cancel-heading" data-testid="cancel-panel">
   <h2 id="cancel-heading" class="bb-subheading">Changed your mind?</h2>
   <p class="mt-1 text-muted" data-testid="cancel-deadline">
     You can cancel this order until {{ formatDateTime(order().cancellationDeadline) }}.
@@ -33,7 +29,7 @@
       </button>
       <button
         type="button"
-        class="hover:underline"
+        class="justify-center bb-text-action"
         [disabled]="busy()"
         (click)="keep()"
         data-testid="keep-order"

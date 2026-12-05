@@ -193,6 +193,41 @@
     box-shadow: 0 0 0 1px var(--color-red-700);
   }
 
+  /* A bordered block: summaries, lists and details on the account and purchase pages. */
+  .bb-panel {
+    border: 1px solid var(--color-line);
+    border-radius: 0.5rem;
+    background-color: #fff;
+  }
+  /* A radio button with its label as one 44px target, ruled off from the next. */
+  .bb-choice {
+    display: flex;
+    min-height: 2.75rem;
+    align-items: center;
+    gap: 0.75rem;
+    border-bottom: 1px solid var(--color-line);
+    padding-block: 0.5rem;
+    font-size: 0.875rem;
+    cursor: pointer;
+  }
+  .bb-choice:has(:checked) {
+    font-weight: 500;
+  }
+  /* A link or button that reads as text but is still a 44px target. */
+  .bb-text-action {
+    display: inline-flex;
+    min-height: 2.75rem;
+    min-width: 2.75rem;
+    align-items: center;
+    text-decoration: underline;
+    text-underline-offset: 0.25em;
+    cursor: pointer;
+  }
+  .bb-text-action:disabled {
+    color: var(--color-disabled);
+    cursor: not-allowed;
+  }
+
   .bb-alert {
     border-left: 3px solid;
     border-radius: var(--radius-brand);

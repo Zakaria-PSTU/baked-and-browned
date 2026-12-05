@@ -7,9 +7,7 @@ import { RouterLink } from '@angular/router';
   template: `
     <section class="py-12 text-center">
       <h1 class="bb-heading">Page not found</h1>
-      <p class="mt-3 text-muted">
-        <a routerLink="/" class="bb-link font-medium">Back to the home page</a>
-      </p>
+      <a routerLink="/" class="mt-6 bb-btn bb-btn-outline">Back to the home page</a>
     </section>
   `,
   changeDetection: ChangeDetectionStrategy.OnPush,

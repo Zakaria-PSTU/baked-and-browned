@@ -12,6 +12,7 @@ import { rxResource } from '@angular/core/rxjs-interop';
 import { finalize } from 'rxjs';
 import type { ManualPaymentProvider, OrderDetail } from '../../core/api/generated/models';
 import { userMessage } from '../../core/http/problem';
+import { KeepClear } from '../../layout/back-to-top';
 import { BdtPipe } from '../../shared/bdt.pipe';
 import { CheckoutApi } from '../checkout/checkout-api';
 
@@ -45,7 +46,7 @@ export function timeLeft(deadline: string, now: number): string | null {
  */
 @Component({
   selector: 'bb-manual-payment-panel',
-  imports: [BdtPipe],
+  imports: [BdtPipe, KeepClear],
   templateUrl: './manual-payment-panel.html',
   changeDetection: ChangeDetectionStrategy.OnPush,
 })

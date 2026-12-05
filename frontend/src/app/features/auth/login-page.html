@@ -1,6 +1,6 @@
 <section class="mx-auto max-w-md">
-  <h1 class="bb-heading">Log in</h1>
-  <p class="mt-1 text-sm text-muted">Use your mobile number or email.</p>
+  <h1 class="text-center bb-heading">Log in</h1>
+  <p class="mt-2 text-center text-sm text-muted">Use your mobile number or email.</p>
 
   <form class="mt-6 space-y-4" [formGroup]="form" (ngSubmit)="submit()" novalidate>
     @if (error(); as message) {
@@ -42,13 +42,15 @@
       }
     </div>
 
-    <button type="submit" class="w-full bb-btn bb-btn-solid" [disabled]="submitting()">
+    <button type="submit" class="min-h-12 w-full bb-btn bb-btn-solid" [disabled]="submitting()">
       {{ submitting() ? 'Logging in…' : 'Log in' }}
     </button>
   </form>
 
-  <p class="mt-6 text-sm text-muted">
+  <p class="mt-6 border-t border-line pt-4 text-center text-sm text-muted">
     New here?
-    <a routerLink="/register" class="bb-link font-medium">Create an account</a>
+    <a routerLink="/register" class="justify-center bb-text-action font-medium text-ink"
+      >Create an account</a
+    >
   </p>
 </section>
