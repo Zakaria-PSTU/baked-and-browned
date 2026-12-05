@@ -17,6 +17,12 @@ export class AccountPage implements OnInit {
   protected readonly error = signal<string | null>(null);
 
   ngOnInit(): void {
+    this.load();
+  }
+
+  /** A read only, so it is safe to ask again. */
+  protected load(): void {
+    this.error.set(null);
     this.auth.reloadCurrentUser().subscribe({
       error: (err: unknown) => this.error.set(userMessage(err, 'Could not load your account.')),
     });

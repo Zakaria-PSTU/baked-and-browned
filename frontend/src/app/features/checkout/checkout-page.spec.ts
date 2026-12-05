@@ -158,6 +158,24 @@ describe('checkout', () => {
       await fixture.whenStable();
     });
 
+    it('reads delivery times again on request, without placing anything', async () => {
+      // Not `type`: the page is not stable while the new day's times are on their way.
+      const day = field<HTMLSelectElement>('#date');
+      day.value = day.options[1].value;
+      day.dispatchEvent(new Event('change'));
+      await settle();
+      const slots = () => http.expectOne((r) => r.url === '/api/v1/delivery-slots');
+      slots().flush('down', { status: 500, statusText: 'Server Error' });
+      await fixture.whenStable();
+      button('Try again').click();
+      await settle();
+      const again = slots();
+      expect(again.request.method).toBe('GET');
+      again.flush([]);
+      await fixture.whenStable();
+      expect(root.textContent).toContain('No delivery times left on this day.');
+    });
+
     it('places a transfer order when the business takes transfers', async () => {
       await type('#area', 'DHANMONDI', 'change');
       await type('#address', 'House 12, Road 5');

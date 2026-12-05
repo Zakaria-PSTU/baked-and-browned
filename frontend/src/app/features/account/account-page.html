@@ -1,29 +1,32 @@
 <section class="mx-auto max-w-md">
-  <h1 class="bb-heading">Your account</h1>
+  <h1 class="text-center bb-heading">Your account</h1>
 
   @if (error(); as message) {
-    <p class="mt-4 bb-alert bb-alert-error" role="alert">
-      {{ message }}
-    </p>
+    <div class="mt-6 text-center">
+      <p class="bb-alert bb-alert-error text-left" role="alert">
+        {{ message }}
+      </p>
+      <button type="button" class="mt-4 bb-btn bb-btn-outline" (click)="load()">Try again</button>
+    </div>
   }
 
   @if (user(); as u) {
-    <dl class="mt-6 divide-y divide-line rounded-brand border-line border bg-white">
-      <div class="flex justify-between px-4 py-3">
-        <dt class="text-sm text-muted">Name</dt>
-        <dd class="text-sm font-medium">{{ u.fullName }}</dd>
+    <dl class="mt-8 divide-y divide-line border-y border-line text-sm">
+      <div class="flex flex-wrap justify-between gap-x-4 py-4">
+        <dt class="text-muted">Name</dt>
+        <dd class="min-w-0 font-medium wrap-anywhere">{{ u.fullName }}</dd>
       </div>
-      <div class="flex justify-between px-4 py-3">
-        <dt class="text-sm text-muted">Mobile</dt>
-        <dd class="text-sm font-medium">{{ u.phone }}</dd>
+      <div class="flex flex-wrap justify-between gap-x-4 py-4">
+        <dt class="text-muted">Mobile</dt>
+        <dd class="min-w-0 font-medium wrap-anywhere">{{ u.phone }}</dd>
       </div>
-      <div class="flex justify-between px-4 py-3">
-        <dt class="text-sm text-muted">Email</dt>
-        <dd class="text-sm font-medium">{{ u.email || 'Not set' }}</dd>
+      <div class="flex flex-wrap justify-between gap-x-4 py-4">
+        <dt class="text-muted">Email</dt>
+        <dd class="min-w-0 font-medium wrap-anywhere">{{ u.email || 'Not set' }}</dd>
       </div>
     </dl>
-    <p class="mt-4 text-sm">
-      <a routerLink="/orders" class="bb-link">See your orders</a>
+    <p class="mt-6">
+      <a routerLink="/orders" class="w-full bb-btn bb-btn-outline">See your orders</a>
     </p>
   }
 </section>

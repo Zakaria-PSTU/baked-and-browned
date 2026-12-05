@@ -1,28 +1,35 @@
-<h1 class="bb-heading">My orders</h1>
+<section class="mx-auto max-w-3xl">
+  <h1 class="text-center bb-heading">My orders</h1>
 
-@if (orders.error()) {
-  <p class="mt-6 bb-alert bb-alert-error" role="alert">
-    We could not load your orders. Please try again in a moment.
-  </p>
-} @else if (orders.hasValue()) {
-  @if (orders.value().length === 0) {
-    <section class="py-10 text-center" data-testid="no-orders">
-      <p class="text-muted">You have not ordered anything yet.</p>
-      <a routerLink="/menu" class="mt-4 bb-link-caps inline-block">Browse the menu</a>
-    </section>
+  @if (orders.error()) {
+    <div class="mt-8 text-center">
+      <p class="bb-alert bb-alert-error text-left" role="alert">
+        We could not load your orders. Please try again in a moment.
+      </p>
+      <button type="button" class="mt-4 bb-btn bb-btn-outline" (click)="orders.reload()">
+        Try again
+      </button>
+    </div>
+  } @else if (orders.hasValue()) {
+    @if (orders.value().length === 0) {
+      <div class="py-10 text-center" data-testid="no-orders">
+        <p class="text-muted">You have not ordered anything yet.</p>
+        <a routerLink="/menu" class="mt-4 bb-btn bb-btn-outline">Browse the menu</a>
+      </div>
+    } @else {
+      @if (current().length > 0) {
+        <h2 class="mt-8 bb-subheading text-muted">In progress</h2>
+        <bb-order-list [orders]="current()" data-testid="current" />
+      }
+      @if (past().length > 0) {
+        <h2 class="mt-8 bb-subheading text-muted">Past orders</h2>
+        <bb-order-list [orders]="past()" data-testid="past" />
+      }
+      @if (truncated()) {
+        <p class="mt-4 text-sm text-muted">Showing your latest {{ listed }} orders only.</p>
+      }
+    }
   } @else {
-    @if (current().length > 0) {
-      <h2 class="mt-6 bb-subheading text-muted">In progress</h2>
-      <bb-order-list [orders]="current()" data-testid="current" />
-    }
-    @if (past().length > 0) {
-      <h2 class="mt-8 bb-subheading text-muted">Past orders</h2>
-      <bb-order-list [orders]="past()" data-testid="past" />
-    }
-    @if (truncated()) {
-      <p class="mt-4 text-sm text-muted">Showing your latest {{ listed }} orders only.</p>
-    }
+    <p class="mt-8 text-center text-muted" aria-live="polite">Loading…</p>
   }
-} @else {
-  <p class="mt-6 text-muted" aria-live="polite">Loading…</p>
-}
+</section>

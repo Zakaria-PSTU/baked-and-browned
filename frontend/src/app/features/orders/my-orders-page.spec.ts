@@ -83,6 +83,22 @@ describe('MyOrdersPage', () => {
     expect(root.textContent).toContain(`Showing your latest ${LISTED} orders only.`);
   });
 
+  it('asks again after a failed load', async () => {
+    const fixture = TestBed.createComponent(MyOrdersPage);
+    await settle();
+    http.expectOne('/api/v1/orders').flush('down', { status: 500, statusText: 'Server Error' });
+    await fixture.whenStable();
+    const root = fixture.nativeElement as HTMLElement;
+    [...root.querySelectorAll('button')]
+      .find((b) => b.textContent?.trim() === 'Try again')!
+      .click();
+    await settle();
+    http.expectOne('/api/v1/orders').flush([order(1)]);
+    await fixture.whenStable();
+    expect(root.querySelector('[role="alert"]')).toBeNull();
+    expect(root.querySelectorAll('[data-testid="order-row"]').length).toBe(1);
+  });
+
   it('reports a failed load', async () => {
     const fixture = TestBed.createComponent(MyOrdersPage);
     await settle();

@@ -9,6 +9,7 @@ import {
 } from '@angular/core';
 import type { OrderDetail } from '../../core/api/generated/models';
 import { userMessage } from '../../core/http/problem';
+import { KeepClear } from '../../layout/back-to-top';
 import { BdtPipe } from '../../shared/bdt.pipe';
 import { ExternalNavigation } from '../../shared/external-navigation';
 import { CheckoutApi } from '../checkout/checkout-api';
@@ -21,7 +22,7 @@ import { timeLeft } from './manual-payment-panel';
  */
 @Component({
   selector: 'bb-online-payment-panel',
-  imports: [BdtPipe],
+  imports: [BdtPipe, KeepClear],
   templateUrl: './online-payment-panel.html',
   changeDetection: ChangeDetectionStrategy.OnPush,
 })

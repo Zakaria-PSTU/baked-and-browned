@@ -1,51 +1,64 @@
-<h1 class="bb-heading">Your cart</h1>
+<section class="mx-auto max-w-3xl">
+  <h1 class="text-center bb-heading">Your cart</h1>
 
-@if (cart.items().length === 0) {
-  <section class="py-10 text-center">
-    <p class="text-muted">Your cart is empty.</p>
-    <a routerLink="/menu" class="mt-4 bb-link-caps inline-block">Browse the menu</a>
-  </section>
-} @else {
-  <ul class="mt-6 divide-y divide-line rounded-brand border-line border bg-white">
-    @for (item of cart.items(); track item.id) {
-      <li class="flex flex-wrap items-start justify-between gap-4 p-4" data-testid="cart-item">
-        <div class="min-w-0">
-          <a [routerLink]="['/products', item.slug]" class="font-medium hover:underline">{{
-            item.productName
-          }}</a>
-          @if (item.choices.length > 0) {
-            <ul class="mt-1 text-sm text-muted">
-              @for (choice of item.choices; track $index) {
-                <li class="break-words">{{ choice }}</li>
-              }
-            </ul>
-          }
-        </div>
-        <div class="flex items-center gap-3">
-          <label class="text-sm">
-            <span class="sr-only">Quantity of {{ item.productName }}</span>
-            <input
-              type="number"
-              min="1"
-              [max]="maxQuantity"
-              class="w-20 bb-field"
-              [value]="item.line.quantity"
-              (change)="setQuantity(item.id, $event)"
-            />
-          </label>
-          <button
-            type="button"
-            class="text-sm text-red-700 hover:underline"
-            (click)="cart.remove(item.id)"
-          >
-            Remove
-          </button>
-        </div>
-      </li>
-    }
-  </ul>
-  <div class="mt-6 flex flex-wrap items-center justify-between gap-4">
-    <p class="text-sm text-muted">Prices, delivery fee and total are calculated at checkout.</p>
-    <a routerLink="/checkout" class="bb-btn bb-btn-solid">Check out</a>
-  </div>
-}
+  @if (cart.items().length === 0) {
+    <div class="py-10 text-center">
+      <p class="text-muted">Your cart is empty.</p>
+      <a routerLink="/menu" class="mt-4 bb-btn bb-btn-outline">Browse the menu</a>
+    </div>
+  } @else {
+    <ul class="mt-8 divide-y divide-line border-y border-line">
+      @for (item of cart.items(); track item.id) {
+        <li
+          class="flex flex-wrap items-start justify-between gap-x-6 gap-y-3 py-5"
+          data-testid="cart-item"
+        >
+          <div class="min-w-0 flex-1 basis-56">
+            <a
+              [routerLink]="['/products', item.slug]"
+              class="inline-flex min-h-11 items-center bb-product-name hover:underline"
+              >{{ item.productName }}</a
+            >
+            @if (item.choices.length > 0) {
+              <ul class="text-sm text-muted">
+                @for (choice of item.choices; track $index) {
+                  <li class="wrap-anywhere">{{ choice }}</li>
+                }
+              </ul>
+            }
+          </div>
+          <div class="flex items-center gap-4">
+            <label class="text-sm">
+              <span class="sr-only">Quantity of {{ item.productName }}</span>
+              <input
+                type="number"
+                min="1"
+                [max]="maxQuantity"
+                class="w-20 bb-field text-center"
+                [value]="item.line.quantity"
+                (change)="setQuantity(item.id, $event)"
+              />
+            </label>
+            <button
+              type="button"
+              class="justify-center bb-text-action text-sm text-red-700"
+              [attr.aria-label]="'Remove ' + item.productName"
+              (click)="cart.remove(item.id)"
+            >
+              Remove
+            </button>
+          </div>
+        </li>
+      }
+    </ul>
+    <div class="mt-6 flex flex-col items-stretch gap-4 text-center sm:items-end sm:text-right">
+      <p class="text-sm text-muted">Prices, delivery fee and total are calculated at checkout.</p>
+      <a bbKeepClear routerLink="/checkout" class="min-h-12 bb-btn bb-btn-solid sm:min-w-64"
+        >Check out</a
+      >
+      <a routerLink="/menu" class="justify-center bb-text-action self-center text-sm sm:self-end"
+        >Continue shopping</a
+      >
+    </div>
+  }
+</section>

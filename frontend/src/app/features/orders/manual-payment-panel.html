@@ -1,5 +1,5 @@
 <section
-  class="bb-panel-warning p-4 text-sm"
+  class="bb-panel-warning p-5 text-sm"
   aria-labelledby="pay-heading"
   data-testid="manual-payment"
 >
@@ -16,14 +16,21 @@
   }
 
   @if (accounts.error()) {
-    <p class="mt-3 text-red-800">We could not load our account details. Please reload the page.</p>
+    <p class="mt-3 text-red-800" role="alert">
+      We could not load our account details.
+      <button type="button" class="justify-center bb-text-action" (click)="accounts.reload()">
+        Try again
+      </button>
+    </p>
   } @else {
     <ul class="mt-3 space-y-2">
       @for (a of accounts.value() ?? []; track $index) {
         <li class="rounded-md bg-white p-3" data-testid="account">
           <span class="block font-medium">{{ a.label }}</span>
           <span class="block">{{ a.accountName }}</span>
-          <span class="block font-mono text-base tracking-wide">{{ a.accountNumber }}</span>
+          <span class="block font-mono text-base tracking-wide wrap-anywhere">{{
+            a.accountNumber
+          }}</span>
           @if (a.note) {
             <span class="mt-1 block text-muted">{{ a.note }}</span>
           }
@@ -73,7 +80,7 @@
         id="proof"
         type="file"
         accept="image/jpeg,image/png,application/pdf"
-        class="mt-1 block w-full text-sm"
+        class="mt-1 block min-h-11 w-full text-sm file:mr-3 file:min-h-11 file:cursor-pointer file:rounded-full file:border file:border-ink file:bg-white file:px-4"
         (change)="chooseFile($event)"
       />
       <p class="mt-1 text-xs text-muted">JPEG, PNG or PDF, up to 5 MB.</p>
@@ -81,7 +88,12 @@
     @if (error(); as message) {
       <p class="bb-alert bb-alert-error" role="alert">{{ message }}</p>
     }
-    <button type="submit" class="bb-btn bb-btn-solid" [disabled]="busy()">
+    <button
+      bbKeepClear
+      type="submit"
+      class="min-h-12 w-full bb-btn bb-btn-solid sm:w-auto sm:min-w-64"
+      [disabled]="busy()"
+    >
       {{ busy() ? 'Sending…' : 'I have paid' }}
     </button>
   </form>

@@ -20,6 +20,7 @@ import type {
 import { AuthSession } from '../../core/auth/auth-session';
 import { userMessage } from '../../core/http/problem';
 import { BD_MOBILE_PATTERN, normalizeBdMobile } from '../auth/phone';
+import { KeepClear } from '../../layout/back-to-top';
 import { CartStore } from '../cart/cart-store';
 import { BdtPipe, formatBdt } from '../../shared/bdt.pipe';
 import { formatDhakaDay, formatDhakaRange, nextDhakaDates } from '../../shared/dhaka-time';
@@ -37,7 +38,7 @@ export const BOOKING_DAYS = 14;
  */
 @Component({
   selector: 'bb-checkout-page',
-  imports: [ReactiveFormsModule, RouterLink, BdtPipe],
+  imports: [ReactiveFormsModule, RouterLink, BdtPipe, KeepClear],
   templateUrl: './checkout-page.html',
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
