@@ -4,6 +4,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import type { ManualPaymentAccount, OrderDetail } from '../../core/api/generated/models';
 import { AuthSession } from '../../core/auth/auth-session';
+import { FakeIntersectionObserver, fakeBrowser } from '../../layout/fake-browser.testing';
 import { ExternalNavigation } from '../../shared/external-navigation';
 import { CartStore } from '../cart/cart-store';
 import { OrderPage } from '../orders/order-page';
@@ -119,7 +120,10 @@ describe('checkout', () => {
       return found;
     };
 
+    afterEach(() => vi.unstubAllGlobals());
+
     beforeEach(async () => {
+      fakeBrowser();
       TestBed.inject(AuthSession).start('token', 900, {
         id: 'u1',
         fullName: 'Nusrat Jahan',
@@ -156,6 +160,30 @@ describe('checkout', () => {
       ]);
       http.expectOne('/api/v1/payments/methods').flush({ available: ['COD', 'MANUAL', 'ONLINE'] });
       await fixture.whenStable();
+    });
+
+    it('keeps the floating button off the delivery times', () => {
+      expect(() => FakeIntersectionObserver.watching('label.bb-choice')).not.toThrow();
+      expect(
+        FakeIntersectionObserver.watching('label.bb-choice').target?.querySelector(
+          'input[name="slot"]',
+        ),
+      ).not.toBeNull();
+    });
+
+    it('moves focus to the order summary once priced, without placing anything', async () => {
+      document.body.append(root);
+      await type('#area', 'DHANMONDI', 'change');
+      await type('#address', 'House 12, Road 5');
+      field<HTMLInputElement>('input[name="slot"]').click();
+      button('Review total').click();
+      http
+        .expectOne('/api/v1/checkout/quote')
+        .flush({ subtotal: 4430, deliveryFee: 60, discount: 0, total: 4490, currency: 'BDT' });
+      await fixture.whenStable();
+      expect(document.activeElement?.textContent?.trim()).toBe('Your order');
+      http.expectNone('/api/v1/orders');
+      root.remove();
     });
 
     it('reads delivery times again on request, without placing anything', async () => {

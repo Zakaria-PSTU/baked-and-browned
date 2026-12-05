@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, input, signal } from '@angular/core';
 import {
   AbstractControl,
   FormControl,
@@ -9,6 +9,7 @@ import {
 } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 import { AuthService } from '../../core/auth/auth.service';
+import { checkoutReturnUrl } from '../../core/auth/safe-return-url';
 import { userMessage } from '../../core/http/problem';
 import { BD_MOBILE_PATTERN, normalizeBdMobile } from './phone';
 
@@ -37,6 +38,15 @@ function passwordsMatch(group: AbstractControl): ValidationErrors | null {
 export class RegisterPage {
   private readonly auth = inject(AuthService);
   private readonly router = inject(Router);
+
+  /** `?returnUrl=` (bound by the router); only checkout is followed. */
+  readonly returnUrl = input<string | undefined>();
+
+  /** Carried back to log in, for a customer who has an account after all. */
+  protected readonly loginParams = computed(() => {
+    const returnUrl = checkoutReturnUrl(this.returnUrl());
+    return returnUrl ? { returnUrl } : {};
+  });
 
   protected readonly passwordMin = PASSWORD_MIN;
   protected readonly submitting = signal(false);
@@ -93,7 +103,8 @@ export class RegisterPage {
         password: value.password,
       })
       .subscribe({
-        next: () => void this.router.navigateByUrl('/account'),
+        next: () =>
+          void this.router.navigateByUrl(checkoutReturnUrl(this.returnUrl()) ?? '/account'),
         error: (err: unknown) => {
           this.error.set(userMessage(err, 'Could not create your account. Please try again.'));
           this.submitting.set(false);

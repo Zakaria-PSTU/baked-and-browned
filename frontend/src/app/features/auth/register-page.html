@@ -107,6 +107,11 @@
 
   <p class="mt-6 border-t border-line pt-4 text-center text-sm text-muted">
     Already have an account?
-    <a routerLink="/login" class="justify-center bb-text-action font-medium text-ink">Log in</a>
+    <a
+      routerLink="/login"
+      [queryParams]="loginParams()"
+      class="justify-center bb-text-action font-medium text-ink"
+      >Log in</a
+    >
   </p>
 </section>

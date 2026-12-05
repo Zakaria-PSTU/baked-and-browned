@@ -17,7 +17,7 @@
   </div>
 } @else if (order.hasValue()) {
   @let o = order.value();
-  @if (placed()) {
+  @if (placed() && active(o)) {
     <p class="mb-6 bb-alert bb-alert-success" role="status" data-testid="placed">
       Thank you! Your order is placed.
     </p>
@@ -134,7 +134,7 @@
           <dd>{{ o.total | bdt }}</dd>
         </div>
       </dl>
-      @if (o.payment.method === 'COD') {
+      @if (o.payment.method === 'COD' && active(o)) {
         <p class="text-muted">Pay {{ o.total | bdt }} in cash when it arrives.</p>
       } @else if (o.payment.method === 'ONLINE' && o.payment.status === 'SUCCEEDED') {
         <p class="text-muted" data-testid="paid-online">Paid online.</p>

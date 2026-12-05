@@ -1,8 +1,8 @@
-import { ChangeDetectionStrategy, Component, inject, input, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, input, signal } from '@angular/core';
 import { FormControl, FormGroup, ReactiveFormsModule, Validators } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 import { AuthService } from '../../core/auth/auth.service';
-import { safeReturnUrl } from '../../core/auth/safe-return-url';
+import { checkoutReturnUrl, safeReturnUrl } from '../../core/auth/safe-return-url';
 import { userMessage } from '../../core/http/problem';
 import { normalizeBdMobile } from './phone';
 
@@ -18,6 +18,12 @@ export class LoginPage {
 
   /** `?returnUrl=` (bound by the router); only in-app paths are followed. */
   readonly returnUrl = input<string | undefined>();
+
+  /** Carried to registration when the customer came from checkout. */
+  protected readonly registerParams = computed(() => {
+    const returnUrl = checkoutReturnUrl(this.returnUrl());
+    return returnUrl ? { returnUrl } : {};
+  });
 
   protected readonly submitting = signal(false);
   protected readonly error = signal<string | null>(null);

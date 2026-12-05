@@ -9,7 +9,7 @@ import { CheckoutApi } from '../checkout/checkout-api';
 import { CancelOrderPanel } from './cancel-order-panel';
 import { ManualPaymentPanel } from './manual-payment-panel';
 import { OnlinePaymentPanel } from './online-payment-panel';
-import { statusLabel } from './order-status';
+import { FINISHED, statusLabel } from './order-status';
 
 /**
  * One of the customer's orders, as snapshotted when it was placed. Messages and names are shown
@@ -42,6 +42,14 @@ export class OrderPage {
   });
 
   protected readonly formatRange = formatDhakaRange;
+
+  /**
+   * Whether the order is still on its way. A cancelled, expired or delivered order no longer says
+   * it was just placed or asks for cash on delivery.
+   */
+  protected active(order: OrderDetail): boolean {
+    return !FINISHED.has(order.status);
+  }
 
   /** Set when the customer cancelled on this page, for the confirmation message. */
   protected readonly justCancelled = signal(false);
