@@ -23,3 +23,11 @@ export function safeReturnUrl(candidate: string | null | undefined, fallback = '
     return fallback;
   }
 }
+
+/**
+ * The return address registration honours: checkout and nothing else, so a customer who registers
+ * on the way to ordering comes back to it. Everyone else lands on their account.
+ */
+export function checkoutReturnUrl(candidate: string | null | undefined): '/checkout' | null {
+  return safeReturnUrl(candidate) === '/checkout' ? '/checkout' : null;
+}

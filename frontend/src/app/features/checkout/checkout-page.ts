@@ -4,8 +4,10 @@ import {
   computed,
   DestroyRef,
   effect,
+  ElementRef,
   inject,
   signal,
+  viewChild,
 } from '@angular/core';
 import { rxResource, takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormControl, FormGroup, ReactiveFormsModule, Validators } from '@angular/forms';
@@ -88,6 +90,8 @@ export class CheckoutPage {
   protected readonly redirecting = signal(false);
   protected readonly error = signal<string | null>(null);
 
+  private readonly summary = viewChild<ElementRef<HTMLElement>>('summary');
+
   protected readonly formatDay = formatDhakaDay;
   protected readonly formatRange = formatDhakaRange;
 
@@ -148,10 +152,25 @@ export class CheckoutPage {
       .quote(request)
       .pipe(finalize(() => this.busy.set(false)))
       .subscribe({
-        next: (quote) => this.quote.set(quote),
+        next: (quote) => {
+          this.quote.set(quote);
+          this.focusSummary();
+        },
         error: (err: unknown) =>
           this.error.set(userMessage(err, 'We could not price your order. Please try again.')),
       });
+  }
+
+  /**
+   * "Review total" goes away once priced, which would drop keyboard focus. It moves to the summary,
+   * one step before "Place order", so a repeated key press cannot place the order. Focus the
+   * customer has moved to a field meanwhile is left alone.
+   */
+  private focusSummary(): void {
+    const active = document.activeElement;
+    if (!active || active === document.body || active instanceof HTMLButtonElement) {
+      this.summary()?.nativeElement.focus();
+    }
   }
 
   protected place(): void {

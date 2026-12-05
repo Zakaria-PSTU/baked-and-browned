@@ -39,6 +39,22 @@ cp infra/docker/.env.example infra/docker/.env   # set POSTGRES_PASSWORD
 docker compose -f infra/docker/compose.yaml up -d
 ```
 
+## Run the whole app locally
+
+```sh
+# Terminal 1: API with a throwaway database (Docker running). The dev profile adds the fake payment gateway.
+cd backend && ./mvnw spring-boot:test-run -Dspring-boot.run.arguments="--spring.profiles.active=dev"
+# Terminal 2: web app on http://localhost:4200
+cd frontend && npm ci && npm start
+```
+
+The database starts without products; load test data as in [.claude/skills/run-app/SKILL.md](.claude/skills/run-app/SKILL.md).
+Bank or wallet transfer appears only when `app.payments.manual.accounts` is configured.
+If the web app runs on another origin, add it to `APP_SECURITY_ALLOWED_ORIGINS`, or session refresh and logout return 403.
+On other ports also set `APP_PAYMENTS_ONLINE_RETURN_URL`, `APP_PAYMENTS_ONLINE_API_BASE_URL` and `APP_PAYMENTS_FAKE_CHECKOUT_BASE_URL`.
+
+Release status and known limits: [docs/qa/2026-12-05-f7-f9-verification.md](docs/qa/2026-12-05-f7-f9-verification.md).
+
 ## Pinned versions (Phase 1A bootstrap, 2026-11-17)
 
 Policy: latest **GA** release of each approved major line at bootstrap time (no RC/milestone). Exact

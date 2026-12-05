@@ -3,6 +3,7 @@ import { HttpTestingController, provideHttpClientTesting } from '@angular/common
 import { TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import type { MockInstance } from 'vitest';
+import { CartStore } from '../cart/cart-store';
 import { LoginPage } from './login-page';
 import { RegisterPage } from './register-page';
 
@@ -93,6 +94,63 @@ describe('auth pages', () => {
     });
   });
 
+  const link = (root: HTMLElement, label: string) =>
+    [...root.querySelectorAll('a')]
+      .find((a) => a.textContent?.trim() === label)
+      ?.getAttribute('href');
+
+  const UNSAFE = [
+    'https://evil.example/checkout',
+    '//evil.example/checkout',
+    '/\\evil.example',
+    'javascript:alert(1)',
+    'checkout',
+    '/admin',
+    '/orders/o1',
+    '/checkout/../admin',
+  ];
+
+  describe('checkout continuity', () => {
+    it('keeps the checkout return address on the way to registration, and no other', async () => {
+      const fixture = TestBed.createComponent(LoginPage);
+      const root = fixture.nativeElement as HTMLElement;
+      fixture.componentRef.setInput('returnUrl', '/checkout');
+      await fixture.whenStable();
+      expect(link(root, 'Create an account')).toBe('/register?returnUrl=%2Fcheckout');
+
+      for (const returnUrl of [undefined, ...UNSAFE]) {
+        fixture.componentRef.setInput('returnUrl', returnUrl);
+        await fixture.whenStable();
+        expect(link(root, 'Create an account')).toBe('/register');
+      }
+    });
+
+    it('keeps it from registration back to log in', async () => {
+      const fixture = TestBed.createComponent(RegisterPage);
+      const root = fixture.nativeElement as HTMLElement;
+      fixture.componentRef.setInput('returnUrl', '/checkout');
+      await fixture.whenStable();
+      expect(link(root, 'Log in')).toBe('/login?returnUrl=%2Fcheckout');
+
+      fixture.componentRef.setInput('returnUrl', '//evil.example');
+      await fixture.whenStable();
+      expect(link(root, 'Log in')).toBe('/login');
+    });
+
+    it('logs in back to checkout', async () => {
+      const fixture = TestBed.createComponent(LoginPage);
+      fixture.componentRef.setInput('returnUrl', '/checkout');
+      await fixture.whenStable();
+      setValue(fixture.nativeElement, 'identifier', '01712345678');
+      setValue(fixture.nativeElement, 'password', 'correct horse battery');
+      submit(fixture.nativeElement);
+
+      http.expectOne('/api/v1/auth/login').flush(authResponse);
+      await fixture.whenStable();
+      expect(navigateByUrl).toHaveBeenCalledWith('/checkout');
+    });
+  });
+
   describe('RegisterPage', () => {
     async function filled() {
       const fixture = TestBed.createComponent(RegisterPage);
@@ -104,6 +162,67 @@ describe('auth pages', () => {
       setValue(root, 'confirmPassword', 'correct horse battery');
       return fixture;
     }
+
+    async function registerAndLogIn(returnUrl: string) {
+      const fixture = await filled();
+      fixture.componentRef.setInput('returnUrl', returnUrl);
+      await fixture.whenStable();
+      submit(fixture.nativeElement);
+      http.expectOne('/api/v1/auth/register').flush(user, { status: 201, statusText: 'Created' });
+      // Nothing moves until the new account is also signed in.
+      expect(navigateByUrl).not.toHaveBeenCalled();
+      http.expectOne('/api/v1/auth/login').flush(authResponse);
+      await fixture.whenStable();
+    }
+
+    it('returns to checkout once registered and signed in, with the cart untouched', async () => {
+      localStorage.clear();
+      const cart = TestBed.inject(CartStore);
+      cart.add({
+        slug: 'celebration-cake',
+        productName: 'Celebration Cake',
+        choices: ['Size: 2 kg', 'Message on the cake: Happy day'],
+        line: {
+          productId: 'cake',
+          quantity: 2,
+          selectedOptionIds: ['two'],
+          customTexts: { message: 'Happy day' },
+        },
+      });
+      const before = structuredClone(cart.items());
+
+      // http.verify() also shows that registering sends no order.
+      await registerAndLogIn('/checkout');
+
+      expect(navigateByUrl).toHaveBeenCalledExactlyOnceWith('/checkout');
+      expect(cart.items()).toEqual(before);
+      localStorage.clear();
+    });
+
+    for (const returnUrl of UNSAFE) {
+      it(`goes to the account page for the return address ${returnUrl}`, async () => {
+        await registerAndLogIn(returnUrl);
+        expect(navigateByUrl).toHaveBeenCalledExactlyOnceWith('/account');
+      });
+    }
+
+    it('stays put when registration or the sign-in after it fails', async () => {
+      const fixture = await filled();
+      fixture.componentRef.setInput('returnUrl', '/checkout');
+      await fixture.whenStable();
+      const failure = { status: 500, statusText: 'Server Error' };
+
+      submit(fixture.nativeElement);
+      http.expectOne('/api/v1/auth/register').flush('down', failure);
+      await fixture.whenStable();
+
+      submit(fixture.nativeElement);
+      http.expectOne('/api/v1/auth/register').flush(user, { status: 201, statusText: 'Created' });
+      http.expectOne('/api/v1/auth/login').flush('down', failure);
+      await fixture.whenStable();
+
+      expect(navigateByUrl).not.toHaveBeenCalled();
+    });
 
     it('blocks short passwords and mismatched confirmation client-side', async () => {
       const fixture = await filled();

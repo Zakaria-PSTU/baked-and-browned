@@ -76,3 +76,17 @@ Secrets come only from the platform's secret store, never from files in the repo
 3. Register a customer, sign in, and reload after 15 minutes: still signed in.
 4. Place an order with each enabled payment method. The customer receives the SMS notices.
 5. An ADMIN marks the order through to delivery. A second ADMIN approves a test refund, and the refund is recorded as sent.
+
+## 5. Outstanding blockers and limits (5 December 2026)
+
+The platform is **not production-ready**. A local release candidate was verified: see [qa/2026-12-05-f7-f9-verification.md](qa/2026-12-05-f7-f9-verification.md).
+
+- [ ] Genuine product photographs with rights, and the real catalogue and prices. The illustrative preview photographs are not approved for production.
+- [ ] Signature products chosen.
+- [ ] Hero video (packaging and products confirmed) and editorial banner approved.
+- [ ] Delivery zones and fees confirmed and activated (section 3).
+- [ ] Production administrators provisioned, two of them (section 2).
+- [ ] SMS and payment sandbox verification; ADR-0018 and ADR-0027 accepted (section 3).
+- [ ] Hosting provisioned, including the SPA fallback ([staging-runbook.md](staging-runbook.md), section 6).
+- [ ] B2, the outbound-IP test for the SMS allowlist: blocked and not executed.
+- [ ] Safari, Android, real-device and screen-reader verification.

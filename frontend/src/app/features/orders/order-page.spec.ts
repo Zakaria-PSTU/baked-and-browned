@@ -146,6 +146,71 @@ describe('OrderPage cancellation', () => {
   });
 });
 
+describe('OrderPage placed banner and cash wording', () => {
+  let http: HttpTestingController;
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting()],
+    });
+    http = TestBed.inject(HttpTestingController);
+  });
+
+  afterEach(() => http.verify());
+
+  const open = async (order: OrderDetail) => {
+    const fixture = TestBed.createComponent(OrderPage);
+    fixture.componentRef.setInput('orderId', order.orderId);
+    fixture.componentRef.setInput('placed', '1');
+    await settle();
+    http.expectOne(`/api/v1/orders/${order.orderId}`).flush(order);
+    await fixture.whenStable();
+    return { fixture, root: fixture.nativeElement as HTMLElement };
+  };
+
+  it('thanks for a live cash order and asks for cash, until it is cancelled', async () => {
+    const { fixture, root } = await open(detail());
+    expect(root.querySelector('[data-testid="placed"]')).not.toBeNull();
+    expect(root.textContent).toContain('in cash when it arrives');
+
+    root.querySelector<HTMLButtonElement>('[data-testid="start-cancel"]')!.click();
+    await fixture.whenStable();
+    root.querySelector<HTMLButtonElement>('[data-testid="confirm-cancel"]')!.click();
+    http
+      .expectOne('/api/v1/orders/o1/cancel')
+      .flush(detail({ status: 'CANCELLED', cancellable: false }));
+    await fixture.whenStable();
+
+    expect(root.querySelector('[data-testid="cancelled"]')).not.toBeNull();
+    expect(root.querySelector('[data-testid="placed"]')).toBeNull();
+    expect(root.textContent).not.toContain('in cash when it arrives');
+  });
+
+  for (const status of ['CANCELLED', 'EXPIRED', 'DELIVERED'] as const) {
+    it(`keeps the payment and refund information on a ${status} paid order`, async () => {
+      const { root } = await open(
+        detail({
+          status,
+          cancellable: false,
+          payment: { method: 'ONLINE', status: 'SUCCEEDED', refundStatus: 'COMPLETED' },
+        }),
+      );
+      expect(root.querySelector('[data-testid="paid-online"]')).not.toBeNull();
+      expect(root.querySelector('[data-testid="refund-note"]')?.textContent).toContain(
+        'has been sent',
+      );
+    });
+  }
+
+  for (const status of ['CANCELLED', 'EXPIRED', 'DELIVERED'] as const) {
+    it(`says neither on a ${status} order`, async () => {
+      const { root } = await open(detail({ status, cancellable: false }));
+      expect(root.querySelector('[data-testid="placed"]')).toBeNull();
+      expect(root.textContent).not.toContain('in cash when it arrives');
+    });
+  }
+});
+
 describe('OrderPage online payment', () => {
   let http: HttpTestingController;
 

@@ -82,6 +82,7 @@ A refused configuration stops the application **before** it opens a database con
 
 - TLS terminates at the proxy. HTTP is redirected to HTTPS or refused.
 - The proxy serves the web app's static files and forwards `/api` to the API on the same origin.
+- **SPA fallback.** A request that matches no file and does not start with `/api` must return `index.html` with status 200, so direct visits and reloads of `/menu`, `/products/{slug}`, `/orders/{id}` and `/orders/{id}/payment` work (the last is where a payment returns). The static files are in `frontend/dist/baked-and-browned-web/browser`. Serve `index.html` without long-term caching; the hashed script and style files may be cached for a long time. Unknown paths then show the app's own "Page not found".
 - **Forwarded headers.** The API honours `X-Forwarded-For` and `X-Forwarded-Proto` only from trusted internal proxies (`server.forward-headers-strategy: native`, Tomcat's remote-IP handling). The proxy must send them, and its address must be one the API trusts; otherwise every request looks like it comes from the proxy and the per-IP rate limits (login 10 per 5 minutes, register 5 per 15 minutes) hit all users together. Check this in section 8. If the proxy is not on a private address, configure Spring Boot's trusted-proxy setting deliberately.
 - **Upload size.** Manual-payment proofs are at most 5 MB (the multipart limit is 5 MB per file and 6 MB per request). Allow at least 6 MB through the proxy, so a valid upload is not refused before it reaches the API.
 - **Public routes the proxy must pass through,** because the application protects them itself: `POST /api/v1/payments/webhooks/{provider}` (gateway callbacks) and `GET /api/v1/payments/{orderId}/return`. Staging has no gateway enabled, so only the first matters at launch.
@@ -148,6 +149,7 @@ Backups that have never been restored do not count.
 - **Start-up refusal:** read the message; it names every setting to fix. No data was touched.
 - **Late refusals:** the SMS adapter checks the address scheme and sender id length after the migrations may have run; an unreachable database fails at connection. Fix the setting and restart.
 - **Roll back the application** to the previous release: V16 and V17 are additive and the previous code ignores their columns and index. Sessions created by the older release get token version 0; where an account's version is above 0 those users sign in again (fail closed).
+- **Roll back the web app:** keep the previous build's files and switch the proxy back to them, `index.html` included. The F7–F9 changes are web-only (no API or database change), so they roll back on their own.
 - **Roll back data:** restore from backup (section 9). A migration is never edited after it has been applied anywhere.
 - **Do not** run `docker system prune`, delete volumes, or reuse a production key or database in staging.
 
