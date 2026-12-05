@@ -1,0 +1,125 @@
+@if (visible()) {
+  <section
+    class="mx-auto max-w-6xl px-4 py-10 md:px-6 md:py-14"
+    aria-labelledby="signature-title"
+    data-testid="signature-section"
+  >
+    <!-- A rule on each side of the heading where there is room for one. -->
+    <h2
+      id="signature-title"
+      class="mb-6 text-center bb-heading md:mb-8 lg:flex lg:items-center lg:gap-6 lg:before:h-px lg:before:flex-1 lg:before:bg-line lg:after:h-px lg:after:flex-1 lg:after:bg-line"
+    >
+      Discover our signature creations
+    </h2>
+
+    @if (products().length > 0) {
+      <div class="carousel" [class.carousel-paged]="paged()">
+        @if (paged()) {
+          <button
+            type="button"
+            class="arrow previous"
+            aria-label="Previous creations"
+            [attr.aria-disabled]="page() === 0"
+            (click)="goTo(page() - 1)"
+          >
+            <svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none">
+              <path d="M12.5 4.5L7 10l5.5 5.5" stroke="currentColor" stroke-width="1.5" />
+            </svg>
+          </button>
+        }
+        <ul #track class="track" (scroll)="onScroll(track)">
+          @for (p of products(); track p.id) {
+            <li class="card">
+              @if (p.imageUrl && !brokenImages().has(p.id)) {
+                <img
+                  [src]="p.imageUrl"
+                  [alt]="p.name"
+                  width="400"
+                  height="400"
+                  loading="lazy"
+                  class="aspect-square w-full object-cover"
+                  (error)="markBroken(p.id)"
+                />
+              } @else {
+                <div class="aspect-square w-full bg-wash" aria-hidden="true"></div>
+              }
+              <h3 class="mt-3 bb-product-name">{{ p.name }}</h3>
+              @if (p.description) {
+                <p class="description mt-1 text-sm text-muted">{{ p.description }}</p>
+              }
+              @if (unavailable(p); as why) {
+                <p class="mt-auto text-xs text-muted" [id]="'unavailable-' + p.id">
+                  {{ why.long }}
+                </p>
+                <button
+                  type="button"
+                  class="min-h-11 bb-btn bb-btn-outline"
+                  aria-disabled="true"
+                  [attr.aria-label]="'Order ' + p.name"
+                  [attr.aria-describedby]="'unavailable-' + p.id"
+                >
+                  Order
+                </button>
+              } @else {
+                <a
+                  [routerLink]="['/products', p.slug]"
+                  class="mt-auto min-h-11 bb-btn bb-btn-outline"
+                  [attr.aria-label]="'Order ' + p.name"
+                  >Order</a
+                >
+              }
+            </li>
+          }
+        </ul>
+        @if (paged()) {
+          <button
+            type="button"
+            class="arrow next"
+            aria-label="Next creations"
+            [attr.aria-disabled]="page() === pages().length - 1"
+            (click)="goTo(page() + 1)"
+          >
+            <svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none">
+              <path d="M7.5 4.5L13 10l-5.5 5.5" stroke="currentColor" stroke-width="1.5" />
+            </svg>
+          </button>
+          <div class="dots">
+            @for (index of pages(); track index) {
+              <button
+                type="button"
+                class="dot"
+                [attr.aria-label]="'Show page ' + (index + 1) + ' of ' + pages().length"
+                [attr.aria-current]="page() === index ? 'true' : null"
+                (click)="goTo(index)"
+              >
+                <span aria-hidden="true"></span>
+              </button>
+            }
+          </div>
+        }
+      </div>
+    } @else if (loading()) {
+      <p class="sr-only" aria-live="polite">Loading our signature creations…</p>
+      <ul class="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-5" aria-hidden="true">
+        @for (item of placeholders; track $index) {
+          <li><div class="aspect-square w-full bg-wash"></div></li>
+        }
+      </ul>
+    }
+
+    @if (failed().length > 0 && !loading()) {
+      <div class="mt-4 text-center">
+        <p class="bb-alert bb-alert-error text-left" role="alert">
+          @if (products().length > 0) {
+            Some creations could not be loaded.
+          } @else {
+            We could not load our signature creations.
+          }
+        </p>
+        <button type="button" class="mt-3 bb-btn bb-btn-outline" (click)="retry()">
+          Try again
+        </button>
+      </div>
+    }
+  </section>
+}

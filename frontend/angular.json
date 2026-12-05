@@ -43,6 +43,21 @@
               ],
               "outputHashing": "all"
             },
+            "preview": {
+              "optimization": false,
+              "extractLicenses": false,
+              "sourceMap": true,
+              "fileReplacements": [
+                {
+                  "replace": "src/preview/preview-providers.ts",
+                  "with": "src/preview/preview-providers.local.ts"
+                }
+              ],
+              "assets": [
+                { "glob": "**/*", "input": "public" },
+                { "glob": "**/*.png", "input": "preview-media", "output": "media/preview" }
+              ]
+            },
             "development": {
               "optimization": false,
               "extractLicenses": false,
@@ -62,6 +77,9 @@
             },
             "development": {
               "buildTarget": "baked-and-browned-web:build:development"
+            },
+            "preview": {
+              "buildTarget": "baked-and-browned-web:build:preview"
             }
           },
           "defaultConfiguration": "development"

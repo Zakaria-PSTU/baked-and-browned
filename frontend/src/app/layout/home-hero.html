@@ -24,13 +24,13 @@
 
   <div class="hero-content absolute inset-0">
     <div class="mx-auto flex h-full max-w-6xl flex-col items-start justify-center px-4 md:px-6">
-      <h2 id="hero-title" class="hero-title">
+      <h1 id="hero-title" class="hero-title">
         @for (line of content.headline; track line) {
           <span class="block">{{ line }} </span>
         }
-      </h2>
+      </h1>
       <a
-        [href]="catalogueHref"
+        [href]="collectionsHref"
         class="hero-cta mt-2 inline-flex min-h-11 items-center bb-link-caps md:mt-6"
         (click)="discover($event)"
         >{{ content.cta }}</a

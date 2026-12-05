@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, Component } from '@angular/core';
-import { CatalogueLink } from './storefront-view';
+import { RouterLink } from '@angular/router';
 
 /**
  * Presentation only: no offer, discount or price. The single CTA links to the working catalogue
@@ -7,7 +7,7 @@ import { CatalogueLink } from './storefront-view';
  */
 @Component({
   selector: 'bb-announcement-bar',
-  imports: [CatalogueLink],
+  imports: [RouterLink],
   template: `
     <section aria-label="Announcement" class="bg-ink text-white">
       <!-- The link keeps a 44px target by padding that its negative margin takes back. -->
@@ -17,8 +17,7 @@ import { CatalogueLink } from './storefront-view';
         <span>Discover our signature creations</span>
         <span aria-hidden="true"> · </span>
         <a
-          bbCatalogueLink
-          href="/"
+          routerLink="/menu"
           class="-my-3 inline-block py-3 underline underline-offset-4 hover:no-underline"
           >Explore the menu</a
         >

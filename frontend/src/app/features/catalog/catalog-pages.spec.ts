@@ -92,7 +92,7 @@ describe('catalog pages', () => {
       input.dispatchEvent(new Event('input'));
       root.querySelector('form')?.dispatchEvent(new Event('submit'));
 
-      expect(navigate).toHaveBeenCalledWith(['/'], {
+      expect(navigate).toHaveBeenCalledWith(['/menu'], {
         queryParams: { category: 'cookies', q: 'choc chip', page: undefined },
       });
       expect(root.textContent).toContain('No matching products found.');

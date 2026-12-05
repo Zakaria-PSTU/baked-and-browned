@@ -1,18 +1,33 @@
 import { isDevMode } from '@angular/core';
 import { Routes } from '@angular/router';
 import { requireAdmin, requireSignedIn, requireSignedOut } from './core/auth/auth.guards';
+import { redirectCatalogueAddress } from './layout/catalogue-address';
 
-/** Feature routes are lazy; guards are UX only (the API enforces access). */
+/**
+ * Feature routes are lazy; guards are UX only (the API enforces access). `data.footer` marks the
+ * pages that carry the storefront footer; account and checkout pages are left without it.
+ */
 export const routes: Routes = [
   {
     path: '',
     pathMatch: 'full',
     title: 'Baked & Browned',
+    data: { footer: true },
+    // Old catalogue addresses (`/?category=…`) can arrive while the home page is already open.
+    canActivate: [redirectCatalogueAddress],
+    runGuardsAndResolvers: 'always',
+    loadComponent: () => import('./features/home/home-page').then((m) => m.HomePage),
+  },
+  {
+    path: 'menu',
+    title: 'Menu · Baked & Browned',
+    data: { footer: true },
     loadComponent: () => import('./features/catalog/catalog-page').then((m) => m.CatalogPage),
   },
   {
     path: 'products/:slug',
     title: 'Product · Baked & Browned',
+    data: { footer: true },
     loadComponent: () => import('./features/catalog/product-page').then((m) => m.ProductPage),
   },
   {
@@ -118,6 +133,7 @@ export const routes: Routes = [
   {
     path: '**',
     title: 'Page not found · Baked & Browned',
+    data: { footer: true },
     loadComponent: () => import('./features/not-found/not-found-page').then((m) => m.NotFoundPage),
   },
 ];

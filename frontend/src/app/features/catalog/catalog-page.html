@@ -1,7 +1,5 @@
 <section>
-  <h1 id="catalogue" tabindex="-1" class="scroll-mt-[4.75rem] bb-heading md:scroll-mt-28">
-    Our menu
-  </h1>
+  <h1 class="bb-heading">Our menu</h1>
 
   <form class="mt-4 flex gap-2" role="search" [formGroup]="searchForm" (ngSubmit)="submitSearch()">
     <label for="catalog-search" class="sr-only">Search products</label>
@@ -18,23 +16,28 @@
 
   <nav aria-label="Categories" class="mt-4 flex flex-wrap gap-2 text-sm">
     <a
-      routerLink="/"
+      routerLink="/menu"
       [queryParams]="{ q: q() }"
-      (click)="showAll($event)"
       class="bb-chip"
       [class.bb-chip-active]="!category()"
       [attr.aria-current]="!category() ? 'page' : null"
       >All</a
     >
     @for (c of categories.error() ? [] : (categories.value() ?? []); track c.id) {
-      <a
-        routerLink="/"
-        [queryParams]="{ category: c.slug, q: q() }"
-        class="bb-chip"
-        [class.bb-chip-active]="category() === c.slug"
-        [attr.aria-current]="category() === c.slug ? 'page' : null"
-        >{{ c.name }}</a
-      >
+      @if (unavailable(c); as why) {
+        <span class="bb-chip cursor-default text-muted" [title]="why.long"
+          >{{ c.name }} · {{ why.short }}</span
+        >
+      } @else {
+        <a
+          routerLink="/menu"
+          [queryParams]="{ category: c.slug, q: q() }"
+          class="bb-chip"
+          [class.bb-chip-active]="category() === c.slug"
+          [attr.aria-current]="category() === c.slug ? 'page' : null"
+          >{{ c.name }}</a
+        >
+      }
     }
   </nav>
 

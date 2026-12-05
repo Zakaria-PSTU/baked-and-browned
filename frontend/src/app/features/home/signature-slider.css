@@ -1,0 +1,141 @@
+/* Phones: the arrows sit beside the dots, as there is no room beside two cards. */
+.carousel {
+  display: grid;
+  grid-template-columns: 2.75rem 1fr 2.75rem;
+  grid-template-areas:
+    'track track track'
+    'previous dots next';
+  align-items: center;
+  row-gap: 0.75rem;
+}
+.track {
+  grid-area: track;
+  display: flex;
+  gap: 0.75rem;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+  /* Room for the focus ring of the ORDER buttons. */
+  padding: 4px;
+  scroll-padding-inline: 4px;
+}
+.card {
+  display: flex;
+  flex: 0 0 calc((100% - 0.75rem) / 2);
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+  text-align: center;
+}
+/* Snapping is by whole pages, so a swipe, an arrow and a dot always agree. */
+.card:nth-child(2n + 1) {
+  scroll-snap-align: start;
+}
+.card > a {
+  margin-top: auto;
+}
+/* Keeps the outlined look, without the hover fill that would suggest it can be used. */
+.card > button[aria-disabled='true'] {
+  background-color: transparent;
+  color: var(--color-ink);
+  cursor: not-allowed;
+}
+.description {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+.card > h3,
+.card > p {
+  margin-bottom: 0.25rem;
+  overflow-wrap: anywhere;
+}
+.arrow {
+  display: inline-flex;
+  width: 2.75rem;
+  height: 2.75rem;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.arrow[aria-disabled='true'] {
+  color: var(--color-disabled);
+  cursor: default;
+}
+.previous {
+  grid-area: previous;
+}
+.next {
+  grid-area: next;
+}
+.dots {
+  grid-area: dots;
+  display: flex;
+  min-width: 0;
+  justify-content: center;
+}
+.dot {
+  display: inline-flex;
+  flex: 0 0 2.75rem;
+  height: 2.75rem;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.dot span {
+  width: 0.5rem;
+  height: 0.5rem;
+  border: 1px solid var(--color-ink);
+  border-radius: 9999px;
+}
+.dot[aria-current] span {
+  background-color: var(--color-ink);
+}
+
+/* Narrowest phones: five 44px dots do not fit between the arrows, so they take their own row. */
+@media (width < 22.5rem) {
+  .carousel {
+    grid-template-areas:
+      'track track track'
+      'dots dots dots'
+      'previous . next';
+  }
+}
+
+@media (width >= 48rem) {
+  .carousel {
+    grid-template-columns: 2.75rem minmax(0, 1fr) 2.75rem;
+    grid-template-areas:
+      'previous track next'
+      '. dots .';
+  }
+  .track {
+    gap: 1rem;
+  }
+  .card {
+    flex-basis: calc((100% - 2rem) / 3);
+  }
+  .card:nth-child(n) {
+    scroll-snap-align: none;
+  }
+  .card:nth-child(3n + 1) {
+    scroll-snap-align: start;
+  }
+}
+@media (width >= 64rem) {
+  .card {
+    flex-basis: calc((100% - 4rem) / 5);
+  }
+  .card:nth-child(n) {
+    scroll-snap-align: none;
+  }
+  .card:nth-child(5n + 1) {
+    scroll-snap-align: start;
+  }
+}
+/* Without arrows the row takes the whole width. */
+.carousel:not(.carousel-paged) .track {
+  grid-column: 1 / -1;
+}
