@@ -65,18 +65,23 @@
   } @else {
     <bb-site-header (logoutRequested)="logout()" />
   }
-  @if (showHero()) {
-    <bb-home-hero />
-  }
   <!--
-    The extra space below lets a page's last controls scroll clear of the back-to-top button. On the
-    hero view the page also stays tall enough for the catalogue to scroll to the top.
+    The home page runs edge to edge; its sections set their own widths. Elsewhere the extra space
+    below lets a page's last controls scroll clear of the back-to-top button (the footer does that
+    where there is one). A page with a footer is at least a screen tall, so the footer does not
+    jump while the page loads.
   -->
   <main
-    class="mx-auto max-w-6xl px-4 py-8"
-    [class.pb-24]="!isAdminRoute()"
-    [class.min-h-svh]="showHero()"
+    [class.mx-auto]="!showHero()"
+    [class.max-w-6xl]="!showHero()"
+    [class.px-4]="!showHero()"
+    [class.py-8]="!showHero()"
+    [class.pb-24]="!isAdminRoute() && !showFooter()"
+    [class.min-h-svh]="showHero() || showFooter()"
   >
+    @if (showHero()) {
+      <bb-home-hero />
+    }
     @if (adminAccessRemoved()) {
       <div
         role="alert"
@@ -99,6 +104,9 @@
       <router-outlet />
     </div>
   </main>
+  @if (showFooter()) {
+    <bb-site-footer />
+  }
   @if (!isAdminRoute()) {
     <bb-back-to-top />
   }

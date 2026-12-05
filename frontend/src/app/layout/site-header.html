@@ -240,15 +240,33 @@
         } @else if (storefront.categories.hasValue()) {
           @for (link of primaryLinks(); track link.slug) {
             <li>
-              <a
-                [routerLink]="['/']"
-                [queryParams]="{ category: link.slug }"
-                class="inline-flex min-h-11 min-w-11 items-center justify-center border-b-2"
-                [class.border-ink]="activeCategory() === link.slug"
-                [class.border-transparent]="activeCategory() !== link.slug"
-                [attr.aria-current]="activeCategory() === link.slug ? 'page' : null"
-                >{{ link.label }}</a
-              >
+              @if (storefront.unavailable(link.slug); as why) {
+                <!-- A disabled link: focusable, so the reason is heard, but it goes nowhere. -->
+                <span
+                  role="link"
+                  aria-disabled="true"
+                  tabindex="0"
+                  [attr.aria-describedby]="'nav-note-' + link.slug"
+                  class="relative inline-flex min-h-11 min-w-11 cursor-default items-center justify-center border-b-2 border-transparent text-muted"
+                  >{{ link.label
+                  }}<span
+                    aria-hidden="true"
+                    class="absolute inset-x-0 bottom-0 text-center text-[0.625rem] leading-3 font-normal tracking-normal normal-case"
+                    >{{ why.badge }}</span
+                  ></span
+                >
+                <span [id]="'nav-note-' + link.slug" hidden>{{ why.long }}</span>
+              } @else {
+                <a
+                  [routerLink]="['/menu']"
+                  [queryParams]="{ category: link.slug }"
+                  class="inline-flex min-h-11 min-w-11 items-center justify-center border-b-2"
+                  [class.border-ink]="activeCategory() === link.slug"
+                  [class.border-transparent]="activeCategory() !== link.slug"
+                  [attr.aria-current]="activeCategory() === link.slug ? 'page' : null"
+                  >{{ link.label }}</a
+                >
+              }
             </li>
           }
           @if (storefront.categories.value().length === 0) {
@@ -287,8 +305,7 @@
         </li>
         <li>
           <a
-            bbCatalogueLink
-            href="/"
+            routerLink="/menu"
             (click)="close(false)"
             class="inline-flex min-h-11 min-w-11 items-center justify-center border-b-2"
             [class.border-ink]="allActive()"
@@ -303,34 +320,43 @@
         <div
           id="collections-panel"
           data-testid="mega-menu"
-          class="absolute inset-x-0 top-full z-40 border-b border-line bg-white"
+          class="absolute inset-x-0 top-full z-40 border-b border-line bg-white tracking-normal normal-case"
         >
-          <div class="mx-auto grid max-w-6xl gap-8 px-6 py-8 md:grid-cols-[14rem_1fr]">
+          <div
+            class="mx-auto grid max-w-6xl grid-cols-[18rem_1fr] gap-6 px-6 py-6 lg:grid-cols-[22rem_1fr] lg:gap-8"
+          >
             <div>
               <h2 class="text-xs font-medium tracking-[0.14em] text-muted uppercase">
                 SHOP BY CATEGORY
               </h2>
-              <ul class="mt-3 text-sm">
+              <ul class="mt-2 grid grid-cols-2 gap-x-4 text-sm font-normal">
                 <li>
                   <a
-                    bbCatalogueLink
-                    href="/"
+                    routerLink="/menu"
                     (click)="close(false)"
-                    class="flex min-h-11 items-center justify-between border-b border-line"
+                    class="flex min-h-11 items-center border-b border-line hover:underline"
                     >All products</a
                   >
                 </li>
                 @if (!storefront.categories.error() && storefront.categories.hasValue()) {
                   @for (c of storefront.categories.value(); track c.id) {
                     <li>
-                      <a
-                        [routerLink]="['/']"
-                        [queryParams]="{ category: c.slug }"
-                        (click)="close(false)"
-                        class="flex min-h-11 items-center justify-between border-b border-line"
-                        [attr.aria-current]="activeCategory() === c.slug ? 'page' : null"
-                        >{{ c.name }}<span aria-hidden="true">›</span></a
-                      >
+                      @if (storefront.unavailable(c.slug); as why) {
+                        <span
+                          class="flex min-h-11 flex-col justify-center border-b border-line whitespace-normal"
+                          [title]="why.long"
+                          >{{ c.name }}<span class="text-xs text-muted">{{ why.short }}</span></span
+                        >
+                      } @else {
+                        <a
+                          [routerLink]="['/menu']"
+                          [queryParams]="{ category: c.slug }"
+                          (click)="close(false)"
+                          class="flex min-h-11 items-center border-b border-line whitespace-normal hover:underline"
+                          [attr.aria-current]="activeCategory() === c.slug ? 'page' : null"
+                          >{{ c.name }}</a
+                        >
+                      }
                     </li>
                   }
                 }
@@ -345,23 +371,21 @@
                   Categories could not be loaded. Please try again.
                 </p>
               } @else if (storefront.categories.hasValue()) {
-                <ul class="mt-3 grid grid-cols-2 gap-3 md:grid-cols-4">
-                  @for (c of storefront.categories.value(); track c.id) {
-                    <li>
-                      <a
-                        [routerLink]="['/']"
-                        [queryParams]="{ category: c.slug }"
-                        (click)="close(false)"
-                        class="flex aspect-square items-end bg-wash p-3 text-xs font-medium tracking-[0.12em] uppercase hover:underline"
-                        >{{ c.name }}</a
-                      >
-                    </li>
-                  } @empty {
-                    <li class="col-span-full text-sm text-muted">
-                      Our menu is currently unavailable.
-                    </li>
-                  }
-                </ul>
+                @if (storefront.categories.value().length === 0) {
+                  <p class="mt-3 text-sm text-muted">Our menu is currently unavailable.</p>
+                } @else {
+                  <ul class="mt-3 grid grid-cols-2 gap-3 lg:grid-cols-4">
+                    @for (tile of featured(); track tile.slug) {
+                      <li>
+                        <bb-category-tile
+                          [slug]="tile.slug"
+                          [label]="tile.label"
+                          (activated)="close(false)"
+                        />
+                      </li>
+                    }
+                  </ul>
+                }
               } @else {
                 <p class="mt-3 text-sm text-muted" aria-live="polite">Loading categories…</p>
               }
@@ -378,6 +402,7 @@
     [signedIn]="!!user()"
     [isAdmin]="isAdmin()"
     [activeCategory]="activeCategory()"
+    [allActive]="allActive()"
     (closed)="closeDrawer()"
     (logoutRequested)="logout()"
   />

@@ -103,7 +103,7 @@ export class SearchPanel {
       return;
     }
     this.message.set(null);
-    void this.router.navigate(['/'], { queryParams: { q } });
+    void this.router.navigate(['/menu'], { queryParams: { q } });
     this.closed.emit();
   }
 

@@ -8,7 +8,6 @@ import { of } from 'rxjs';
 import { vi } from 'vitest';
 import { App } from '../app';
 import { CatalogApi } from '../features/catalog/catalog-api';
-import { CatalogPage } from '../features/catalog/catalog-page';
 import { BackToTop } from './back-to-top';
 import { FakeIntersectionObserver, fakeBrowser, type FakeMedia } from './fake-browser.testing';
 import { REDUCED_MOTION } from './media-query';
@@ -16,15 +15,16 @@ import { StorefrontView, isHeroUrl } from './storefront-view';
 
 const settle = () => new Promise((resolve) => setTimeout(resolve));
 
-@Component({ template: '<h1 id="catalogue" tabindex="-1">Our menu</h1>' })
-class CatalogueStub {}
+@Component({ template: '<h2 id="collections" tabindex="-1">Collections</h2>' })
+class HomeStub {}
 
 @Component({ template: '<p>Stub page</p>' })
 class StubPage {}
 
 const providers = [
   provideRouter([
-    { path: '', component: CatalogueStub },
+    { path: '', component: HomeStub },
+    { path: 'menu', component: StubPage },
     { path: 'cart', component: StubPage },
     { path: 'admin', component: StubPage },
     { path: 'products/:slug', component: StubPage },
@@ -93,15 +93,17 @@ describe('storefront views', () => {
     await refresh();
   }
 
-  it('counts only the unfiltered root as the hero view', () => {
+  it('counts only the home page as the hero view', () => {
     const router = TestBed.inject(Router);
-    for (const url of ['/', '/?page=0', '/#catalogue']) {
+    for (const url of ['/', '/?page=0', '/#collections']) {
       expect(isHeroUrl(router, url), url).toBe(true);
     }
     for (const url of [
       '/?category=brownies',
       '/?q=fudge',
       '/?page=1',
+      '/#catalogue',
+      '/menu',
       '/cart',
       '/products/fudge-box',
       '/admin',
@@ -124,10 +126,10 @@ describe('storefront views', () => {
     });
   }
 
-  it('shows the hero on the default catalogue only', async () => {
+  it('shows the hero on the home page only', async () => {
     await open('/');
     expect(hero()).not.toBeNull();
-    for (const url of ['/?category=brownies', '/?q=fudge', '/?page=2', '/cart', '/admin']) {
+    for (const url of ['/menu', '/menu?category=brownies', '/menu?q=fudge', '/cart', '/admin']) {
       await go(url);
       expect(hero(), url).toBeNull();
       expect(root.querySelector('video'), url).toBeNull();
@@ -167,7 +169,7 @@ describe('storefront views', () => {
     it('is solid away from the hero view and has no admin counterpart', async () => {
       await open('/cart');
       expect(headerMode()).toBe('solid');
-      await go('/?category=brownies');
+      await go('/menu?category=brownies');
       expect(headerMode()).toBe('solid');
       await go('/admin');
       expect(root.querySelector('bb-site-header')).toBeNull();
@@ -182,34 +184,33 @@ describe('storefront views', () => {
     });
   });
 
-  describe('catalogue links', () => {
+  describe('menu and collection links', () => {
     for (const [scope, text] of [
       ['section[aria-label="Announcement"]', 'Explore the menu'],
       ['[data-testid="category-nav"]', 'Menu'],
     ] as const) {
-      it(`${text} scrolls to the catalogue on the hero view`, async () => {
+      it(`${text} opens the menu from the home page and other pages`, async () => {
         await open('/');
-        await click(link(scope, text));
-        expect(scrolledIntoView).toHaveBeenCalledWith({ behavior: 'smooth', block: 'start' });
-        expect(document.activeElement?.id).toBe('catalogue');
-      });
-
-      it(`${text} reaches the catalogue from other pages and filtered views`, async () => {
-        await open('/cart');
-        for (const from of ['/cart', '/?category=brownies']) {
+        for (const from of ['/', '/cart', '/menu?category=brownies']) {
           await go(from);
-          scrolledIntoView.mockClear();
           await click(link(scope, text));
-          expect(TestBed.inject(Router).url, from).toBe('/');
-          expect(scrolledIntoView, from).toHaveBeenCalledTimes(1);
+          expect(TestBed.inject(Router).url, from).toBe('/menu');
         }
       });
     }
 
+    it('scrolls to the collections from DISCOVER without leaving the home page', async () => {
+      await open('/');
+      await click(link('bb-home-hero', 'Discover'));
+      expect(scrolledIntoView).toHaveBeenCalledWith({ behavior: 'smooth', block: 'start' });
+      expect(document.activeElement?.id).toBe('collections');
+      expect(TestBed.inject(Router).url).toBe('/');
+    });
+
     it('jumps without animation under reduced motion', async () => {
       media.set(REDUCED_MOTION, true);
       await open('/');
-      await click(link('[data-testid="category-nav"]', 'Menu'));
+      await click(link('bb-home-hero', 'Discover'));
       expect(scrolledIntoView).toHaveBeenCalledWith({ behavior: 'auto', block: 'start' });
     });
 
@@ -222,10 +223,10 @@ describe('storefront views', () => {
       expect(TestBed.inject(Router).url).toBe('/cart');
     });
 
-    it('starts the next page at the top when leaving the hero view', async () => {
+    it('starts the next page at the top when leaving the home page', async () => {
       await open('/');
       document.documentElement.scrollTop = 500;
-      await go('/?category=brownies');
+      await go('/menu?category=brownies');
       expect(document.documentElement.scrollTop).toBe(0);
     });
 
@@ -236,19 +237,25 @@ describe('storefront views', () => {
       expect(document.documentElement.scrollTop).toBe(500);
       document.documentElement.scrollTop = 0;
     });
-  });
 
-  it('keeps the catalogue in view from its own "All" control, on a plain click only', async () => {
-    const keep = vi.spyOn(TestBed.inject(StorefrontView), 'keepCatalogueInView');
-    const page = TestBed.createComponent(CatalogPage);
-    page.componentRef.setInput('category', 'brownies');
-    await page.whenStable().catch(() => undefined);
-    page.detectChanges();
-    const all = (page.nativeElement as HTMLElement).querySelector('a.bb-chip')!;
-    all.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true }));
-    expect(keep).not.toHaveBeenCalled();
-    all.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-    expect(keep).toHaveBeenCalledTimes(1);
+    it('starts a page at the top when it is reached from the foot of another', async () => {
+      await open('/cart');
+      document.documentElement.scrollTop = 500;
+      const plain = new MouseEvent('click', { cancelable: true });
+      TestBed.inject(StorefrontView).followToTop(plain, '/menu');
+      await go('/menu');
+      expect(document.documentElement.scrollTop).toBe(0);
+
+      // A modified click opens elsewhere, so this page keeps its place.
+      document.documentElement.scrollTop = 500;
+      TestBed.inject(StorefrontView).followToTop(
+        new MouseEvent('click', { cancelable: true, ctrlKey: true }),
+        '/cart',
+      );
+      await go('/cart');
+      expect(document.documentElement.scrollTop).toBe(500);
+      document.documentElement.scrollTop = 0;
+    });
   });
 
   describe('back to top', () => {

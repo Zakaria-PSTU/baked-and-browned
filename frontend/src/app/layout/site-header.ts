@@ -16,12 +16,14 @@ import { filter, map } from 'rxjs';
 import { AuthSession } from '../core/auth/auth-session';
 import { CartStore } from '../features/cart/cart-store';
 import { AnnouncementBar } from './announcement-bar';
+import { FEATURED_SLUGS, availableTiles } from './category-media';
+import { CategoryTile } from './category-tile';
 import { mediaQuery } from './media-query';
 import { MobileDrawer } from './mobile-drawer';
 import { SearchPanel } from './search-panel';
 import { StorefrontCategories } from './storefront-categories';
 import { primaryNavLinks, visibleSupportChannels } from './storefront-config';
-import { CatalogueLink, StorefrontView } from './storefront-view';
+import { StorefrontView } from './storefront-view';
 
 /** The one disclosure that can be open at a time (the mobile drawer is separate). */
 type Panel = 'menu' | 'search' | 'account' | 'help';
@@ -37,7 +39,7 @@ type Panel = 'menu' | 'search' | 'account' | 'help';
  */
 @Component({
   selector: 'bb-site-header',
-  imports: [RouterLink, AnnouncementBar, SearchPanel, MobileDrawer, CatalogueLink],
+  imports: [RouterLink, AnnouncementBar, SearchPanel, MobileDrawer, CategoryTile],
   templateUrl: './site-header.html',
   styleUrl: './site-header.css',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -92,13 +94,15 @@ export class SiteHeader {
     { initialValue: this.router.url },
   );
 
+  private readonly onMenu = computed(() => this.url().split(/[?#]/)[0] === '/menu');
+
   protected readonly activeCategory = computed(() => {
     const value = this.router.parseUrl(this.url()).queryParams['category'];
-    return typeof value === 'string' ? value : null;
+    return this.onMenu() && typeof value === 'string' ? value : null;
   });
 
-  protected readonly onHome = computed(() => this.url().split('?')[0] === '/');
-  protected readonly allActive = computed(() => this.onHome() && !this.activeCategory());
+  /** The whole menu, unfiltered by category: what the Menu link leads to. */
+  protected readonly allActive = computed(() => this.onMenu() && !this.activeCategory());
 
   private readonly categoryList = computed(() => {
     const resource = this.storefront.categories;
@@ -107,6 +111,7 @@ export class SiteHeader {
   });
 
   protected readonly primaryLinks = computed(() => primaryNavLinks(this.categoryList()));
+  protected readonly featured = computed(() => availableTiles(this.categoryList(), FEATURED_SLUGS));
 
   /** A selected category that has no primary link is shown on the Collections button instead. */
   protected readonly activeInCollections = computed(() => {

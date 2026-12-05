@@ -9,9 +9,9 @@
   }
 }
 
-/* A sticky header cannot be scrolled past, so a tall menu scrolls within itself. */
-.bb-header-stick #collections-panel {
-  max-height: calc(100svh - 6rem);
+/* The collections menu stays within the screen (below the announcement and header) and scrolls. */
+#collections-panel {
+  max-height: calc(100svh - 9rem);
   overflow-y: auto;
 }
 

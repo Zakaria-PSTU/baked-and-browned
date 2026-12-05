@@ -13,7 +13,6 @@ import {
 import { RouterLink } from '@angular/router';
 import { StorefrontCategories } from './storefront-categories';
 import { visibleSupportChannels } from './storefront-config';
-import { CatalogueLink } from './storefront-view';
 
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -25,7 +24,7 @@ const FOCUSABLE =
  */
 @Component({
   selector: 'bb-mobile-drawer',
-  imports: [RouterLink, CatalogueLink],
+  imports: [RouterLink],
   template: `
     <div class="fixed inset-0 z-50 bg-black/40" aria-hidden="true" (click)="close()"></div>
     <div
@@ -71,25 +70,31 @@ const FOCUSABLE =
           <ul class="mt-2 text-base">
             <li>
               <a
-                bbCatalogueLink
-                href="/"
+                routerLink="/menu"
                 (click)="close()"
                 class="flex min-h-11 items-center border-b border-line"
-                [attr.aria-current]="!activeCategory() ? 'page' : null"
+                [attr.aria-current]="allActive() ? 'page' : null"
                 >All products</a
               >
             </li>
             @if (!categories.categories.error() && categories.categories.hasValue()) {
               @for (c of categories.categories.value(); track c.id) {
                 <li>
-                  <a
-                    [routerLink]="['/']"
-                    [queryParams]="{ category: c.slug }"
-                    (click)="close()"
-                    class="flex min-h-11 items-center border-b border-line"
-                    [attr.aria-current]="activeCategory() === c.slug ? 'page' : null"
-                    >{{ c.name }}</a
-                  >
+                  @if (categories.unavailable(c.slug); as why) {
+                    <span
+                      class="flex min-h-11 items-center justify-between gap-3 border-b border-line"
+                      >{{ c.name }}<span class="text-xs text-muted">{{ why.short }}</span></span
+                    >
+                  } @else {
+                    <a
+                      [routerLink]="['/menu']"
+                      [queryParams]="{ category: c.slug }"
+                      (click)="close()"
+                      class="flex min-h-11 items-center border-b border-line"
+                      [attr.aria-current]="activeCategory() === c.slug ? 'page' : null"
+                      >{{ c.name }}</a
+                    >
+                  }
                 </li>
               } @empty {
                 <li class="py-3 text-sm text-muted">Our menu is currently unavailable.</li>
@@ -221,6 +226,8 @@ export class MobileDrawer {
   readonly isAdmin = input.required<boolean>();
   /** The active category slug, so its row shows the current state. */
   readonly activeCategory = input<string | null>(null);
+  /** Whether the whole menu is the current page. */
+  readonly allActive = input(false);
   readonly closed = output<void>();
   readonly logoutRequested = output<void>();
 

@@ -36,6 +36,7 @@ describe('SiteHeader', () => {
       providers: [
         provideRouter([
           { path: '', component: StubPage },
+          { path: 'menu', component: StubPage },
           { path: 'cart', component: StubPage },
         ]),
         provideHttpClient(),
@@ -88,13 +89,13 @@ describe('SiteHeader', () => {
     ...root.querySelectorAll<HTMLAnchorElement>('[data-testid="category-nav"] a'),
   ];
 
-  it('shows the wordmark and a single announcement call to action to the catalogue', async () => {
+  it('shows the wordmark and a single announcement call to action to the menu', async () => {
     create();
     await loadCategories();
     expect($('header')?.textContent).toContain('Baked & Browned');
     const cta = [...root.querySelectorAll('section[aria-label="Announcement"] a')];
     expect(cta.map((a) => a.textContent?.trim())).toEqual(['Explore the menu']);
-    expect(cta[0]?.getAttribute('href')).toBe('/');
+    expect(cta[0]?.getAttribute('href')).toBe('/menu');
     expect(root.textContent).toContain('Discover our signature creations');
   });
 
@@ -207,11 +208,11 @@ describe('SiteHeader', () => {
       );
       expect(row).toEqual(['Brownies', 'Cakes', 'Bomboloni', 'Cookies', 'Collections', 'Menu']);
       expect(rowLinks().map((a) => a.getAttribute('href'))).toEqual([
-        '/?category=brownies',
-        '/?category=signature-cakes',
-        '/?category=bomboloni',
-        '/?category=cookies-and-treats',
-        '/',
+        '/menu?category=brownies',
+        '/menu?category=signature-cakes',
+        '/menu?category=bomboloni',
+        '/menu?category=cookies-and-treats',
+        '/menu',
       ]);
     });
 
@@ -229,12 +230,12 @@ describe('SiteHeader', () => {
         ...root.querySelectorAll<HTMLAnchorElement>('[data-testid="mega-menu"] ul:first-of-type a'),
       ].map((a) => a.getAttribute('href'));
       expect(links.slice(0, 6)).toEqual([
-        '/',
-        '/?category=brownies',
-        '/?category=signature-cakes',
-        '/?category=bomboloni',
-        '/?category=cookies-and-treats',
-        '/?category=swiss-roll',
+        '/menu',
+        '/menu?category=brownies',
+        '/menu?category=signature-cakes',
+        '/menu?category=bomboloni',
+        '/menu?category=cookies-and-treats',
+        '/menu?category=swiss-roll',
       ]);
     });
 
@@ -277,6 +278,39 @@ describe('SiteHeader', () => {
     // Identical lines merge, so two adds are one line of quantity 2.
     expect($('[data-testid="cart-link"] .bb-badge')?.textContent?.trim()).toBe('2');
     expect($('[data-testid="cart-link"]')?.getAttribute('aria-label')).toBe('Cart, 2 items');
+  });
+
+  describe('featured squares', () => {
+    const squares = () => [
+      ...root.querySelectorAll<HTMLAnchorElement>('[data-testid="mega-menu"] bb-category-tile a'),
+    ];
+
+    it('shows the four featured categories the API returns, beside the complete list', async () => {
+      create();
+      await loadCategories(
+        ['brownies', 'signature-cakes', 'bomboloni', 'cookies-and-treats', 'artisan-breads'].map(
+          (slug) => ({ id: slug, slug, name: slug }),
+        ),
+      );
+      press(button('Collections'));
+      expect(squares().map((a) => a.textContent?.trim())).toEqual([
+        'Brownies',
+        'Cakes',
+        'Bomboloni',
+        'Cookies',
+      ]);
+      expect(squares()[0]?.getAttribute('href')).toBe('/menu?category=brownies');
+      expect($('[data-testid="mega-menu"] a[href="/menu?category=artisan-breads"]')).not.toBeNull();
+    });
+
+    it('leaves out a featured category that does not exist, and closes when one is used', async () => {
+      create();
+      await loadCategories();
+      press(button('Collections'));
+      expect(squares().map((a) => a.textContent?.trim())).toEqual(['Brownies']);
+      press(squares()[0]!);
+      expect($('[data-testid="mega-menu"]')).toBeNull();
+    });
   });
 
   describe('collections menu', () => {
@@ -348,7 +382,7 @@ describe('SiteHeader', () => {
       $<HTMLFormElement>('form[role="search"]')!.dispatchEvent(new Event('submit'));
       fixture.detectChanges();
 
-      expect(navigate).toHaveBeenCalledWith(['/'], { queryParams: { q: 'chocolate' } });
+      expect(navigate).toHaveBeenCalledWith(['/menu'], { queryParams: { q: 'chocolate' } });
       expect($('#site-search')).toBeNull();
     });
 
@@ -406,6 +440,23 @@ describe('SiteHeader', () => {
       expect(facebook?.getAttribute('rel')).toContain('noopener');
     });
 
+    it('marks "All products" as the current page on the whole menu only', async () => {
+      create();
+      await loadCategories();
+      $<HTMLButtonElement>('button[aria-label="Open menu"]')!.click();
+      fixture.detectChanges();
+      const all = () => $('[role="dialog"] a[href="/menu"]')!;
+      expect(all().getAttribute('aria-current')).toBeNull();
+
+      $<HTMLButtonElement>('button[aria-label="Close menu"]')!.click();
+      await TestBed.inject(Router).navigateByUrl('/menu');
+      await settle();
+      fixture.detectChanges();
+      $<HTMLButtonElement>('button[aria-label="Open menu"]')!.click();
+      fixture.detectChanges();
+      expect(all().getAttribute('aria-current')).toBe('page');
+    });
+
     it('closes when the close control is used', async () => {
       create();
       await loadCategories();
@@ -440,7 +491,7 @@ describe('SiteHeader', () => {
     it('marks only the active category, and never both states at once', async () => {
       create();
       await loadCategories();
-      await TestBed.inject(Router).navigateByUrl('/?category=brownies');
+      await TestBed.inject(Router).navigateByUrl('/menu?category=brownies');
       await settle();
       fixture.detectChanges();
       expect(underlined(brownies())).toEqual({ ink: true, transparent: false });
@@ -448,11 +499,15 @@ describe('SiteHeader', () => {
       expect(underlined(collections())).toEqual({ ink: false, transparent: true });
     });
 
-    it('marks Menu on the default view and clears it under a category', async () => {
+    it('marks Menu on the whole menu only, not on the home page or under a category', async () => {
       create();
       await loadCategories();
+      expect(underlined(menu())).toEqual({ ink: false, transparent: true });
+      await TestBed.inject(Router).navigateByUrl('/menu');
+      await settle();
+      fixture.detectChanges();
       expect(underlined(menu())).toEqual({ ink: true, transparent: false });
-      await TestBed.inject(Router).navigateByUrl('/?category=swiss-roll');
+      await TestBed.inject(Router).navigateByUrl('/menu?category=swiss-roll');
       await settle();
       fixture.detectChanges();
       expect(underlined(menu())).toEqual({ ink: false, transparent: true });

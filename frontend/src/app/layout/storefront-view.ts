@@ -1,36 +1,29 @@
 import { Location } from '@angular/common';
-import {
-  Directive,
-  Injectable,
-  Injector,
-  afterNextRender,
-  computed,
-  inject,
-  signal,
-} from '@angular/core';
+import { Injectable, computed, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { NavigationEnd, NavigationStart, Router } from '@angular/router';
+import {
+  NavigationCancel,
+  NavigationCancellationCode,
+  NavigationEnd,
+  NavigationError,
+  NavigationStart,
+  Router,
+} from '@angular/router';
+import { isCatalogueAddress } from './catalogue-address';
 import { prefersReducedMotion } from './media-query';
 
-/** The id of the catalogue heading, the destination of DISCOVER and the menu links. */
-export const CATALOGUE_ID = 'catalogue';
+/** The id of the home page's collection heading, the destination of DISCOVER. */
+export const COLLECTIONS_ID = 'collections';
 
 /** A click the application may take over; a modified one keeps its normal browser behaviour. */
 export function isPlainClick(event: MouseEvent): boolean {
   return !(event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey);
 }
 
-/**
- * The hero sits above the default, unfiltered catalogue only: the root path with no category, no
- * search and no later page. The same page rule as the catalogue itself.
- */
+/** The hero belongs to the home page only. An old catalogue address on `/` is not the home page. */
 export function isHeroUrl(router: Router, url: string): boolean {
   const tree = router.parseUrl(url);
-  if (tree.root.hasChildren()) {
-    return false;
-  }
-  const { category, q, page } = tree.queryParams;
-  return !category && !q && !(Number.parseInt(page ?? '0', 10) > 0);
+  return !tree.root.hasChildren() && !isCatalogueAddress(tree.queryParams, tree.fragment);
 }
 
 /**
@@ -41,13 +34,14 @@ export function isHeroUrl(router: Router, url: string): boolean {
 @Injectable({ providedIn: 'root' })
 export class StorefrontView {
   private readonly router = inject(Router);
-  private readonly injector = inject(Injector);
 
-  private readonly url = signal(this.router.navigated ? this.router.url : inject(Location).path());
+  private readonly url = signal(
+    this.router.navigated ? this.router.url : inject(Location).path(true),
+  );
   readonly isHeroView = computed(() => isHeroUrl(this.router, this.url()));
 
   private fromHistory = false;
-  private catalogueOnArrival = false;
+  private topOnArrival = false;
 
   constructor() {
     this.router.events.pipe(takeUntilDestroyed()).subscribe((event) => {
@@ -55,77 +49,56 @@ export class StorefrontView {
         this.fromHistory = event.navigationTrigger === 'popstate';
       } else if (event instanceof NavigationEnd) {
         this.arrive(event.urlAfterRedirects);
+      } else if (
+        event instanceof NavigationError ||
+        // A redirect or a newer navigation cancels this one, and still arrives somewhere.
+        (event instanceof NavigationCancel &&
+          event.code !== NavigationCancellationCode.Redirect &&
+          event.code !== NavigationCancellationCode.SupersededByNewNavigation)
+      ) {
+        this.topOnArrival = false;
       }
     });
   }
 
-  /** Menu links: go to the catalogue from anywhere. */
-  goToCatalogue(): void {
-    if (this.isHeroView()) {
-      this.scrollToCatalogue();
-      return;
-    }
-    this.catalogueOnArrival = true;
-    void this.router.navigate(['/']);
-  }
-
   /**
-   * For the catalogue's own controls that lead back to the unfiltered list: the hero returns above
-   * it, so the catalogue is brought back into view.
+   * Moves to the collection section. Returns false when it is not on screen yet, so the caller can
+   * leave the link to do its normal work.
    */
-  keepCatalogueInView(): void {
-    if (!this.isHeroView()) {
-      this.catalogueOnArrival = true;
-    }
-  }
-
-  scrollToCatalogue(): void {
-    afterNextRender(
-      () => {
-        const heading = document.getElementById(CATALOGUE_ID);
-        heading?.scrollIntoView?.({
-          behavior: prefersReducedMotion() ? 'auto' : 'smooth',
-          block: 'start',
-        });
-        heading?.focus({ preventScroll: true });
-      },
-      { injector: this.injector },
-    );
+  scrollToCollections(): boolean {
+    const heading = document.getElementById(COLLECTIONS_ID);
+    if (!heading) return false;
+    heading.scrollIntoView?.({
+      behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+      block: 'start',
+    });
+    heading.focus({ preventScroll: true });
+    return true;
   }
 
   scrollToTop(): void {
     window.scrollTo({ top: 0, behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
   }
 
-  private arrive(url: string): void {
-    const wasHeroView = this.isHeroView();
-    this.url.set(url);
-    if (this.catalogueOnArrival) {
-      this.catalogueOnArrival = false;
-      this.scrollToCatalogue();
-      return;
-    }
-    // The header stays on screen while the hero page is scrolled, so a link used from there must
-    // not leave the next page part-way down. Back and forward are left to the browser.
-    if (wasHeroView && !this.isHeroView() && !this.fromHistory) {
-      document.documentElement.scrollTop = 0;
+  /** For links used from the bottom of a page: the page they lead to starts at the top. */
+  followToTop(event: MouseEvent, url: string): void {
+    if (!isPlainClick(event)) return;
+    if (this.router.url === url) {
+      this.scrollToTop();
+    } else {
+      this.topOnArrival = true;
     }
   }
-}
 
-/** A link to the catalogue. */
-@Directive({
-  selector: 'a[bbCatalogueLink]',
-  host: { '(click)': 'activate($event)' },
-})
-export class CatalogueLink {
-  private readonly view = inject(StorefrontView);
-
-  protected activate(event: MouseEvent): void {
-    if (!isPlainClick(event)) {
-      return;
+  private arrive(url: string): void {
+    const wasHome = this.isHeroView();
+    this.url.set(url);
+    const requested = this.topOnArrival;
+    this.topOnArrival = false;
+    // The home page is long and its header stays on screen, so a link into or out of it must not
+    // leave the next page part-way down. Back and forward are left to the browser.
+    if (!this.fromHistory && (requested || wasHome !== this.isHeroView())) {
+      document.documentElement.scrollTop = 0;
     }
-    event.preventDefault();
-    this.view.goToCatalogue();
   }
 }

@@ -12,7 +12,7 @@ import {
 } from '@angular/core';
 import { HERO_CONTENT } from './hero-content';
 import { REDUCED_MOTION, mediaQuery } from './media-query';
-import { CATALOGUE_ID, StorefrontView, isPlainClick } from './storefront-view';
+import { COLLECTIONS_ID, StorefrontView, isPlainClick } from './storefront-view';
 
 /** What the visitor last asked for. Kept for the visit, so a paused video stays paused. */
 @Injectable({ providedIn: 'root' })
@@ -36,7 +36,7 @@ export class HeroPlayback {
 })
 export class HomeHero {
   protected readonly content = HERO_CONTENT;
-  protected readonly catalogueHref = `/#${CATALOGUE_ID}`;
+  protected readonly collectionsHref = `/#${COLLECTIONS_ID}`;
 
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly view = inject(StorefrontView);
@@ -120,11 +120,9 @@ export class HomeHero {
   }
 
   protected discover(event: MouseEvent): void {
-    if (!isPlainClick(event)) {
-      return;
+    if (isPlainClick(event) && this.view.scrollToCollections()) {
+      event.preventDefault();
     }
-    event.preventDefault();
-    this.view.scrollToCatalogue();
   }
 
   /** Brings the element in line with the visitor's choice, motion preference and visibility. */

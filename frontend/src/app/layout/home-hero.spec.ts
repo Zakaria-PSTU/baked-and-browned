@@ -68,12 +68,12 @@ describe('HomeHero', () => {
 
   it('shows the configured headline, call to action and poster', async () => {
     await create();
-    expect(root.querySelector('h2')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+    expect(root.querySelector('h1')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
       HERO_CONTENT.headline.join(' '),
     );
     const cta = root.querySelector('a')!;
     expect(cta.textContent?.trim()).toBe('Discover');
-    expect(cta.getAttribute('href')).toBe('/#catalogue');
+    expect(cta.getAttribute('href')).toBe('/#collections');
     expect(root.querySelector('img')?.getAttribute('src')).toBe(HERO_CONTENT.media.posterSrc);
   });
 
@@ -156,7 +156,7 @@ describe('HomeHero', () => {
     expect(control()).toBeNull();
     expect(video().classList.contains('opacity-0')).toBe(true);
     expect(root.querySelector('img')).not.toBeNull();
-    expect(root.querySelector('h2')).not.toBeNull();
+    expect(root.querySelector('h1')).not.toBeNull();
     expect(root.querySelector('a')?.textContent?.trim()).toBe('Discover');
     expect(root.textContent).toContain('Video unavailable');
   });
@@ -206,9 +206,9 @@ describe('HomeHero', () => {
     return event;
   }
 
-  it('scrolls to the catalogue from DISCOVER, smoothly unless motion is reduced', async () => {
-    const heading = document.createElement('h1');
-    heading.id = 'catalogue';
+  it('scrolls to the collections from DISCOVER, smoothly unless motion is reduced', async () => {
+    const heading = document.createElement('h2');
+    heading.id = 'collections';
     heading.tabIndex = -1;
     const scrolled = vi.fn<Element['scrollIntoView']>();
     heading.scrollIntoView = scrolled;

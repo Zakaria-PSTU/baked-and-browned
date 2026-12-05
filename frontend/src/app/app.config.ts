@@ -6,6 +6,7 @@ import {
   provideBrowserGlobalErrorListeners,
 } from '@angular/core';
 import { provideRouter, withComponentInputBinding } from '@angular/router';
+import { PREVIEW_PROVIDERS } from '../preview/preview-providers';
 import { routes } from './app.routes';
 import { adminAccessInterceptor } from './core/auth/admin-access.interceptor';
 import { authInterceptor } from './core/auth/auth.interceptor';
@@ -25,5 +26,7 @@ export const appConfig: ApplicationConfig = {
     // Resume a session from the refresh cookie before the first route is resolved, so guards and
     // the header see the right state (and there is no flash of the signed-out UI).
     provideAppInitializer(() => inject(AuthService).restore()),
+    // Empty unless this is the local `preview` build.
+    ...PREVIEW_PROVIDERS,
   ],
 };
