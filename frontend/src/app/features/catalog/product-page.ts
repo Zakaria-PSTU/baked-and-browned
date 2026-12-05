@@ -11,6 +11,7 @@ import {
 import { rxResource } from '@angular/core/rxjs-interop';
 import { RouterLink } from '@angular/router';
 import type { CartLine, CustomizationGroup } from '../../core/api/generated/models';
+import { KeepClear } from '../../layout/back-to-top';
 import { BdtPipe } from '../../shared/bdt.pipe';
 import { CartStore, MAX_QUANTITY } from '../cart/cart-store';
 import { CatalogApi } from './catalog-api';
@@ -34,7 +35,7 @@ import {
  */
 @Component({
   selector: 'bb-product-page',
-  imports: [RouterLink, BdtPipe],
+  imports: [RouterLink, BdtPipe, KeepClear],
   templateUrl: './product-page.html',
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
@@ -56,6 +57,9 @@ export class ProductPage {
   protected readonly quantity = signal(1);
 
   protected readonly maxQuantity = MAX_QUANTITY;
+
+  /** A picture address that did not load; the neutral square is shown instead. */
+  protected readonly brokenImage = signal<string | null | undefined>(undefined);
 
   /** Shown after adding, until the choices change. */
   protected readonly added = signal(false);
@@ -171,6 +175,10 @@ export class ProductPage {
   protected setQuantity(event: Event): void {
     const value = Number((event.target as HTMLInputElement).value);
     this.quantity.set(Math.min(MAX_QUANTITY, Math.max(1, Math.trunc(value) || 1)));
+  }
+
+  protected step(by: 1 | -1): void {
+    this.quantity.update((q) => Math.min(MAX_QUANTITY, Math.max(1, q + by)));
   }
 
   protected addToCart(event: Event): void {

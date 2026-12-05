@@ -1,7 +1,7 @@
 import { HttpErrorResponse } from '@angular/common/http';
 import { Injectable, Provider, isDevMode } from '@angular/core';
 import { Observable, catchError, map, of, throwError } from 'rxjs';
-import type { Category, Product } from '../app/core/api/generated/models';
+import type { Category, Product, ProductPage } from '../app/core/api/generated/models';
 import { CatalogApi } from '../app/features/catalog/catalog-api';
 import { DEFAULT_HOME_CONTENT, HOME_CONTENT, HomeContent } from '../app/features/home/home-content';
 import { SIGNATURE_READER } from '../app/features/home/signature-products';
@@ -105,8 +105,27 @@ export function readPreviewProduct(
   );
 }
 
+/**
+ * On the catalogue and product pages, a genuine product without a picture may borrow the illustration for its
+ * slug. It stays the genuine product; its own `imageUrl` always wins, and nothing is added.
+ */
+export function borrowPreviewImage(product: Product): Product {
+  if (product.imageUrl || !Object.hasOwn(PREVIEW_PRODUCTS, product.slug)) return product;
+  return { ...product, imageUrl: PREVIEW_PRODUCTS[product.slug].image };
+}
+
 @Injectable()
 class PreviewCatalogApi extends CatalogApi {
+  override products(query: Parameters<CatalogApi['products']>[0]): Observable<ProductPage> {
+    return super
+      .products(query)
+      .pipe(map((page) => ({ ...page, content: page.content.map(borrowPreviewImage) })));
+  }
+
+  override product(slug: string): Observable<Product> {
+    return super.product(slug).pipe(map(borrowPreviewImage));
+  }
+
   override categories(): Observable<Category[]> {
     return super.categories().pipe(map(withPreviewCategories));
   }

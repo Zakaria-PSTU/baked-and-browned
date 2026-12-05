@@ -1,4 +1,6 @@
-<p class="text-sm"><a routerLink="/menu" class="bb-link">← Back to the menu</a></p>
+<p class="text-sm">
+  <a routerLink="/menu" class="inline-flex min-h-11 items-center bb-link">← Back to the menu</a>
+</p>
 
 @if (notFound()) {
   <section class="py-12 text-center">
@@ -6,24 +8,40 @@
     <p class="mt-3 text-muted">It may have sold out for the season or been renamed.</p>
   </section>
 } @else if (product.error()) {
-  <p class="mt-6 bb-alert bb-alert-error" role="alert">
-    We could not load this product. Please try again in a moment.
-  </p>
+  <div class="mt-6 text-center">
+    <p class="bb-alert bb-alert-error text-left" role="alert">
+      We could not load this product. Please try again in a moment.
+    </p>
+    <button type="button" class="mt-4 bb-btn bb-btn-outline" (click)="product.reload()">
+      Try again
+    </button>
+  </div>
 } @else if (product.hasValue()) {
   @let p = product.value();
-  <article class="mt-6 grid gap-8 md:grid-cols-2">
-    @if (p.imageUrl) {
-      <img [src]="p.imageUrl" [alt]="p.name" class="w-full rounded-lg object-cover" />
-    } @else {
-      <div class="aspect-[4/3] w-full rounded-lg bg-wash" aria-hidden="true"></div>
-    }
-    <div>
-      <h1 class="bb-heading">{{ p.name }}</h1>
-      <p class="mt-2 text-xl">{{ p.basePrice | bdt }}</p>
-      @if (p.description) {
-        <p class="mt-4 whitespace-pre-line text-muted">{{ p.description }}</p>
+  <article class="mt-2 grid gap-8 lg:grid-cols-12 lg:items-start lg:gap-12">
+    <div class="mx-auto w-full max-w-xl lg:col-span-7 lg:max-w-none">
+      @if (p.imageUrl && brokenImage() !== p.imageUrl) {
+        <img
+          [src]="p.imageUrl"
+          [alt]="p.name"
+          width="800"
+          height="800"
+          fetchpriority="high"
+          class="aspect-square w-full rounded-lg object-cover"
+          (error)="brokenImage.set(p.imageUrl)"
+        />
+      } @else {
+        <div class="aspect-square w-full rounded-lg bg-wash" aria-hidden="true"></div>
       }
-      <p class="mt-4 text-sm text-muted">
+    </div>
+
+    <div class="mx-auto w-full max-w-xl min-w-0 lg:col-span-5 lg:max-w-none">
+      <h1 class="bb-heading">{{ p.name }}</h1>
+      <p class="mt-3 text-xl tabular-nums">{{ p.basePrice | bdt }}</p>
+      @if (p.description) {
+        <p class="mt-4 wrap-anywhere whitespace-pre-line text-muted">{{ p.description }}</p>
+      }
+      <p class="mt-4 border-t border-line pt-4 text-sm text-muted">
         Order at least {{ p.minLeadHours }} hours ahead.
         @if (p.cancellationCutoffHours !== undefined) {
           Free cancellation until {{ p.cancellationCutoffHours }} hours before delivery.
@@ -32,11 +50,15 @@
 
       @for (g of p.customizationGroups; track g.id) {
         @let problem = problems().get(g.id);
-        <fieldset class="mt-6" [attr.aria-describedby]="'hint-' + g.id" [attr.data-group]="g.code">
-          <legend class="bb-subheading">
+        <fieldset
+          class="mt-8 min-w-0"
+          [attr.aria-describedby]="'hint-' + g.id"
+          [attr.data-group]="g.code"
+        >
+          <legend class="bb-subheading wrap-anywhere">
             {{ g.name || g.code }}
             @if (g.required) {
-              <span class="text-sm font-normal text-muted">(required)</span>
+              <span class="font-normal tracking-normal text-muted normal-case">(required)</span>
             }
           </legend>
           @if (g.selectionType === 'TEXT') {
@@ -63,11 +85,14 @@
                 Choose up to {{ g.maxSelections }}.
               }
             </p>
-            <ul class="mt-2 space-y-1 text-sm">
+            <ul class="mt-2 border-t border-line text-sm">
               @if (g.selectionType === 'SINGLE' && !g.required) {
-                <li class="border-b border-line py-1">
-                  <label class="flex items-center gap-2">
+                <li class="border-b border-line">
+                  <label
+                    class="flex min-h-11 cursor-pointer items-center gap-3 py-2 has-checked:font-medium"
+                  >
                     <input
+                      class="size-4 shrink-0"
                       type="radio"
                       [name]="'group-' + g.id"
                       [checked]="noneChosen(g)"
@@ -79,13 +104,15 @@
               }
               @for (o of g.options; track o.id) {
                 @let why = unavailable(g, o.id);
-                <li class="border-b border-line py-1">
+                <li class="border-b border-line">
                   <label
-                    class="flex items-center justify-between gap-2"
+                    class="flex min-h-11 items-center justify-between gap-3 py-2 has-checked:font-medium"
                     [class.text-disabled]="why"
+                    [class.cursor-pointer]="!why"
                   >
-                    <span class="flex items-center gap-2">
+                    <span class="flex min-w-0 items-center gap-3">
                       <input
+                        class="size-4 shrink-0"
                         [type]="g.selectionType === 'SINGLE' ? 'radio' : 'checkbox'"
                         [name]="'group-' + g.id"
                         [value]="o.id"
@@ -93,7 +120,7 @@
                         [disabled]="!!why"
                         (change)="pick(g, o.id)"
                       />
-                      <span>
+                      <span class="min-w-0 wrap-anywhere">
                         {{ o.name }}
                         @if (o.minLeadHours && o.minLeadHours > p.minLeadHours) {
                           <span class="ml-1 text-xs text-warning" data-testid="option-notice"
@@ -107,7 +134,7 @@
                         }
                       </span>
                     </span>
-                    <span class="text-muted">
+                    <span class="shrink-0 text-muted tabular-nums">
                       {{ o.priceDelta > 0 ? '+ ' + (o.priceDelta | bdt) : 'Included' }}
                     </span>
                   </label>
@@ -135,20 +162,48 @@
           }
         </p>
       }
-      <form class="mt-4 flex flex-wrap items-end gap-3" (submit)="addToCart($event)">
-        <label class="text-sm">
-          <span class="block text-muted">Quantity</span>
+      <form class="mt-8" (submit)="addToCart($event)">
+        <label for="quantity" class="block text-sm text-muted">Quantity</label>
+        <div class="mt-1 flex items-center">
+          <!-- aria-disabled, not disabled, so focus stays on the button at a limit. -->
+          <button
+            type="button"
+            class="inline-flex size-11 cursor-pointer items-center justify-center rounded-l-full border border-field text-lg aria-disabled:cursor-default aria-disabled:text-disabled"
+            aria-label="Decrease quantity"
+            data-testid="quantity-minus"
+            [attr.aria-disabled]="quantity() <= 1"
+            (click)="step(-1)"
+          >
+            −
+          </button>
           <input
             id="quantity"
             type="number"
             min="1"
             [max]="maxQuantity"
-            class="mt-1 w-20 bb-field"
+            class="w-16 [appearance:textfield] rounded-none! border-x-0! bb-field text-center [&::-webkit-inner-spin-button]:appearance-none"
+            #quantityBox
             [value]="quantity()"
             (input)="setQuantity($event)"
+            (change)="quantityBox.value = '' + quantity()"
           />
-        </label>
-        <button type="submit" class="bb-btn bb-btn-solid" [disabled]="!cartLine() || cartFull()">
+          <button
+            type="button"
+            class="inline-flex size-11 cursor-pointer items-center justify-center rounded-r-full border border-field text-lg aria-disabled:cursor-default aria-disabled:text-disabled"
+            aria-label="Increase quantity"
+            data-testid="quantity-plus"
+            [attr.aria-disabled]="quantity() >= maxQuantity"
+            (click)="step(1)"
+          >
+            +
+          </button>
+        </div>
+        <button
+          bbKeepClear
+          type="submit"
+          class="mt-4 min-h-12 w-full bb-btn bb-btn-solid"
+          [disabled]="!cartLine() || cartFull()"
+        >
           Add to cart
         </button>
       </form>
@@ -157,11 +212,24 @@
       }
       @if (added()) {
         <p class="mt-2 text-sm text-green-800" role="status" data-testid="added">
-          Added to your cart. <a routerLink="/cart" class="bb-link">View cart</a>
+          Added to your cart.
+          <a routerLink="/cart" class="inline-flex min-h-11 min-w-11 items-center bb-link"
+            >View cart</a
+          >
         </p>
       }
     </div>
   </article>
 } @else {
-  <p class="mt-6 text-muted" aria-live="polite">Loading…</p>
+  <p class="sr-only" aria-live="polite">Loading…</p>
+  <div class="mt-2 grid gap-8 lg:grid-cols-12 lg:gap-12" aria-hidden="true" data-testid="loading">
+    <div class="mx-auto w-full max-w-xl lg:col-span-7 lg:max-w-none">
+      <div class="aspect-square w-full rounded-lg bg-wash"></div>
+    </div>
+    <div class="mx-auto w-full max-w-xl space-y-4 lg:col-span-5 lg:max-w-none">
+      <div class="h-9 w-3/4 bg-wash"></div>
+      <div class="h-7 w-1/4 bg-wash"></div>
+      <div class="h-20 w-full bg-wash"></div>
+    </div>
+  </div>
 }

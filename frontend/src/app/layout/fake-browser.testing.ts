@@ -7,7 +7,10 @@ export class FakeIntersectionObserver {
   target: Element | null = null;
   disconnected = false;
 
-  constructor(private readonly callback: (entries: { isIntersecting: boolean }[]) => void) {
+  constructor(
+    private readonly callback: (entries: { isIntersecting: boolean }[]) => void,
+    readonly options?: IntersectionObserverInit,
+  ) {
     FakeIntersectionObserver.instances.push(this);
   }
 
