@@ -8,7 +8,7 @@ import { of } from 'rxjs';
 import { vi } from 'vitest';
 import { App } from '../app';
 import { CatalogApi } from '../features/catalog/catalog-api';
-import { BackToTop } from './back-to-top';
+import { BackToTop, KeepClear } from './back-to-top';
 import { FakeIntersectionObserver, fakeBrowser, type FakeMedia } from './fake-browser.testing';
 import { REDUCED_MOTION } from './media-query';
 import { StorefrontView, isHeroUrl } from './storefront-view';
@@ -20,6 +20,9 @@ class HomeStub {}
 
 @Component({ template: '<p>Stub page</p>' })
 class StubPage {}
+
+@Component({ imports: [KeepClear], template: '<button bbKeepClear type="submit">Buy</button>' })
+class Purchase {}
 
 const providers = [
   provideRouter([
@@ -287,6 +290,59 @@ describe('storefront views', () => {
       media.set(REDUCED_MOTION, true);
       await click(button()!);
       expect(scrollTo).toHaveBeenLastCalledWith({ top: 0, behavior: 'auto' });
+    });
+
+    it('steps aside while a marked control is where it would sit', async () => {
+      await open('/cart');
+      await scrollPast();
+      const purchase = TestBed.createComponent(Purchase);
+      await refresh();
+      const watching = () =>
+        [...FakeIntersectionObserver.instances]
+          .reverse()
+          .find((o) => o.target?.matches('[type="submit"]'))!;
+      const under = async (covered: boolean) => {
+        watching().emit(covered);
+        await refresh();
+      };
+
+      await under(true);
+      expect(button()).toBeNull();
+      await under(false);
+      expect(button()).not.toBeNull();
+
+      // Only the button's own square of the viewport is watched, and again after a resize.
+      const page = document.documentElement;
+      vi.spyOn(page, 'clientWidth', 'get').mockReturnValue(1024);
+      vi.spyOn(page, 'clientHeight', 'get').mockReturnValue(768);
+      const first = watching();
+      window.dispatchEvent(new Event('resize'));
+      expect(first.disconnected).toBe(true);
+      expect(watching().options?.rootMargin).toBe('-708px -16px -16px -964px');
+
+      await under(true);
+      purchase.destroy();
+      await refresh();
+      expect(button()).not.toBeNull();
+      expect(watching().disconnected).toBe(true);
+    });
+
+    it('stays while it has keyboard focus, then steps aside', async () => {
+      await open('/cart');
+      await scrollPast();
+      const purchase = TestBed.createComponent(Purchase);
+      await refresh();
+      // Creating a second component takes the first one's element out of the document.
+      document.body.append(root);
+      button()!.focus();
+      FakeIntersectionObserver.watching('[type="submit"]').emit(true);
+      await refresh();
+      expect(button()).not.toBeNull();
+
+      button()!.blur();
+      await refresh();
+      expect(button()).toBeNull();
+      purchase.destroy();
     });
 
     it('stops watching the page when destroyed', async () => {

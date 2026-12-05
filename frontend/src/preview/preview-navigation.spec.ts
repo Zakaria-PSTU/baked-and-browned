@@ -6,6 +6,7 @@ import { Router, provideRouter } from '@angular/router';
 import { vi } from 'vitest';
 import { CartStore } from '../app/features/cart/cart-store';
 import { CatalogPage } from '../app/features/catalog/catalog-page';
+import { ProductPage } from '../app/features/catalog/product-page';
 import { HomePage } from '../app/features/home/home-page';
 import { fakeBrowser } from '../app/layout/fake-browser.testing';
 import { MobileDrawer } from '../app/layout/mobile-drawer';
@@ -243,6 +244,20 @@ describe('local preview navigation', () => {
     expect(categoryHrefs()).toEqual(['/menu?category=brownies']);
     expect(root.textContent).toContain('Artisan Breads · Preview only');
     expect(root.querySelector('a[href="/menu"]')).not.toBeNull();
+  });
+
+  it.each([
+    [true, null, '/media/preview/product-classic-fudge-brownie.png'],
+    [true, 'https://img.test/real.webp', 'https://img.test/real.webp'],
+    [false, null, undefined],
+  ])('pictures a product page (preview %s, own picture %s)', async (preview, imageUrl, shown) => {
+    create(ProductPage, preview, { slug: REAL_SLUG });
+    await settle();
+    http.expectOne(`/api/v1/products/${REAL_SLUG}`).flush({ ...REAL_PRODUCT, imageUrl });
+    await refresh();
+
+    expect(root.querySelector('img')?.getAttribute('src')).toBe(shown);
+    expect(root.querySelector('h1')?.textContent?.trim()).toBe('Genuine Brownie');
   });
 
   it('shows no marker in an ordinary header', async () => {

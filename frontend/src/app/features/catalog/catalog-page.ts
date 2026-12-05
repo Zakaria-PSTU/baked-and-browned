@@ -1,4 +1,15 @@
-import { ChangeDetectionStrategy, Component, computed, effect, inject, input } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  ElementRef,
+  afterRenderEffect,
+  computed,
+  effect,
+  inject,
+  input,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { rxResource } from '@angular/core/rxjs-interop';
 import { FormControl, FormGroup, ReactiveFormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
@@ -41,14 +52,64 @@ export class CatalogPage {
     stream: ({ params }) => this.api.products(params),
   });
 
+  /** Whether an empty result can be widened: a category, a search or a later page is applied. */
+  protected readonly filtered = computed(
+    () => !!this.category() || !!this.q() || this.pageIndex() > 0,
+  );
+
+  /** Picture addresses that did not load; the neutral square is shown instead. */
+  protected readonly brokenImages = signal<ReadonlySet<string>>(new Set());
+  /** The first row on the widest layout loads at once; the rest wait until scrolled to. */
+  protected readonly eagerImages = 4;
+  protected readonly placeholders = [0, 1, 2, 3];
+
+  private readonly categoryRow = viewChild<ElementRef<HTMLElement>>('categoryRow');
+
   protected readonly totalPages = computed(() => {
     const value = this.products.value();
     return value ? Math.max(1, Math.ceil(value.totalElements / PAGE_SIZE)) : 1;
   });
 
   constructor() {
+    // Keep the selected category in view when the row is wider than the screen. Only the row
+    // scrolls, never the page.
+    afterRenderEffect(() => {
+      this.category();
+      this.categories.hasValue();
+      const row = this.categoryRow()?.nativeElement;
+      const active = row?.querySelector<HTMLElement>('[aria-current="page"]');
+      if (row && active) {
+        row.scrollLeft = active.offsetLeft - (row.clientWidth - active.offsetWidth) / 2;
+      }
+    });
     // Keep the search box in step with the URL (for example after back/forward).
     effect(() => this.searchForm.controls.q.setValue(this.q() ?? '', { emitEvent: false }));
+  }
+
+  /** A browser leaves a partly visible link where it is when it takes focus; show all of it. */
+  protected reveal(event: FocusEvent): void {
+    const row = this.categoryRow()?.nativeElement;
+    const item = event.target as HTMLElement;
+    if (!row) return;
+    // Room for the focus outline on both sides.
+    const start = item.offsetLeft - 4;
+    const end = item.offsetLeft + item.offsetWidth + 4;
+    if (start < row.scrollLeft) {
+      row.scrollLeft = start;
+    } else if (end > row.scrollLeft + row.clientWidth) {
+      row.scrollLeft = end - row.clientWidth;
+    }
+  }
+
+  protected retry(): void {
+    this.products.reload();
+    if (this.categories.error()) {
+      this.categories.reload();
+    }
+  }
+
+  protected markBroken(url: string): void {
+    this.brokenImages.update((current) => new Set(current).add(url));
   }
 
   protected submitSearch(): void {

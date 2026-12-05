@@ -116,6 +116,74 @@ describe('catalog pages', () => {
       }
     });
 
+    async function listed(products: object[], inputs: Record<string, string> = {}) {
+      const fixture = TestBed.createComponent(CatalogPage);
+      for (const [name, value] of Object.entries(inputs)) {
+        fixture.componentRef.setInput(name, value);
+      }
+      await settle();
+      http.expectOne('/api/v1/categories').flush([]);
+      http
+        .expectOne((r) => r.url === '/api/v1/products')
+        .flush({ content: products, page: 0, size: 12, totalElements: products.length });
+      await fixture.whenStable();
+      return { fixture, root: fixture.nativeElement as HTMLElement };
+    }
+
+    it('gives each card one ORDER link to its product page', async () => {
+      const { root } = await listed([product({ basePrice: 125000 })]);
+      const card = root.querySelector('[data-testid="product-grid"] li')!;
+      const links = card.querySelectorAll('a, button');
+      expect(links.length).toBe(1);
+      expect(links[0].getAttribute('href')).toBe('/products/fudge-brownie-box');
+      expect(links[0].getAttribute('aria-label')).toBe('Order Fudge Brownie Box');
+      expect(card.textContent).toContain('From ৳1,25,000.00');
+    });
+
+    it('shows a neutral square when a picture is missing or does not load', async () => {
+      const { fixture, root } = await listed([
+        product({ imageUrl: 'https://img.test/broken.webp' }),
+        product({ id: 'p2', slug: 'bare', imageUrl: null }),
+      ]);
+      expect(root.querySelectorAll('[data-testid="product-grid"] img').length).toBe(1);
+      const image = root.querySelector('img')!;
+      expect(image.getAttribute('width')).toBe('800');
+      expect(image.getAttribute('loading')).toBe('eager');
+      image.dispatchEvent(new Event('error'));
+      await fixture.whenStable();
+      expect(root.querySelector('img')).toBeNull();
+    });
+
+    it('offers all products only when something narrowed an empty result', async () => {
+      const all = (root: HTMLElement) =>
+        [...root.querySelectorAll('a')].find((a) => a.textContent?.trim() === 'View all products');
+      const whole = await listed([]);
+      expect(all(whole.root)).toBeUndefined();
+      whole.fixture.destroy();
+      const narrowed = await listed([], { q: 'zzz' });
+      expect(all(narrowed.root)?.getAttribute('href')).toBe('/menu');
+    });
+
+    it('asks again after a failed load', async () => {
+      const fixture = TestBed.createComponent(CatalogPage);
+      await settle();
+      http.expectOne('/api/v1/categories').flush([]);
+      const request = () => http.expectOne((r) => r.url === '/api/v1/products');
+      request().flush('down', { status: 500, statusText: 'Error' });
+      await fixture.whenStable();
+      const root = fixture.nativeElement as HTMLElement;
+      expect(root.textContent).not.toContain('No matching products found.');
+
+      [...root.querySelectorAll('button')]
+        .find((b) => b.textContent?.trim() === 'Try again')!
+        .click();
+      await settle();
+      request().flush({ content: [product()], page: 0, size: 12, totalElements: 1 });
+      await fixture.whenStable();
+      expect(root.querySelector('[role="alert"]')).toBeNull();
+      expect(root.textContent).toContain('Fudge Brownie Box');
+    });
+
     it('renders product names as text, never as HTML', async () => {
       const fixture = TestBed.createComponent(CatalogPage);
       await settle();
@@ -405,6 +473,83 @@ describe('catalog pages', () => {
       ]);
       expect(root.querySelector('[data-testid="added"]')?.textContent).toContain('View cart');
       cart.clear();
+    });
+
+    async function shown(overrides: object = {}) {
+      const fixture = TestBed.createComponent(ProductPage);
+      fixture.componentRef.setInput('slug', 'fudge-brownie-box');
+      await settle();
+      http.expectOne('/api/v1/products/fudge-brownie-box').flush(product(overrides));
+      await fixture.whenStable();
+      return { fixture, root: fixture.nativeElement as HTMLElement };
+    }
+
+    it('steps the quantity within its limits', async () => {
+      const { fixture, root } = await shown();
+      const at = (id: string) => root.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!;
+      const box = root.querySelector<HTMLInputElement>('#quantity')!;
+      const press = async (id: string) => {
+        at(id).click();
+        await fixture.whenStable();
+      };
+      expect(at('quantity-minus').getAttribute('aria-disabled')).toBe('true');
+      await press('quantity-minus');
+      expect(box.value).toBe('1');
+      await press('quantity-plus');
+      expect(box.value).toBe('2');
+
+      box.value = '999';
+      box.dispatchEvent(new Event('input'));
+      box.dispatchEvent(new Event('change'));
+      await fixture.whenStable();
+      expect(box.value).toBe('50');
+      expect(at('quantity-plus').getAttribute('aria-disabled')).toBe('true');
+      await press('quantity-plus');
+      expect(box.value).toBe('50');
+    });
+
+    it('adds the stepped quantity, and nothing before Add to cart', async () => {
+      localStorage.clear();
+      const cart = TestBed.inject(CartStore);
+      cart.clear();
+      const { fixture, root } = await shown();
+      root.querySelector<HTMLButtonElement>('[data-testid="quantity-plus"]')!.click();
+      await fixture.whenStable();
+      expect(cart.items()).toEqual([]);
+
+      root.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
+      await fixture.whenStable();
+      expect(cart.items().map((i) => i.line.quantity)).toEqual([2]);
+      cart.clear();
+    });
+
+    it('shows a neutral square for a missing or broken picture', async () => {
+      const { fixture, root } = await shown({ imageUrl: 'https://img.test/broken.webp' });
+      root.querySelector('img')!.dispatchEvent(new Event('error'));
+      await fixture.whenStable();
+      expect(root.querySelector('img')).toBeNull();
+      expect(root.querySelector('article [aria-hidden="true"].aspect-square')).not.toBeNull();
+    });
+
+    it('asks again after the product failed to load', async () => {
+      const fixture = TestBed.createComponent(ProductPage);
+      fixture.componentRef.setInput('slug', 'fudge-brownie-box');
+      await settle();
+      const request = () => http.expectOne('/api/v1/products/fudge-brownie-box');
+      request().flush('down', { status: 500, statusText: 'Error' });
+      await fixture.whenStable();
+      const root = fixture.nativeElement as HTMLElement;
+      expect(root.querySelector('[role="alert"]')).not.toBeNull();
+      expect(root.textContent).not.toContain('This product is not available');
+
+      [...root.querySelectorAll('button')]
+        .find((b) => b.textContent?.trim() === 'Try again')!
+        .click();
+      await settle();
+      request().flush(product());
+      await fixture.whenStable();
+      expect(root.querySelector('[role="alert"]')).toBeNull();
+      expect(root.querySelector('h1')?.textContent?.trim()).toBe('Fudge Brownie Box');
     });
 
     it('explains a missing product instead of showing an error', async () => {

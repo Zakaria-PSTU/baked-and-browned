@@ -5,6 +5,7 @@ import { DEFAULT_HOME_CONTENT } from '../app/features/home/home-content';
 import { PREVIEW_PRODUCTS } from './illustrative-media';
 import { PREVIEW_PROVIDERS } from './preview-providers';
 import {
+  borrowPreviewImage,
   previewProviders,
   readPreviewProduct,
   withPreviewCategories,
@@ -48,6 +49,18 @@ describe('local visual preview', () => {
     expect(filled.imageUrl).toBe(PREVIEW_PRODUCTS[slug].image);
     const absent = await firstValueFrom(readPreviewProduct(slug, failing(404)));
     expect(absent.name).toBe(PREVIEW_PRODUCTS[slug].name);
+  });
+
+  it('illustrates a listed product only when it has no picture of its own', () => {
+    const own = { slug, imageUrl: 'https://img.test/real.webp' } as Product;
+    expect(borrowPreviewImage(own)).toBe(own);
+    expect(borrowPreviewImage({ ...own, imageUrl: null }).imageUrl).toBe(
+      PREVIEW_PRODUCTS[slug].image,
+    );
+    for (const other of ['something-else', 'constructor']) {
+      const bare = { slug: other, imageUrl: null } as Product;
+      expect(borrowPreviewImage(bare)).toBe(bare);
+    }
   });
 
   it('does not hide a real failure', async () => {
