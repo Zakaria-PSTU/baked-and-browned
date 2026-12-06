@@ -33,6 +33,7 @@
 ## Consequences and limits
 These are open items, not resolved ones.
 - **A client that omits the precondition is not protected** against overwriting a change it has not seen. It is protected only against a write that overlaps its own.
+- **Existing callers send no version.** The manual zone procedure in the staging runbook and the loader README sends none, so it is not protected against a stale overwrite. The catalogue loader only creates and sends none.
 - **The admin screens, when built, must send `version` and `expectedOnHand` on every write,** and must reload on 409.
 - **`PATCH` still replaces the whole record.** Omitted fields still take their defaults or null (an omitted category `active` becomes `true`).
 - **Not versioned:** product customization assignments, disallowed combinations, product and option recipes, and delivery slots. These writes behave as before. A product's `version` does not move when its assignments or recipe change.

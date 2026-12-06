@@ -1,8 +1,10 @@
 """HTTP client for the admin API: read, create, and nothing else.
 
 The client has no update or delete method. That is deliberate: the backend's PATCH endpoints
-replace a whole record and carry no version, so an update cannot be made safe against a
-concurrent edit without a backend change (see README, "Why create-only").
+replace a whole record. Most of them now accept an optional version precondition (ADR-0033), but
+this client does not send one, the precondition is optional, and delivery slots and product
+assignments have no version, so an update is still not made safe here (see README, "Why
+create-only").
 
 Dry-run safety is enforced here as well as in the planner: a client built with
 ``allow_writes=False`` raises ``WriteBlockedError`` on any POST except the login call, so a
