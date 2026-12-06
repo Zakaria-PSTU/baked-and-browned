@@ -95,6 +95,28 @@ export const routes: Routes = [
     loadComponent: () => import('./features/admin/admin-order-page').then((m) => m.AdminOrderPage),
   },
   {
+    path: 'admin/categories',
+    title: 'Categories · Baked & Browned',
+    canMatch: [requireAdmin],
+    loadComponent: () =>
+      import('./features/admin/admin-categories-page').then((m) => m.AdminCategoriesPage),
+  },
+  {
+    path: 'admin/products',
+    pathMatch: 'full',
+    title: 'Products · Baked & Browned',
+    canMatch: [requireAdmin],
+    loadComponent: () =>
+      import('./features/admin/admin-products-page').then((m) => m.AdminProductsPage),
+  },
+  {
+    path: 'admin/products/:productId',
+    title: 'Product · Baked & Browned',
+    canMatch: [requireAdmin],
+    loadComponent: () =>
+      import('./features/admin/admin-product-form-page').then((m) => m.AdminProductFormPage),
+  },
+  {
     path: 'admin/payments',
     title: 'Payments to verify · Baked & Browned',
     canMatch: [requireAdmin],

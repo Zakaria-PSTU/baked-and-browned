@@ -1,0 +1,113 @@
+<p class="text-sm"><a routerLink="/admin" class="text-amber-800 underline">← Dashboard</a></p>
+<section class="mt-4">
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <h1 class="text-2xl font-semibold tracking-tight">Products</h1>
+    <div class="flex gap-2">
+      <a
+        routerLink="/admin/categories"
+        class="rounded-md border border-stone-300 bg-white px-3 py-1.5 text-sm hover:bg-stone-100"
+        >Categories</a
+      >
+      <a
+        routerLink="/admin/products/new"
+        class="rounded-md bg-amber-800 px-3 py-1.5 text-sm font-medium text-white hover:bg-amber-900"
+        data-testid="new-product"
+        >New product</a
+      >
+    </div>
+  </div>
+
+  <form
+    class="mt-4 grid gap-3 sm:grid-cols-3"
+    role="search"
+    aria-label="Filter products"
+    (submit)="$event.preventDefault()"
+  >
+    <div>
+      <label for="p-search" class="block text-sm font-medium">Search name or slug</label>
+      <input
+        id="p-search"
+        type="search"
+        class="mt-1 w-full rounded-md border border-stone-300 px-3 py-2 text-sm"
+        [value]="search()"
+        (input)="pick('search', $event)"
+      />
+    </div>
+    <div>
+      <label for="p-category" class="block text-sm font-medium">Category</label>
+      <select
+        id="p-category"
+        class="mt-1 w-full rounded-md border border-stone-300 bg-white px-3 py-2 text-sm"
+        [value]="categoryId()"
+        (change)="pick('category', $event)"
+      >
+        <option value="">All categories</option>
+        @for (c of categoryList(); track c.id) {
+          <option [value]="c.id" [selected]="categoryId() === c.id">{{ c.name }}</option>
+        }
+      </select>
+    </div>
+    <div>
+      <label for="p-status" class="block text-sm font-medium">Status</label>
+      <select
+        id="p-status"
+        class="mt-1 w-full rounded-md border border-stone-300 bg-white px-3 py-2 text-sm"
+        [value]="status()"
+        (change)="pick('status', $event)"
+      >
+        <option value="">All statuses</option>
+        @for (s of statuses; track s) {
+          <option [value]="s" [selected]="status() === s">{{ labels[s] }}</option>
+        }
+      </select>
+    </div>
+  </form>
+
+  @if (data.error() && !data.hasValue()) {
+    <p class="mt-6 rounded-md bg-red-50 px-3 py-2 text-sm text-red-800" role="alert">
+      We could not load the products. Please try again in a moment.
+      <button type="button" class="ml-2 underline" (click)="data.reload()">Try again</button>
+    </p>
+  } @else if (data.hasValue()) {
+    <p class="mt-4 text-sm text-stone-600" aria-live="polite" data-testid="count">
+      {{ visible().length }} {{ visible().length === 1 ? 'product' : 'products' }}
+    </p>
+    @if (visible().length === 0) {
+      <p class="mt-2 text-sm text-stone-600" data-testid="no-products">
+        @if (filtered()) {
+          No product matches these filters.
+          <button type="button" class="underline" (click)="clear()">Clear filters</button>
+        } @else {
+          No products yet.
+        }
+      </p>
+    } @else {
+      <ul
+        class="mt-2 divide-y divide-stone-200 rounded-lg border border-stone-200 bg-white"
+        data-testid="products"
+      >
+        @for (p of visible(); track p.id) {
+          <li
+            class="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+            data-testid="product"
+          >
+            <div>
+              <p class="font-medium">{{ p.name }}</p>
+              <p class="text-xs text-stone-600">
+                {{ categoryName()(p.categoryId) }} · {{ p.basePrice | bdt }} ·
+                {{ labels[p.status] }}
+              </p>
+            </div>
+            <a
+              [routerLink]="['/admin/products', p.id]"
+              class="rounded-md border border-stone-300 px-3 py-1 text-sm hover:bg-stone-100"
+              >Edit<span class="sr-only"> {{ p.name }}</span></a
+            >
+          </li>
+        }
+      </ul>
+    }
+  } @else {
+    <p class="mt-6 text-sm text-stone-600">Loading…</p>
+  }
+</section>
