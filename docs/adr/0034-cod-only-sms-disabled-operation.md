@@ -8,6 +8,7 @@
 - The owner approved a first operating mode with **cash on delivery only and no SMS**. SSLCommerz, SSL Wireless, provider verification and the outbound-IP test (B2) stay deferred.
 - Until now production refused to start without SSL Wireless credentials (ADR-0027, ADR-0030), and every customer notice assumed an `SmsSender` exists. Removing the credentials would have meant either a refusal or a fake sender, and a fake sender pretends customers were told.
 - This ADR does not approve a public commercial launch.
+- **Scope restriction (owner decision):** SMS-disabled mode is for the **initial cash-on-delivery-only deployment**. Switching an existing live environment that already takes online or manual payments into this mode is **unsupported** until safe transition safeguards exist. Nothing in the code detects or blocks such a switch.
 
 ## Decision
 - **A setting, `app.notifications.sms.mode`,** with two values: `ssl-wireless` (the default, today's behaviour) and `disabled`. Values are case-insensitive; an unknown value is refused.
@@ -32,11 +33,11 @@
 - Online and manual orders already placed, their payment rows, refunds and reconciliation cases are **kept**. Nothing is deleted or rewritten.
 - With SSLCommerz disabled, no gateway adapter exists. A late provider callback is answered 400 `UNKNOWN_PROVIDER` and the reconciliation worker records that no adapter exists and eventually opens an AMBIGUOUS_STATUS case. Money is not silently lost, but it is **not settled automatically either**.
 - Admin payment verification and refund recording are not gated by the mode and still work.
-- **Required before switching an environment that has had live online or manual payments:** drain it first (no order in PENDING_PAYMENT, no pending manual submission, no open refund or reconciliation case), or re-enable the adapter until it is drained. This is an operational procedure (staging runbook, section 11), not enforced by code. This PR does not add a safeguard that blocks the switch; a safe automatic one needs product decisions about in-flight orders and is reported as a follow-up.
+- **Unsupported:** switching an environment that has had live online or manual payments. The runbook (section 11) lists what such a switch would strand, but is not an approved procedure. This ADR adds no safeguard that blocks the switch; designing one needs product decisions about in-flight orders and is a separate follow-up.
 
 ## Rollback and compatibility
 - V19 is additive. `ALTER TYPE ... ADD VALUE` cannot be undone, so the enum value stays after an application rollback.
-- **Verified** against the previous release's code on the V19 schema: its delivery treats any status other than PENDING as final, so a SKIPPED notice is never sent, never errors and never blocks its outbox event; new notices still send and leave the new columns empty. The previous release cannot **record** SKIPPED, and it refuses to start in production without SSL Wireless credentials, so rolling back a disabled-mode environment requires supplying them or staying on this release (fail-safe, not silent).
+- **Verified** (a scratch copy of the previous release on the V19 schema) against the previous release's code on the V19 schema: its delivery treats any status other than PENDING as final, so a SKIPPED notice is never sent, never errors and never blocks its outbox event; new notices still send and leave the new columns empty. The previous release's own tests that assert "exactly migrations V1–V18" fail on a V19 database (2 assertions: the migration list and the count); no runtime behaviour fails. The previous release cannot **record** SKIPPED, and it refuses to start in production without SSL Wireless credentials, so rolling back a disabled-mode environment requires supplying them or staying on this release (fail-safe, not silent).
 - **All instances must be switched to the same mode together.** A mixed fleet would send for some notices and skip others. The deployment is a single instance (architecture), so this is an operational note.
 - The API contract moves to 1.9.0: new endpoint, new schemas, a required `notices` array in the admin order detail (a response field, compatible for clients) and an optional dashboard count.
 
@@ -52,4 +53,5 @@ To enable SMS later: accept ADR-0027, complete provider verification and B2, set
 - COD staff confirmation and cash caps are a separate slice and are not part of this decision.
 - Customers are not told by any channel other than the order page. Whether the business should phone customers is a business decision outside this change.
 - The admin cannot re-send a skipped notice; there is no such command.
+- A notice still PENDING when SMS is switched off is ended as SKIPPED even if an earlier attempt may have reached the provider (a crash between sending and recording SENT). "Skipped" then means "not recorded as sent". Switching a fresh environment avoids this.
 - Not verified here: the spec checker and loader tests (they need Python, run by CI).

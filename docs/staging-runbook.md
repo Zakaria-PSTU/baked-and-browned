@@ -172,12 +172,12 @@ Create `docs/qa/<date>-staging-verification.md` in the format of the earlier QA 
 5. **Shared office IP.** If staff share one public IP, the login limit (10 per 5 minutes per IP) will apply to all of them together.
 6. **The per-request session query** should be re-checked with `EXPLAIN` on the staging database once it holds realistic volume (ADR-0032, amendment).
 
-## 11. Switching an environment to cash-on-delivery-only, SMS-disabled (ADR-0034)
+## 11. SMS-disabled mode is for a new cash-on-delivery-only deployment (ADR-0034)
 
-Do this before setting `APP_NOTIFICATIONS_SMS_MODE=disabled` on an environment that has ever taken online or manual payments. A new, empty environment needs none of it.
+**Unsupported:** switching an existing environment that has ever taken live online or manual payments into `APP_NOTIFICATIONS_SMS_MODE=disabled`. No safe transition procedure or code safeguard exists yet. Staging that only ever used test data may be reset or recreated instead. The notes below explain what such a switch would strand; they are not an approved procedure.
 
-1. **Drain.** No order in PENDING_PAYMENT with an online or manual payment; no manual submission awaiting verification; no refund in REQUESTED or APPROVED; no open reconciliation case. Work them to an end with the adapters still enabled.
-2. **Why:** with SSLCommerz disabled there is no gateway adapter, so a late provider callback is answered 400 `UNKNOWN_PROVIDER` and reconciliation can only open an AMBIGUOUS_STATUS case. Nothing is lost, but nothing settles by itself. Admin verification and refund recording still work.
-3. **Remove** SSL Wireless settings, the SSLCommerz gateway and manual accounts from the configuration, set the mode, and start **every** instance with the same mode.
+1. **What would have to be true first.** No order in PENDING_PAYMENT with an online or manual payment; no manual submission awaiting verification; no refund in REQUESTED or APPROVED; no open reconciliation case. This is not enforced by code.
+2. **Why it is unsupported:** with SSLCommerz disabled there is no gateway adapter, so a late provider callback is answered 400 `UNKNOWN_PROVIDER` and reconciliation can only open an AMBIGUOUS_STATUS case. Nothing is lost, but nothing settles by itself. Admin verification and refund recording still work.
+3. **For a new deployment:** remove SSL Wireless settings, the SSLCommerz gateway and manual accounts from the configuration, set the mode, and start **every** instance with the same mode.
 4. **After start:** the log shows the SMS-disabled warning; `GET /api/v1/payments/methods` lists only COD; a cash order ends with a SKIPPED notice; PENDING notices from before the switch become SKIPPED on their next delivery and are never sent later, even if SMS is enabled again.
-5. **Going back** needs ADR-0027 accepted, provider verification and B2 done, then the mode set to `ssl-wireless` with credentials.
+5. **Enabling SMS later** needs ADR-0027 accepted, provider verification and B2 done, then the mode set to `ssl-wireless` with credentials.
