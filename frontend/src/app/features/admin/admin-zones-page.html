@@ -1,0 +1,224 @@
+<p class="text-sm"><a routerLink="/admin" class="text-amber-800 underline">← Dashboard</a></p>
+<section class="mt-4">
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <h1 class="text-2xl font-semibold tracking-tight">Delivery zones</h1>
+    <div class="flex gap-2">
+      <a
+        routerLink="/admin/slots"
+        class="rounded-md border border-stone-300 bg-white px-3 py-1.5 text-sm hover:bg-stone-100"
+        >Delivery slots</a
+      >
+      <button
+        type="button"
+        class="rounded-md bg-amber-800 px-3 py-1.5 text-sm font-medium text-white hover:bg-amber-900 disabled:opacity-50"
+        [disabled]="busy()"
+        (click)="startNew()"
+        data-testid="new-zone"
+      >
+        New zone
+      </button>
+    </div>
+  </div>
+  <p class="mt-1 text-sm text-stone-600">
+    A zone is open for delivery only when it is active and has a fee. Changing a fee affects new
+    quotes and orders; orders already placed keep the fee they were quoted.
+  </p>
+
+  @if (done(); as message) {
+    <p class="mt-4 rounded-md bg-green-50 px-3 py-2 text-sm text-green-900" role="status">
+      {{ message }}
+    </p>
+  }
+  @if (rowError(); as message) {
+    <p class="mt-4 rounded-md bg-red-50 px-3 py-2 text-sm text-red-800" role="alert">
+      {{ message }}
+    </p>
+  }
+
+  @if (editing(); as e) {
+    <form
+      class="mt-4 rounded-lg border border-stone-200 bg-white p-4"
+      novalidate
+      (submit)="$event.preventDefault(); save()"
+      data-testid="zone-form"
+      [attr.aria-label]="e.id === null ? 'New zone' : 'Edit zone'"
+    >
+      <h2 class="font-medium">{{ e.id === null ? 'New zone' : 'Edit zone' }}</h2>
+      @if (failure(); as f) {
+        <div
+          class="mt-3 rounded-md px-3 py-2 text-sm"
+          [class]="f.kind === 'stale' ? 'bg-amber-50 text-amber-900' : 'bg-red-50 text-red-800'"
+          role="alert"
+          data-testid="save-failure"
+          [attr.data-kind]="f.kind"
+        >
+          <p>{{ f.message }}</p>
+          @if (f.kind === 'stale') {
+            <button
+              type="button"
+              class="mt-2 rounded-md border border-amber-300 bg-white px-3 py-1 font-medium hover:bg-amber-100"
+              (click)="loadLatest()"
+              data-testid="load-latest"
+            >
+              Discard my edits and load the latest
+            </button>
+          }
+        </div>
+      }
+      <div class="mt-3 grid gap-3 sm:grid-cols-2">
+        <div>
+          <label for="z-code" class="block text-sm font-medium">Code</label>
+          <input
+            id="z-code"
+            type="text"
+            maxlength="60"
+            class="mt-1 w-full rounded-md border border-stone-300 px-3 py-2 text-sm"
+            [value]="code()"
+            (input)="type('code', $event)"
+            [attr.aria-invalid]="submitted() && errors()['code'] ? 'true' : null"
+            [attr.aria-describedby]="submitted() && errors()['code'] ? 'z-code-err' : null"
+          />
+          @if (submitted() && errors()['code']; as m) {
+            <p id="z-code-err" class="mt-1 text-xs text-red-700">{{ m }}</p>
+          }
+        </div>
+        <div>
+          <label for="z-name" class="block text-sm font-medium">Name</label>
+          <input
+            id="z-name"
+            type="text"
+            maxlength="120"
+            class="mt-1 w-full rounded-md border border-stone-300 px-3 py-2 text-sm"
+            [value]="name()"
+            (input)="type('name', $event)"
+            [attr.aria-invalid]="submitted() && errors()['name'] ? 'true' : null"
+            [attr.aria-describedby]="submitted() && errors()['name'] ? 'z-name-err' : null"
+          />
+          @if (submitted() && errors()['name']; as m) {
+            <p id="z-name-err" class="mt-1 text-xs text-red-700">{{ m }}</p>
+          }
+        </div>
+        <div>
+          <label for="z-fee" class="block text-sm font-medium">Delivery fee (৳)</label>
+          <input
+            id="z-fee"
+            type="text"
+            inputmode="decimal"
+            class="mt-1 w-full rounded-md border border-stone-300 px-3 py-2 text-sm"
+            [value]="fee()"
+            (input)="type('fee', $event)"
+            [attr.aria-invalid]="submitted() && errors()['fee'] ? 'true' : null"
+            [attr.aria-describedby]="submitted() && errors()['fee'] ? 'z-fee-err' : null"
+          />
+          @if (submitted() && errors()['fee']; as m) {
+            <p id="z-fee-err" class="mt-1 text-xs text-red-700">{{ m }}</p>
+          }
+        </div>
+        <div>
+          <label for="z-min" class="block text-sm font-medium">Minimum order (৳, optional)</label>
+          <input
+            id="z-min"
+            type="text"
+            inputmode="decimal"
+            class="mt-1 w-full rounded-md border border-stone-300 px-3 py-2 text-sm"
+            [value]="minOrder()"
+            (input)="type('minOrder', $event)"
+            [attr.aria-invalid]="submitted() && errors()['minOrder'] ? 'true' : null"
+            [attr.aria-describedby]="submitted() && errors()['minOrder'] ? 'z-min-err' : null"
+          />
+          @if (submitted() && errors()['minOrder']; as m) {
+            <p id="z-min-err" class="mt-1 text-xs text-red-700">{{ m }}</p>
+          }
+        </div>
+        <div>
+          <label for="z-sort" class="block text-sm font-medium">Sort order</label>
+          <input
+            id="z-sort"
+            type="text"
+            inputmode="numeric"
+            class="mt-1 w-full rounded-md border border-stone-300 px-3 py-2 text-sm"
+            [value]="sortOrder()"
+            (input)="type('sortOrder', $event)"
+            [attr.aria-invalid]="submitted() && errors()['sortOrder'] ? 'true' : null"
+            [attr.aria-describedby]="submitted() && errors()['sortOrder'] ? 'z-sort-err' : null"
+          />
+          @if (submitted() && errors()['sortOrder']; as m) {
+            <p id="z-sort-err" class="mt-1 text-xs text-red-700">{{ m }}</p>
+          }
+        </div>
+        <div class="flex items-end">
+          <label class="flex items-center gap-2 text-sm">
+            <input type="checkbox" [checked]="active()" (change)="toggleActive($event)" />
+            Open for delivery
+          </label>
+        </div>
+      </div>
+      <div class="mt-4 flex gap-3">
+        <button
+          type="submit"
+          class="rounded-md bg-amber-800 px-4 py-2 text-sm font-medium text-white hover:bg-amber-900 disabled:opacity-50"
+          [disabled]="busy()"
+        >
+          {{ busy() ? 'Saving…' : 'Save zone' }}
+        </button>
+        <button type="button" class="text-sm hover:underline" (click)="cancel()">Cancel</button>
+      </div>
+    </form>
+  }
+
+  @if (zones.error() && !zones.hasValue()) {
+    <p class="mt-6 rounded-md bg-red-50 px-3 py-2 text-sm text-red-800" role="alert">
+      We could not load the zones. Please try again in a moment.
+      <button type="button" class="ml-2 underline" (click)="zones.reload()">Try again</button>
+    </p>
+  } @else if (zones.hasValue()) {
+    @if (sorted().length === 0) {
+      <p class="mt-6 text-sm text-stone-600" data-testid="no-zones">No delivery zones yet.</p>
+    } @else {
+      <ul
+        class="mt-6 divide-y divide-stone-200 rounded-lg border border-stone-200 bg-white"
+        data-testid="zones"
+      >
+        @for (z of sorted(); track z.id) {
+          <li
+            class="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+            data-testid="zone"
+          >
+            <div>
+              <p class="font-medium">
+                {{ z.name }} <span class="text-xs text-stone-500">{{ z.code }}</span>
+              </p>
+              <p class="text-xs text-stone-600">
+                Fee {{ (z.deliveryFee | bdt) || 'not set' }} · Minimum
+                {{ (z.minOrderAmount | bdt) || 'none' }} · Sort {{ z.sortOrder }} ·
+                <span [class]="z.active ? 'text-green-800' : 'text-stone-500'">{{
+                  z.active ? 'Open' : 'Closed'
+                }}</span>
+              </p>
+            </div>
+            <div class="flex gap-2">
+              <button
+                type="button"
+                class="rounded-md border border-stone-300 px-3 py-1 text-sm hover:bg-stone-100 disabled:opacity-50"
+                [disabled]="busy()"
+                (click)="edit(z)"
+              >
+                Edit<span class="sr-only"> {{ z.name }}</span>
+              </button>
+              <button
+                type="button"
+                class="rounded-md border border-stone-300 px-3 py-1 text-sm hover:bg-stone-100 disabled:opacity-50"
+                [disabled]="busy()"
+                (click)="setActive(z, !z.active)"
+              >
+                {{ z.active ? 'Close' : 'Open' }}<span class="sr-only"> {{ z.name }}</span>
+              </button>
+            </div>
+          </li>
+        }
+      </ul>
+    }
+  } @else {
+    <p class="mt-6 text-sm text-stone-600">Loading…</p>
+  }
+</section>
