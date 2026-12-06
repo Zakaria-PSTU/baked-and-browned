@@ -12,6 +12,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import com.bakedandbrowned.audit.service.AuditLog;
 import com.bakedandbrowned.common.web.ApiException;
+import com.bakedandbrowned.common.web.StaleVersion;
 import com.bakedandbrowned.customization.dto.CustomizationDtos.AdminGroupResponse;
 import com.bakedandbrowned.customization.dto.CustomizationDtos.AdminOptionResponse;
 import com.bakedandbrowned.customization.dto.CustomizationDtos.GroupWrite;
@@ -86,6 +87,7 @@ public class CustomizationAdminService {
 	public AdminGroupResponse updateGroup(UUID actor, UUID id, GroupWrite write) {
 		CustomizationGroup group = groups.findById(id)
 			.orElseThrow(() -> ApiException.notFound(GROUP_NOT_FOUND, "Customization group not found."));
+		StaleVersion.check(write.version(), group.getVersion());
 		checkShape(write);
 		if (groups.existsByCodeAndIdNot(write.code(), id)) {
 			throw codeTaken();
@@ -129,6 +131,7 @@ public class CustomizationAdminService {
 	public AdminOptionResponse updateOption(UUID actor, UUID optionId, OptionWrite write) {
 		CustomizationOption option = options.findWithGroup(optionId)
 			.orElseThrow(() -> ApiException.notFound(OPTION_NOT_FOUND, "Customization option not found."));
+		StaleVersion.check(write.version(), option.getVersion());
 		String name = write.name().strip();
 		if (options.existsByGroupIdAndNameAndIdNot(option.getGroup().getId(), name, optionId)) {
 			throw nameTaken();

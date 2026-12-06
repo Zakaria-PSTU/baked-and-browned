@@ -39,8 +39,12 @@ public final class InventoryDtos {
 
 	}
 
-	/** Body of {@code adminAdjustInventory}: the new on-hand quantity and why. */
-	public record InventoryAdjustment(@NotNull Quantity onHand, @NotBlank @Size(min = 3, max = 300) String reason) {
+	/**
+	 * Body of {@code adminAdjustInventory}: the new on-hand quantity, why, and optionally the on-hand
+	 * quantity the admin read (the precondition, ADR-0033).
+	 */
+	public record InventoryAdjustment(@NotNull Quantity onHand, @NotBlank @Size(min = 3, max = 300) String reason,
+			@Nullable Quantity expectedOnHand) {
 	}
 
 	/** Contract {@code InventoryMovement}. */

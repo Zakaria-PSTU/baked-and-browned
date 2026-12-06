@@ -45,18 +45,23 @@ public final class CatalogDtos {
 	}
 
 	/** Contract {@code AdminCategory}. */
-	public record AdminCategoryResponse(UUID id, String name, String slug, int sortOrder, boolean active) {
+	public record AdminCategoryResponse(UUID id, String name, String slug, int sortOrder, boolean active,
+			long version) {
 
 		public static AdminCategoryResponse from(Category c) {
-			return new AdminCategoryResponse(c.getId(), c.getName(), c.getSlug(), c.getSortOrder(), c.isActive());
+			return new AdminCategoryResponse(c.getId(), c.getName(), c.getSlug(), c.getSortOrder(), c.isActive(),
+					c.getVersion());
 		}
 
 	}
 
-	/** Contract {@code CategoryWrite}; omitted optional fields take the contract defaults. */
+	/**
+	 * Contract {@code CategoryWrite}; omitted optional fields take the contract defaults.
+	 * {@code version} is the update precondition (ADR-0033) and is ignored on create.
+	 */
 	public record CategoryWrite(@NotBlank @Size(min = 2, max = 100) String name,
 			@NotNull @Size(max = 120) @Pattern(regexp = SLUG) String slug, @Nullable Integer sortOrder,
-			@Nullable Boolean active) {
+			@Nullable Boolean active, @Nullable @Min(0) Long version) {
 
 		public int sortOrderOrDefault() {
 			return sortOrder == null ? 0 : sortOrder;
@@ -121,14 +126,14 @@ public final class CatalogDtos {
 			@Nullable String imageUrl, Money basePrice, String currency, int minLeadHours, int cancellationCutoffHours,
 			List<CustomizationGroupResponse> customizationGroups,
 			List<DisallowedCombinationResponse> disallowedCombinations, ProductStatus status, int productionUnits,
-			Instant createdAt, Instant updatedAt) {
+			Instant createdAt, Instant updatedAt, long version) {
 
 		public static AdminProductResponse from(Product p, List<GroupView> groups, List<List<UUID>> disallowed) {
 			return new AdminProductResponse(p.getId(), p.getName(), p.getSlug(), p.getCategory().getId(),
 					p.getDescription(), p.getImageUrl(), p.getBasePrice(), "BDT", p.getMinLeadHours(),
 					p.getCancellationCutoffHours(), CustomizationGroupResponse.from(groups),
 					DisallowedCombinationResponse.from(disallowed), p.getStatus(),
-					p.getProductionUnits(), p.getCreatedAt(), p.getUpdatedAt());
+					p.getProductionUnits(), p.getCreatedAt(), p.getUpdatedAt(), p.getVersion());
 		}
 
 	}
@@ -137,12 +142,13 @@ public final class CatalogDtos {
 	 * Contract {@code ProductWrite}. On update every field is replaced (optional fields omitted
 	 * become their default or null), except {@code status}: omitted, it keeps the current status, so a
 	 * partial client cannot unpublish a product by accident. On create it defaults to DRAFT.
+	 * {@code version} is the update precondition (ADR-0033) and is ignored on create.
 	 */
 	public record ProductWrite(@NotNull UUID categoryId, @NotBlank @Size(max = 180) String name,
 			@NotNull @Size(max = 200) @Pattern(regexp = SLUG) String slug, @Nullable @Size(max = 5000) String description,
 			@NotNull Money basePrice, @NotNull @Min(0) Integer minLeadHours, @NotNull @Min(1) Integer productionUnits,
 			@Nullable ProductStatus status, @Nullable @Min(0) @Max(720) Integer cancellationCutoffHours,
-			@Nullable @Size(max = 2048) @HttpsUrl String imageUrl) {
+			@Nullable @Size(max = 2048) @HttpsUrl String imageUrl, @Nullable @Min(0) Long version) {
 
 		public int cancellationCutoffHoursOrDefault() {
 			return cancellationCutoffHours == null ? 24 : cancellationCutoffHours;

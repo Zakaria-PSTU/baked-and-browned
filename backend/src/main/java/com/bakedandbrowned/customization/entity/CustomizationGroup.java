@@ -10,6 +10,7 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import jakarta.persistence.Version;
 
 /**
  * A row of {@code customization_groups}. Min/max selections are group-level and apply to every
@@ -39,6 +40,11 @@ public class CustomizationGroup {
 	@Column(name = "max_selections", nullable = false)
 	private int maxSelections;
 
+	/** Optimistic concurrency (ADR-0033): Hibernate checks and moves it on every update. */
+	@Version
+	@Column(nullable = false)
+	private long version;
+
 	protected CustomizationGroup() {
 	}
 
@@ -63,6 +69,10 @@ public class CustomizationGroup {
 
 	public UUID getId() {
 		return id;
+	}
+
+	public long getVersion() {
+		return version;
 	}
 
 	public String getCode() {

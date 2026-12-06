@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Baked & Browned API
-  version: 1.7.0
+  version: 1.8.0
   description: |
     MVP contract for an online bakery in Dhaka. Prices are server-calculated.
     JWT bearer authentication protects customer/admin endpoints. Refresh token
@@ -32,6 +32,14 @@ info:
 
     v1.7, additive: `requestedBy` and `orderNumber` on Refund, and
     `refundsToProcess` on the admin dashboard summary (N-05).
+
+    v1.8, additive (ADR-0033): admin views of categories, products, delivery
+    zones, customization groups and options carry `version`. Their PATCH
+    accepts it back and refuses an outdated one with 409 STALE_VERSION, and
+    adminAdjustInventory accepts `expectedOnHand`. Both preconditions are
+    optional: a client that omits them is not protected against overwriting a
+    change it has not seen. adminCreateProduct and adminUpdateProduct now
+    declare the AdminProduct body they already returned.
 
     Conventions: money is BDT, serialized with exactly two decimals and
     computed only by the server. Dates (`format: date`) are Asia/Dhaka
@@ -571,7 +579,7 @@ paths:
               schema: {$ref: '#/components/schemas/AdminCategory'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
-        '409': {$ref: '#/components/responses/Conflict'}
+        '409': {description: 'The version sent is outdated, or another write got there first (STALE_VERSION); or the name or slug is taken (CATEGORY_EXISTS)', content: {application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}}}
         '422': {$ref: '#/components/responses/Unprocessable'}
   /admin/products:
     get:
@@ -605,7 +613,7 @@ paths:
           description: Created product
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/Product'}
+              schema: {$ref: '#/components/schemas/AdminProduct'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '409': {$ref: '#/components/responses/Conflict'}
         '422': {$ref: '#/components/responses/Unprocessable'}
@@ -641,10 +649,10 @@ paths:
           description: Updated product
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/Product'}
+              schema: {$ref: '#/components/schemas/AdminProduct'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
-        '409': {$ref: '#/components/responses/Conflict'}
+        '409': {description: 'The version sent is outdated, or another write got there first (STALE_VERSION); or the slug is taken (SLUG_TAKEN)', content: {application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}}}
         '422': {$ref: '#/components/responses/Unprocessable'}
   /admin/products/{productId}/customizations:
     put:
@@ -813,7 +821,7 @@ paths:
               schema: {$ref: '#/components/schemas/AdminCustomizationGroup'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
-        '409': {$ref: '#/components/responses/Conflict'}
+        '409': {description: 'The version sent is outdated, or another write got there first (STALE_VERSION); or the code is taken (GROUP_CODE_TAKEN) or the selection type is locked (SELECTION_TYPE_LOCKED)', content: {application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}}}
         '422': {$ref: '#/components/responses/Unprocessable'}
   /admin/customization-groups/{groupId}/options:
     post:
@@ -858,7 +866,7 @@ paths:
               schema: {$ref: '#/components/schemas/AdminOption'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
-        '409': {$ref: '#/components/responses/Conflict'}
+        '409': {description: 'The version sent is outdated, or another write got there first (STALE_VERSION); or the name is taken (OPTION_NAME_TAKEN)', content: {application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}}}
         '422': {$ref: '#/components/responses/Unprocessable'}
   /admin/customization-options/{optionId}/ingredients:
     get:
@@ -956,7 +964,7 @@ paths:
               schema: {$ref: '#/components/schemas/AdminDeliveryZone'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
-        '409': {$ref: '#/components/responses/Conflict'}
+        '409': {description: 'The version sent is outdated, or another write got there first (STALE_VERSION); or the code or name is taken (ZONE_EXISTS)', content: {application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}}}
         '422': {$ref: '#/components/responses/Unprocessable'}
   /admin/delivery-slots:
     get:
@@ -1055,7 +1063,7 @@ paths:
       tags: [Admin]
       security: [{bearerAuth: []}]
       operationId: adminAdjustInventory
-      description: Sets on-hand quantity, recording an ADJUSTMENT movement with reason. Below reserved returns 409.
+      description: Sets on-hand quantity, recording an ADJUSTMENT movement with reason. Below reserved returns 409 (BELOW_RESERVED). With expectedOnHand, an on-hand that differs returns 409 (STALE_ON_HAND) and nothing changes.
       parameters:
         - {name: ingredientId, in: path, required: true, schema: {$ref: '#/components/schemas/Uuid'}}
       requestBody:
@@ -1068,6 +1076,7 @@ paths:
               properties:
                 onHand: {type: number, minimum: 0}
                 reason: {type: string, minLength: 3, maxLength: 300}
+                expectedOnHand: {type: number, minimum: 0, description: 'Optional precondition (v1.8): the on-hand quantity the admin read. Compares quantities, so stock that changed and changed back is not detected.'}
       responses:
         '200':
           description: Inventory updated
@@ -1543,10 +1552,11 @@ components:
       allOf:
         - {$ref: '#/components/schemas/Category'}
         - type: object
-          required: [sortOrder, active]
+          required: [sortOrder, active, version]
           properties:
             sortOrder: {type: integer}
             active: {type: boolean}
+            version: {type: integer, format: int64, minimum: 0, description: 'Send back on PATCH (v1.8)'}
     CategoryWrite:
       type: object
       required: [name, slug]
@@ -1555,6 +1565,7 @@ components:
         slug: {type: string, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$', maxLength: 120}
         sortOrder: {type: integer, default: 0}
         active: {type: boolean, default: true}
+        version: {type: integer, format: int64, minimum: 0, description: 'Optional update precondition (v1.8); ignored on create'}
     Option:
       type: object
       required: [id, name, priceDelta]
@@ -1572,10 +1583,11 @@ components:
       allOf:
         - {$ref: '#/components/schemas/Option'}
         - type: object
-          required: [groupId, active, extraProductionUnits]
+          required: [groupId, active, extraProductionUnits, version]
           properties:
             groupId: {$ref: '#/components/schemas/Uuid'}
             active: {type: boolean}
+            version: {type: integer, format: int64, minimum: 0, description: 'Send back on PATCH (v1.8)'}
             extraProductionUnits:
               type: integer
               minimum: 0
@@ -1590,6 +1602,7 @@ components:
         active: {type: boolean, default: true}
         extraProductionUnits: {type: integer, minimum: 0, maximum: 100, default: 0, description: 'Kitchen capacity units added per item (v1.2)'}
         minLeadHours: {type: integer, minimum: 0, maximum: 720, nullable: true, description: 'Notice this option needs; absent or null means none (v1.2)'}
+        version: {type: integer, format: int64, minimum: 0, description: 'Optional update precondition (v1.8); ignored on create'}
     CustomizationGroup:
       type: object
       required: [id, code, selectionType, required, minSelections, maxSelections, options]
@@ -1612,7 +1625,7 @@ components:
           items: {$ref: '#/components/schemas/Option'}
     AdminCustomizationGroup:
       type: object
-      required: [id, code, name, selectionType, minSelections, maxSelections, options]
+      required: [id, code, name, selectionType, minSelections, maxSelections, options, version]
       properties:
         id: {$ref: '#/components/schemas/Uuid'}
         code: {type: string}
@@ -1620,6 +1633,7 @@ components:
         selectionType: {type: string, enum: [SINGLE, MULTIPLE, TEXT]}
         minSelections: {type: integer, minimum: 0}
         maxSelections: {type: integer, minimum: 1}
+        version: {type: integer, format: int64, minimum: 0, description: 'Send back on PATCH (v1.8)'}
         options:
           type: array
           items: {$ref: '#/components/schemas/AdminOption'}
@@ -1632,6 +1646,7 @@ components:
         selectionType: {type: string, enum: [SINGLE, MULTIPLE, TEXT]}
         minSelections: {type: integer, minimum: 0}
         maxSelections: {type: integer, minimum: 1}
+        version: {type: integer, format: int64, minimum: 0, description: 'Optional update precondition (v1.8); ignored on create'}
     ProductCustomizationAssignment:
       type: object
       required: [groupId, required, allowedOptionIds]
@@ -1692,12 +1707,13 @@ components:
       allOf:
         - {$ref: '#/components/schemas/Product'}
         - type: object
-          required: [status, productionUnits, cancellationCutoffHours, createdAt, updatedAt]
+          required: [status, productionUnits, cancellationCutoffHours, createdAt, updatedAt, version]
           properties:
             status: {$ref: '#/components/schemas/ProductStatus'}
             productionUnits: {type: integer, minimum: 1}
             createdAt: {type: string, format: date-time}
             updatedAt: {type: string, format: date-time}
+            version: {type: integer, format: int64, minimum: 0, description: 'Send back on PATCH (v1.8)'}
     AdminProductPage:
       type: object
       required: [content, page, size, totalElements]
@@ -1722,6 +1738,7 @@ components:
         status: {type: string, enum: [DRAFT, ACTIVE, ARCHIVED]}
         cancellationCutoffHours: {type: integer, minimum: 0, maximum: 720, default: 24, description: v1.1}
         imageUrl: {type: string, format: uri, nullable: true, description: https only (v1.1)}
+        version: {type: integer, format: int64, minimum: 0, description: 'Optional update precondition (v1.8); ignored on create'}
     ProductIngredientLine:
       type: object
       required: [ingredientId, quantityPerUnit]
@@ -1777,7 +1794,7 @@ components:
           nullable: true
     AdminDeliveryZone:
       type: object
-      required: [id, code, name, active, sortOrder]
+      required: [id, code, name, active, sortOrder, version]
       properties:
         id: {$ref: '#/components/schemas/Uuid'}
         code: {type: string}
@@ -1792,6 +1809,7 @@ components:
           nullable: true
         active: {type: boolean}
         sortOrder: {type: integer}
+        version: {type: integer, format: int64, minimum: 0, description: 'Send back on PATCH (v1.8)'}
     DeliveryZoneWrite:
       type: object
       required: [code, name, active]
@@ -1809,6 +1827,7 @@ components:
           nullable: true
         active: {type: boolean}
         sortOrder: {type: integer, default: 0}
+        version: {type: integer, format: int64, minimum: 0, description: 'Optional update precondition (v1.8); ignored on create'}
     Ingredient:
       type: object
       required: [id, name, unit, onHand, reserved, available]

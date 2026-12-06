@@ -7,4 +7,9 @@ export interface CustomizationGroupWrite {
   minSelections: number;
   name: string;
   selectionType: 'SINGLE' | 'MULTIPLE' | 'TEXT';
+
+  /**
+   * Optional update precondition (v1.8); ignored on create
+   */
+  version?: number;
 }

@@ -16,4 +16,9 @@ export interface OptionWrite {
   minLeadHours?: number | null;
   name: string;
   priceDelta: Money;
+
+  /**
+   * Optional update precondition (v1.8); ignored on create
+   */
+  version?: number;
 }

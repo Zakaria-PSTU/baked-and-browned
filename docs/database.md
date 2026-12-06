@@ -805,6 +805,21 @@ CREATE INDEX idx_refresh_family_active ON refresh_tokens (family_id) WHERE revok
 ```
 A session is live while any of its refresh tokens has `revoked_at IS NULL`. A refresh marks the old token used but does not revoke it, so a live family always has such a row. `revokeFamily` and `revokeAllOfUser` revoke every one, so a revoked family has none.
 
+## V18 — admin write versions (`V18__admin_write_versions.sql`)
+ADR-0033: an ADMIN edit made from an older copy of a record cannot overwrite a newer one.
+```sql
+-- Optimistic concurrency for the records an ADMIN edits (ADR-0033). The version is maintained by
+-- the application's persistence layer, which writes `... WHERE id = ? AND version = ?`, so an
+-- edit made from an older copy of a row cannot overwrite a newer one. Existing rows start at 0.
+-- An UPDATE made by hand does not move the version.
+ALTER TABLE categories ADD COLUMN version BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE products ADD COLUMN version BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE delivery_zones ADD COLUMN version BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE customization_groups ADD COLUMN version BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE customization_options ADD COLUMN version BIGINT NOT NULL DEFAULT 0;
+```
+Every application write to these five tables goes through the versioned entity. A new write path (SQL or a bulk JPQL update) must move `version` itself, or it defeats the check. Assignments, disallowed combinations, recipes and delivery slots carry no version.
+
 ## Service-enforced invariants not fully captured by DDL
 - Refund requests name at most what is left of the payment (amount minus completed refunds); the V7 trigger is the backstop for the total.
 - Selected option belongs to the product and correct group; effective selection count rule (business-rules.md) and product-specific text limit.

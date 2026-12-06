@@ -39,6 +39,8 @@ public class InventoryAdminService {
 
 	public static final String BELOW_RESERVED = "BELOW_RESERVED";
 
+	public static final String STALE_ON_HAND = "STALE_ON_HAND";
+
 	private final IngredientRepository ingredients;
 
 	private final JdbcTemplate jdbc;
@@ -92,6 +94,11 @@ public class InventoryAdminService {
 	/**
 	 * Sets on-hand under a row lock. A no-op (same quantity) records nothing: the ledger only holds
 	 * real changes ({@code quantity_delta <> 0}).
+	 * <p>
+	 * With {@code expectedOnHand}, the adjustment is refused (409 {@link #STALE_ON_HAND}) unless
+	 * on-hand still is that quantity once the row lock is held, even if the new quantity equals the
+	 * current one (ADR-0033). This compares quantities, not versions: stock that changed and then
+	 * returned to the same figure is not detected.
 	 */
 	@Transactional
 	public IngredientResponse adjust(UUID actor, UUID id, InventoryAdjustment adjustment) {
@@ -102,6 +109,11 @@ public class InventoryAdminService {
 		}
 		Quantity onHand = Quantity.of((BigDecimal) locked.get(0).get("on_hand"));
 		Quantity reserved = Quantity.of((BigDecimal) locked.get(0).get("reserved"));
+		Quantity expected = adjustment.expectedOnHand();
+		if (expected != null && !expected.equals(onHand)) {
+			throw ApiException.conflict(STALE_ON_HAND,
+					"On-hand is now " + onHand + ", not the " + expected + " you read. Reload and try again.");
+		}
 		Quantity target = adjustment.onHand();
 		if (target.compareTo(reserved) < 0) {
 			throw ApiException.conflict(BELOW_RESERVED,

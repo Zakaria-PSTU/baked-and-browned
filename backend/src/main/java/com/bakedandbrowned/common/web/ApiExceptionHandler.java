@@ -7,6 +7,7 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.MessageSourceResolvable;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
@@ -36,6 +37,8 @@ import tools.jackson.core.JacksonException;
  * {@code VALIDATION_FAILED}, naming the fields but never echoing rejected values.</li>
  * <li>Unreadable bodies (malformed JSON, wrong JSON types) → 400 {@code MALFORMED_REQUEST}.</li>
  * <li>{@link ApiException} → its own status and code.</li>
+ * <li>A versioned record changed by another transaction while this one was writing it
+ * ({@link OptimisticLockingFailureException}) → 409 {@link StaleVersion#CODE} (ADR-0033).</li>
  * <li>Anything unexpected → 500 {@code INTERNAL_ERROR} with a generic detail; the cause is only
  * logged, with the trace id.</li>
  * </ul>
@@ -64,6 +67,15 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 		}
 		return handleExceptionInternal(ex, problem(ex.status(), ex.code(), ex.getMessage()), headers,
 				ex.status(), request);
+	}
+
+	/**
+	 * The loser of two overlapping writes to one versioned record. Its transaction, audit event
+	 * included, has already been rolled back by the time the exception arrives here.
+	 */
+	@ExceptionHandler(OptimisticLockingFailureException.class)
+	ResponseEntity<Object> handleConcurrentUpdate(OptimisticLockingFailureException ex, WebRequest request) {
+		return handleApiException(StaleVersion.exception(), request);
 	}
 
 	/**

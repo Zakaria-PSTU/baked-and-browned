@@ -16,6 +16,7 @@ import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
+import jakarta.persistence.Version;
 
 /**
  * A row of {@code customization_options}. Inactive options are hidden from customers and rejected
@@ -48,6 +49,11 @@ public class CustomizationOption {
 	@Column(name = "min_lead_hours")
 	private @Nullable Integer minLeadHours;
 
+	/** Optimistic concurrency (ADR-0033): Hibernate checks and moves it on every update. */
+	@Version
+	@Column(nullable = false)
+	private long version;
+
 	protected CustomizationOption() {
 	}
 
@@ -75,6 +81,10 @@ public class CustomizationOption {
 
 	public UUID getId() {
 		return id;
+	}
+
+	public long getVersion() {
+		return version;
 	}
 
 	public CustomizationGroup getGroup() {

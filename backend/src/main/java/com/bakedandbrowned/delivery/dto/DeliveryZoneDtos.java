@@ -7,6 +7,7 @@ import org.jspecify.annotations.Nullable;
 import com.bakedandbrowned.common.value.Money;
 import com.bakedandbrowned.delivery.entity.DeliveryZone;
 
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
@@ -34,19 +35,22 @@ public final class DeliveryZoneDtos {
 
 	/** Contract {@code AdminDeliveryZone}. */
 	public record AdminDeliveryZoneResponse(UUID id, String code, String name, @Nullable Money deliveryFee,
-			@Nullable Money minOrderAmount, boolean active, int sortOrder) {
+			@Nullable Money minOrderAmount, boolean active, int sortOrder, long version) {
 
 		public static AdminDeliveryZoneResponse from(DeliveryZone z) {
 			return new AdminDeliveryZoneResponse(z.getId(), z.getCode(), z.getName(), z.getDeliveryFee(),
-					z.getMinOrderAmount(), z.isActive(), z.getSortOrder());
+					z.getMinOrderAmount(), z.isActive(), z.getSortOrder(), z.getVersion());
 		}
 
 	}
 
-	/** Contract {@code DeliveryZoneWrite}; full replacement on update. */
+	/**
+	 * Contract {@code DeliveryZoneWrite}; full replacement on update. {@code version} is the update
+	 * precondition (ADR-0033) and is ignored on create.
+	 */
 	public record DeliveryZoneWrite(@NotNull @Pattern(regexp = "^[A-Z0-9_]{2,60}$") String code,
 			@NotBlank @Size(min = 2, max = 120) String name, @Nullable Money deliveryFee, @Nullable Money minOrderAmount,
-			@NotNull Boolean active, @Nullable Integer sortOrder) {
+			@NotNull Boolean active, @Nullable Integer sortOrder, @Nullable @Min(0) Long version) {
 
 		public int sortOrderOrDefault() {
 			return sortOrder == null ? 0 : sortOrder;

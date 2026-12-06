@@ -7,14 +7,14 @@ import { filter, map } from 'rxjs/operators';
 import { StrictHttpResponse } from '../../strict-http-response';
 import { RequestBuilder } from '../../request-builder';
 
-import { Product } from '../../models/product';
+import { AdminProduct } from '../../models/admin-product';
 import { ProductWrite } from '../../models/product-write';
 
 export interface AdminCreateProduct$Params {
       body: ProductWrite
 }
 
-export function adminCreateProduct(http: HttpClient, rootUrl: string, params: AdminCreateProduct$Params, context?: HttpContext): Observable<StrictHttpResponse<Product>> {
+export function adminCreateProduct(http: HttpClient, rootUrl: string, params: AdminCreateProduct$Params, context?: HttpContext): Observable<StrictHttpResponse<AdminProduct>> {
   const rb = new RequestBuilder(rootUrl, adminCreateProduct.PATH, 'post');
   if (params) {
     rb.body(params.body, 'application/json');
@@ -25,7 +25,7 @@ export function adminCreateProduct(http: HttpClient, rootUrl: string, params: Ad
   ).pipe(
     filter((r: any): r is HttpResponse<any> => r instanceof HttpResponse),
     map((r: HttpResponse<any>) => {
-      return r as StrictHttpResponse<Product>;
+      return r as StrictHttpResponse<AdminProduct>;
     })
   );
 }

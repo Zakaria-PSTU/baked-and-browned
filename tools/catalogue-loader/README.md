@@ -14,19 +14,25 @@ Nothing in this tool changes the backend, the schema, or any business rule.
 
 ## Why create-only
 
-The admin API has no upsert, no delete and no version on its records:
+The admin API has no upsert and no delete, and an update is still not safe for this tool:
 
 - `PATCH /categories/{id}`, `/products/{id}` and `/delivery-zones/{id}` **replace the whole
   record** (the `ProductWrite` contract says so: "on update every field is replaced"). A client
   that sends fewer fields silently nulls the rest.
-- Nothing carries an ETag or a version, so a read followed by a write cannot be made safe against
-  someone editing the same record in between. Production data is edited by hand in the admin
-  API, so that race is real.
+- **Version support now exists on the applicable endpoints, but this tool does not use it.**
+  Categories, products, delivery zones, customization groups and options carry a `version` (API
+  contract 1.8, ADR-0033), and their `PATCH` accepts it back and refuses an outdated one with 409
+  `STALE_VERSION`. The precondition is optional, so a client that leaves it out is still not
+  protected. Delivery slots, product customization assignments, disallowed combinations and
+  recipes have no version. Production data is edited by hand in the admin API, so a race between
+  a read and a write is real.
 - `PATCH /delivery-slots/{id}` changes only capacity and open/closed, and never the times.
 
-A safe update would need a backend change (a version check), which is out of scope. So v1 reports
-**DRIFT** for an existing record that differs from the manifest, and leaves it alone. `--update`
-exists only to refuse, with that explanation.
+The loader is unchanged: it stays create-only, and it has no update path and sends no version. So
+v1 reports **DRIFT** for an existing record that differs from the manifest, and leaves it alone.
+`--update` exists only to refuse. (Its message still describes the API as it was before version
+support: the endpoints it names do carry a version now. It is left unchanged, with the loader
+code.)
 
 ## Shipped delivery zones (configure by hand)
 
@@ -84,11 +90,15 @@ Two behaviours of the API that will catch you out (both rehearsed against the re
 - **`active: true` needs a `deliveryFee`.** Without one the API answers 422 `ZONE_FEE_REQUIRED` and
   leaves the zone unchanged.
 
-**Concurrent changes.** The `delivery_zones` table has **no version column**, and the API has no
-ETag, so the server cannot detect a change made by someone else between a read and a write. A
-change made between your re-read and your PATCH is overwritten without an error. The re-read in
-step 3 narrows that window but does not remove it. Work as one operator, one zone at a time, and
-use the audit check in step 7 to find any change you did not make.
+**Concurrent changes.** A delivery zone now carries a `version` (API contract 1.8, ADR-0033): the
+admin list returns it, and `PATCH` accepts it back as an optional field and answers 409
+`STALE_VERSION` if the zone has changed since that version was read. The steps above were written
+and rehearsed before it existed and **do not send it**. A PATCH without it still overwrites a
+change made between your re-read and your PATCH, without an error, although two requests that
+overlap in time can no longer both succeed. The re-read in step 3 narrows that window but does not
+remove it. Sending the `version` from the step 3 re-read would close it; that variant has not been
+rehearsed with these steps. Work as one operator, one zone at a time, and use the audit check in
+step 7 to find any change you did not make.
 
 Every change that alters a zone is audited as `DELIVERY_ZONE_UPDATED`, and the backend stores a fee
 snapshot on each order, so changing a fee does not alter orders already placed. The fees and minimums are the shop's decision, so this README

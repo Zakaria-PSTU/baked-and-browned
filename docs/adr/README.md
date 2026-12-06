@@ -36,3 +36,4 @@ Format: Context / Decision / Consequences. An accepted ADR is never edited to ch
 | [0030](0030-production-readiness-check.md) | Refuse to start production on local-development defaults | Accepted (amended 2026-11-22) | 2026-11-21 |
 | [0031](0031-account-token-version.md) | Account token version, so re-enabling never revives a token | Accepted 2026-11-22 (amended 2026-11-22) | 2026-11-21 |
 | [0032](0032-session-bound-access-tokens.md) | Bind access tokens to their session, so logout ends them | Accepted 2026-11-22 (amended 2026-11-22) | 2026-11-22 |
+| [0033](0033-admin-write-versioning.md) | Version the records an admin edits, so an old copy cannot overwrite a newer one | Proposed | 2026-12-06 |

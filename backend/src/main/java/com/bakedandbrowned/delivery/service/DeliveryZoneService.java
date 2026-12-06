@@ -13,6 +13,7 @@ import org.springframework.transaction.annotation.Transactional;
 import com.bakedandbrowned.audit.service.AuditLog;
 import com.bakedandbrowned.common.value.Money;
 import com.bakedandbrowned.common.web.ApiException;
+import com.bakedandbrowned.common.web.StaleVersion;
 import com.bakedandbrowned.delivery.dto.DeliveryZoneDtos.AdminDeliveryZoneResponse;
 import com.bakedandbrowned.delivery.dto.DeliveryZoneDtos.DeliveryZoneResponse;
 import com.bakedandbrowned.delivery.dto.DeliveryZoneDtos.DeliveryZoneWrite;
@@ -79,6 +80,7 @@ public class DeliveryZoneService {
 	public AdminDeliveryZoneResponse update(UUID actor, UUID id, DeliveryZoneWrite write) {
 		DeliveryZone zone = zones.findById(id)
 			.orElseThrow(() -> ApiException.notFound(ZONE_NOT_FOUND, "Delivery zone not found."));
+		StaleVersion.check(write.version(), zone.getVersion());
 		DeliveryZone.Details details = details(write);
 		if (zones.codeOrNameTakenByOther(details.code(), details.name(), id)) {
 			throw exists();
