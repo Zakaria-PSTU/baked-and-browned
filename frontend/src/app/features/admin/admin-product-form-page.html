@@ -1,0 +1,262 @@
+<p class="text-sm">
+  <a routerLink="/admin/products" class="text-amber-800 underline">← Products</a>
+</p>
+
+@if (notFound()) {
+  <p class="mt-6 text-stone-600" data-testid="not-found">There is no such product.</p>
+} @else if (loaded.error() && !loaded.hasValue()) {
+  <p class="mt-6 rounded-md bg-red-50 px-3 py-2 text-sm text-red-800" role="alert">
+    We could not load this product. Please try again in a moment.
+    <button type="button" class="ml-2 underline" (click)="loaded.reload()">Try again</button>
+  </p>
+} @else if (loaded.hasValue()) {
+  <h1 class="mt-4 text-2xl font-semibold tracking-tight">
+    {{ creating() ? 'New product' : 'Edit ' + (original()?.name ?? '') }}
+  </h1>
+  @if (categories().length === 0) {
+    <p
+      class="mt-4 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900"
+      data-testid="no-categories"
+    >
+      Create a category first: every product belongs to one.
+      <a routerLink="/admin/categories" class="underline">Categories</a>
+    </p>
+  }
+  @if (done(); as message) {
+    <p class="mt-4 rounded-md bg-green-50 px-3 py-2 text-sm text-green-900" role="status">
+      {{ message }}
+    </p>
+  }
+  @if (failure(); as f) {
+    <div
+      class="mt-4 rounded-md px-3 py-2 text-sm"
+      [class]="f.kind === 'stale' ? 'bg-amber-50 text-amber-900' : 'bg-red-50 text-red-800'"
+      role="alert"
+      data-testid="save-failure"
+      [attr.data-kind]="f.kind"
+    >
+      <p>{{ f.message }}</p>
+      @if (f.kind === 'stale') {
+        <button
+          type="button"
+          class="mt-2 rounded-md border border-amber-300 bg-white px-3 py-1 font-medium hover:bg-amber-100"
+          (click)="loadLatest()"
+          data-testid="load-latest"
+        >
+          Discard my edits and load the latest
+        </button>
+      }
+    </div>
+  }
+
+  <form
+    class="mt-4 grid gap-4 rounded-lg border border-stone-200 bg-white p-4 sm:grid-cols-2"
+    novalidate
+    aria-label="Product"
+    (submit)="$event.preventDefault(); save()"
+  >
+    <div>
+      <label for="p-name" class="block text-sm font-medium">Name</label>
+      <input
+        id="p-name"
+        type="text"
+        maxlength="180"
+        class="mt-1 w-full rounded-md border border-stone-300 px-3 py-2 text-sm"
+        [value]="name()"
+        (input)="type('name', $event)"
+        [attr.aria-invalid]="submitted() && errors().name ? 'true' : null"
+        [attr.aria-describedby]="submitted() && errors().name ? 'p-name-err' : null"
+      />
+      @if (submitted() && errors().name; as m) {
+        <p id="p-name-err" class="mt-1 text-xs text-red-700">{{ m }}</p>
+      }
+    </div>
+    <div>
+      <label for="p-slug" class="block text-sm font-medium">Slug (web address)</label>
+      <input
+        id="p-slug"
+        type="text"
+        maxlength="200"
+        class="mt-1 w-full rounded-md border border-stone-300 px-3 py-2 text-sm"
+        [value]="slug()"
+        (input)="type('slug', $event)"
+        [attr.aria-invalid]="submitted() && errors().slug ? 'true' : null"
+        [attr.aria-describedby]="submitted() && errors().slug ? 'p-slug-err' : null"
+      />
+      @if (submitted() && errors().slug; as m) {
+        <p id="p-slug-err" class="mt-1 text-xs text-red-700">{{ m }}</p>
+      }
+    </div>
+    <div>
+      <label for="p-category" class="block text-sm font-medium">Category</label>
+      <select
+        id="p-category"
+        class="mt-1 w-full rounded-md border border-stone-300 bg-white px-3 py-2 text-sm"
+        (change)="type('category', $event)"
+        [attr.aria-invalid]="submitted() && errors().category ? 'true' : null"
+        [attr.aria-describedby]="submitted() && errors().category ? 'p-category-err' : null"
+      >
+        @for (c of categories(); track c.id) {
+          <option [value]="c.id" [selected]="categoryId() === c.id">
+            {{ c.name }}{{ c.active ? '' : ' (hidden)' }}
+          </option>
+        }
+      </select>
+      @if (submitted() && errors().category; as m) {
+        <p id="p-category-err" class="mt-1 text-xs text-red-700">{{ m }}</p>
+      }
+    </div>
+    <div>
+      <label for="p-price" class="block text-sm font-medium">Price (৳)</label>
+      <input
+        id="p-price"
+        type="text"
+        inputmode="decimal"
+        class="mt-1 w-full rounded-md border border-stone-300 px-3 py-2 text-sm"
+        [value]="price()"
+        (input)="type('price', $event)"
+        [attr.aria-invalid]="submitted() && errors().price ? 'true' : null"
+        [attr.aria-describedby]="submitted() && errors().price ? 'p-price-err' : null"
+      />
+      @if (submitted() && errors().price; as m) {
+        <p id="p-price-err" class="mt-1 text-xs text-red-700">{{ m }}</p>
+      }
+    </div>
+    <div class="sm:col-span-2">
+      <label for="p-desc" class="block text-sm font-medium">Description</label>
+      <textarea
+        id="p-desc"
+        rows="4"
+        maxlength="5000"
+        class="mt-1 w-full rounded-md border border-stone-300 px-3 py-2 text-sm"
+        [value]="description()"
+        (input)="type('description', $event)"
+      ></textarea>
+    </div>
+    <div class="sm:col-span-2">
+      <label for="p-image" class="block text-sm font-medium">Image address (https)</label>
+      <input
+        id="p-image"
+        type="url"
+        maxlength="2048"
+        class="mt-1 w-full rounded-md border border-stone-300 px-3 py-2 text-sm"
+        [value]="imageUrl()"
+        (input)="type('image', $event)"
+        [attr.aria-invalid]="submitted() && errors().image ? 'true' : null"
+        [attr.aria-describedby]="submitted() && errors().image ? 'p-image-err' : null"
+      />
+      @if (submitted() && errors().image; as m) {
+        <p id="p-image-err" class="mt-1 text-xs text-red-700">{{ m }}</p>
+      }
+    </div>
+    <div>
+      <label for="p-lead" class="block text-sm font-medium">Lead time (hours)</label>
+      <input
+        id="p-lead"
+        type="text"
+        inputmode="numeric"
+        class="mt-1 w-full rounded-md border border-stone-300 px-3 py-2 text-sm"
+        [value]="lead()"
+        (input)="type('lead', $event)"
+        [attr.aria-invalid]="submitted() && errors().lead ? 'true' : null"
+        [attr.aria-describedby]="submitted() && errors().lead ? 'p-lead-err' : null"
+      />
+      @if (submitted() && errors().lead; as m) {
+        <p id="p-lead-err" class="mt-1 text-xs text-red-700">{{ m }}</p>
+      }
+    </div>
+    <div>
+      <label for="p-units" class="block text-sm font-medium">Production units per item</label>
+      <input
+        id="p-units"
+        type="text"
+        inputmode="numeric"
+        class="mt-1 w-full rounded-md border border-stone-300 px-3 py-2 text-sm"
+        [value]="units()"
+        (input)="type('units', $event)"
+        [attr.aria-invalid]="submitted() && errors().units ? 'true' : null"
+        [attr.aria-describedby]="submitted() && errors().units ? 'p-units-err' : null"
+      />
+      @if (submitted() && errors().units; as m) {
+        <p id="p-units-err" class="mt-1 text-xs text-red-700">{{ m }}</p>
+      }
+    </div>
+    <div>
+      <label for="p-cutoff" class="block text-sm font-medium"
+        >Cancellation cutoff (hours before delivery)</label
+      >
+      <input
+        id="p-cutoff"
+        type="text"
+        inputmode="numeric"
+        class="mt-1 w-full rounded-md border border-stone-300 px-3 py-2 text-sm"
+        [value]="cutoff()"
+        (input)="type('cutoff', $event)"
+        [attr.aria-invalid]="submitted() && errors().cutoff ? 'true' : null"
+        [attr.aria-describedby]="submitted() && errors().cutoff ? 'p-cutoff-err' : null"
+      />
+      @if (submitted() && errors().cutoff; as m) {
+        <p id="p-cutoff-err" class="mt-1 text-xs text-red-700">{{ m }}</p>
+      }
+    </div>
+    <div>
+      <label for="p-status" class="block text-sm font-medium">Status</label>
+      <select
+        id="p-status"
+        class="mt-1 w-full rounded-md border border-stone-300 bg-white px-3 py-2 text-sm"
+        (change)="type('status', $event)"
+      >
+        @for (s of statuses; track s) {
+          <option [value]="s" [selected]="status() === s">{{ labels[s] }}</option>
+        }
+      </select>
+      <p class="mt-1 text-xs text-stone-600">
+        Only Active products are on the menu. Archiving removes a product from the menu; orders
+        already placed keep their own copy of its details.
+      </p>
+    </div>
+
+    @if (publishWarnings(); as warnings) {
+      <div
+        class="rounded-md bg-amber-50 px-3 py-3 text-sm text-amber-900 sm:col-span-2"
+        role="alert"
+        data-testid="publish-warnings"
+      >
+        <p class="font-medium">Before this goes on the menu:</p>
+        <ul class="mt-1 list-disc pl-5">
+          @for (w of warnings; track $index) {
+            <li>{{ w }}</li>
+          }
+        </ul>
+        <p class="mt-2">Recipes and customization groups are set up outside this page.</p>
+        <div class="mt-3 flex flex-wrap gap-3">
+          <button
+            type="button"
+            class="rounded-md bg-amber-800 px-3 py-1.5 font-medium text-white hover:bg-amber-900 disabled:opacity-50"
+            [disabled]="busy()"
+            (click)="publishAnyway()"
+            data-testid="publish-anyway"
+          >
+            Put it on the menu anyway
+          </button>
+          <button type="button" class="underline" (click)="backToDraft()" data-testid="keep-draft">
+            Don't publish yet
+          </button>
+        </div>
+      </div>
+    }
+
+    <div class="flex gap-3 sm:col-span-2">
+      <button
+        type="submit"
+        class="rounded-md bg-amber-800 px-4 py-2 text-sm font-medium text-white hover:bg-amber-900 disabled:opacity-50"
+        [disabled]="busy() || categories().length === 0"
+        data-testid="save"
+      >
+        {{ busy() ? 'Saving…' : creating() ? 'Create product' : 'Save changes' }}
+      </button>
+    </div>
+  </form>
+} @else {
+  <p class="mt-6 text-sm text-stone-600">Loading…</p>
+}
