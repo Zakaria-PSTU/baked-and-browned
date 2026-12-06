@@ -54,6 +54,11 @@ export function adminDashboardSummary(http: HttpClient, rootUrl: string, params?
  * v1.7. Refunds waiting for an ADMIN, REQUESTED (to approve) or APPROVED (to pay out).
  */
 'refundsToProcess'?: number;
+
+/**
+ * v1.9. Customer notices recorded as SKIPPED today (Asia/Dhaka) because SMS is disabled; those customers were not told by SMS.
+ */
+'skippedNoticesToday'?: number;
 }>> {
   const rb = new RequestBuilder(rootUrl, adminDashboardSummary.PATH, 'get');
   if (params) {
@@ -106,6 +111,11 @@ export function adminDashboardSummary(http: HttpClient, rootUrl: string, params?
        * v1.7. Refunds waiting for an ADMIN, REQUESTED (to approve) or APPROVED (to pay out).
        */
       'refundsToProcess'?: number;
+      
+      /**
+       * v1.9. Customer notices recorded as SKIPPED today (Asia/Dhaka) because SMS is disabled; those customers were not told by SMS.
+       */
+      'skippedNoticesToday'?: number;
       }>;
     })
   );

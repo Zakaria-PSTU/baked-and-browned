@@ -47,6 +47,8 @@ export type { PaymentWebhook$Json$Params as PaymentWebhook$Json$Params } from '.
 export { paymentWebhook$Json as paymentWebhook$Json } from './fn/payments/payment-webhook-json';
 export type { PaymentWebhook$XWwwFormUrlencoded$Params as PaymentWebhook$XWwwFormUrlencoded$Params } from './fn/payments/payment-webhook-x-www-form-urlencoded';
 export { paymentWebhook$XWwwFormUrlencoded as paymentWebhook$XWwwFormUrlencoded } from './fn/payments/payment-webhook-x-www-form-urlencoded';
+export type { GetNotificationChannels$Params as GetNotificationChannels$Params } from './fn/notifications/get-notification-channels';
+export { getNotificationChannels as getNotificationChannels } from './fn/notifications/get-notification-channels';
 export type { AdminListOrders$Params as AdminListOrders$Params } from './fn/admin/admin-list-orders';
 export { adminListOrders as adminListOrders } from './fn/admin/admin-list-orders';
 export type { AdminGetOrder$Params as AdminGetOrder$Params } from './fn/admin/admin-get-order';

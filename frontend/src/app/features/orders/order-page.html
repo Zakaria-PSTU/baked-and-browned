@@ -24,6 +24,11 @@
   }
   <h1 class="bb-heading">Order {{ o.orderNumber }}</h1>
   <p class="mt-1 text-muted" data-testid="order-status">{{ statusLabel(o) }}</p>
+  @if (sms() === false && active(o)) {
+    <p class="mt-3 bb-alert bb-alert-info" data-testid="no-sms">
+      We do not send SMS updates. Check this page for your order's status.
+    </p>
+  }
 
   @if (o.payment.method === 'MANUAL' && o.status === 'PENDING_PAYMENT') {
     <div class="mt-6">

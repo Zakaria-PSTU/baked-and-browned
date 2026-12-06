@@ -1,11 +1,18 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import type { OrderDetail } from '../../core/api/generated/models';
+import { NotificationChannels } from '../../shared/notification-channels';
 import { PAYMENT_POLLING, PaymentReturnPage } from './payment-return-page';
 
 const settle = () => new Promise((resolve) => setTimeout(resolve));
+
+/** What the channel service reports: SMS on, as in every deployment before ADR-0034, unless a test says otherwise. */
+const smsState = signal<boolean | null>(true);
+const smsOn = { provide: NotificationChannels, useValue: { sms: smsState } };
+afterEach(() => smsState.set(true));
 
 const online = (
   status: OrderDetail['status'],
@@ -48,6 +55,7 @@ describe('PaymentReturnPage', () => {
         provideRouter([]),
         provideHttpClient(),
         provideHttpClientTesting(),
+        smsOn,
         { provide: PAYMENT_POLLING, useValue: { intervalMs: 0, attempts: 3 } },
       ],
     });
@@ -98,6 +106,24 @@ describe('PaymentReturnPage', () => {
     expect(root.querySelector('[data-testid="view-order"]')?.getAttribute('href')).toBe(
       '/orders/o1',
     );
+  });
+
+  it.each([
+    [true, 'will send you an SMS'],
+    [false, 'open your order to see when it is confirmed'],
+    [null, 'open your order to see when it is confirmed'],
+  ])('promises an SMS only when SMS is on (%s)', async (sms, wording) => {
+    smsState.set(sms);
+    const { root, answer } = open();
+    for (let i = 0; i < 3; i++) {
+      await answer(online('PENDING_PAYMENT', 'PENDING'));
+    }
+    const text = root.querySelector('[data-testid="slow"]')?.textContent?.replace(/\s+/g, ' ');
+    expect(text).toContain('Please do not pay again');
+    expect(text).toContain(wording);
+    if (sms !== true) {
+      expect(text).not.toContain('SMS');
+    }
   });
 
   it('points to the order when it cannot be read', async () => {

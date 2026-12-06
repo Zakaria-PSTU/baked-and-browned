@@ -52,7 +52,8 @@ export class AdminDashboardPage {
     const reconciliation = s.openReconciliationCases ?? 0;
     const lowStock = s.lowStockIngredients ?? 0;
     const refunds = s.refundsToProcess ?? 0;
-    return [
+    const skipped = s.skippedNoticesToday ?? 0;
+    const queues = [
       tile(
         'To prepare',
         String(s.pendingOrders),
@@ -83,6 +84,11 @@ export class AdminDashboardPage {
       tile('Refunds', String(refunds), 'To approve or pay out', refunds > 0, '/admin/refunds'),
       tile('Low stock', String(lowStock), 'Ingredients at or below threshold', lowStock > 0),
     ];
+    // Only when SMS is disabled and something was skipped: customers staff may need to tell.
+    if (skipped > 0) {
+      queues.push(tile('SMS not sent', String(skipped), "Today's customers not told by SMS", true));
+    }
+    return queues;
   });
 
   protected reload(): void {

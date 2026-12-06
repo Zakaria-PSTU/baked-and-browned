@@ -61,6 +61,28 @@ describe('AdminDashboardPage', () => {
     ]);
   });
 
+  it('shows how many customers were not told by SMS today only when there are some', async () => {
+    const base = { ordersToday: 1, revenueToday: 660, pendingOrders: 1, preparingOrders: 0 };
+    const none = await render({ ...base, skippedNoticesToday: 0 });
+    expect(values(none)).toHaveLength(9);
+    expect(none.textContent).not.toContain('SMS not sent');
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting()],
+    });
+    http = TestBed.inject(HttpTestingController);
+
+    const some = await render({ ...base, skippedNoticesToday: 3 });
+    const tile = [...some.querySelectorAll('li')].find((li) =>
+      li.textContent?.includes('SMS not sent'),
+    );
+    expect(tile?.querySelector('[data-testid="tile-value"]')?.textContent?.trim()).toBe('3');
+    expect(tile?.getAttribute('data-attention')).toBe('true');
+    expect(tile?.textContent).toContain("Today's customers not told by SMS");
+    // A count, not a queue with a screen of its own.
+    expect(tile?.querySelector('a')).toBeNull();
+  });
+
   it('treats the optional figures as zero when absent', async () => {
     const el = await render({
       ordersToday: 0,

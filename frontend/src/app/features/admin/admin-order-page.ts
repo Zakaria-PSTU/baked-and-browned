@@ -17,13 +17,15 @@ import { BdtPipe } from '../../shared/bdt.pipe';
 import { formatDhakaDateTime, formatDhakaRange } from '../../shared/dhaka-time';
 import { AdminOrdersApi } from './admin-orders-api';
 import { AdminPaymentsApi } from './admin-payments-api';
+import { NOTICE_KIND_LABELS, describeNotice } from './notice-labels';
 import { ADMIN_STATUS_LABELS, CANCELLABLE, NEXT_STEP } from './order-transitions';
 import { RequestRefundPanel } from './request-refund-panel';
 
 type Pending = 'step' | 'cancel' | 'cash';
 
 /**
- * One order for an ADMIN: customer, delivery, items, payments, refunds and the full history, with
+ * One order for an ADMIN: customer, delivery, items, payments, refunds, the customer notices and
+ * the full history, with
  * the actions its status allows. Fulfillment steps go one at a time; cancelling needs a reason and
  * a second click; recording cash for a COD order needs a note. Every action is checked and audited
  * by the server. After a successful action the order is read again before the confirmation shows,
@@ -85,6 +87,8 @@ export class AdminOrderPage {
   protected readonly reloading = signal(false);
 
   protected readonly labels = ADMIN_STATUS_LABELS;
+  protected readonly noticeKinds = NOTICE_KIND_LABELS;
+  protected readonly describeNotice = describeNotice;
   protected readonly at = formatDhakaDateTime;
   protected readonly range = formatDhakaRange;
 
