@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Baked & Browned API
-  version: 1.8.0
+  version: 1.9.0
   description: |
     MVP contract for an online bakery in Dhaka. Prices are server-calculated.
     JWT bearer authentication protects customer/admin endpoints. Refresh token
@@ -41,6 +41,16 @@ info:
     change it has not seen. adminCreateProduct and adminUpdateProduct now
     declare the AdminProduct body they already returned.
 
+    v1.9, additive (ADR-0034): a deployment can run with SMS explicitly
+    disabled. getNotificationChannels says whether SMS notices are sent. With
+    SMS disabled only cash on delivery is offered (listPaymentMethods) and
+    placeOrder refuses ONLINE and MANUAL orders with the existing 409 codes;
+    initiatePayment likewise opens no new session. adminGetOrder lists the
+    order's customer notices, a notice that was not sent because SMS is
+    disabled having status SKIPPED, and the dashboard summary counts those
+    skipped today. No existing operation, field or required request property
+    changed.
+
     Conventions: money is BDT, serialized with exactly two decimals and
     computed only by the server. Dates (`format: date`) are Asia/Dhaka
     calendar dates. All `/admin/**` operations require the ADMIN role
@@ -53,6 +63,7 @@ tags:
   - name: Checkout
   - name: Orders
   - name: Payments
+  - name: Notifications
   - name: Admin
 security: []
 paths:
@@ -234,7 +245,9 @@ paths:
         order while no payment gateway is active returns 409 with code
         ONLINE_PAYMENT_UNAVAILABLE and reserves nothing (v1.4); a MANUAL order
         while no receiving accounts are configured returns 409 with code
-        MANUAL_PAYMENT_UNAVAILABLE and reserves nothing (v1.5).
+        MANUAL_PAYMENT_UNAVAILABLE and reserves nothing (v1.5). While SMS is
+        explicitly disabled only COD is accepted: ONLINE and MANUAL orders
+        return those same 409 codes and reserve nothing (v1.9).
       requestBody:
         required: true
         content:
@@ -305,7 +318,7 @@ paths:
       tags: [Payments]
       security: [{bearerAuth: []}]
       operationId: initiatePayment
-      description: ONLINE orders only. Reuses an open session for the current payment when one exists. After a failed or cancelled attempt, a retry within the hold starts a new payment record. The checkout URL is only where to send the browser; payment is confirmed solely by the provider callback, verified server to server.
+      description: ONLINE orders only. Reuses an open session for the current payment when one exists. After a failed or cancelled attempt, a retry within the hold starts a new payment record. While SMS is explicitly disabled no new session is opened and the call returns 409 ONLINE_PAYMENT_UNAVAILABLE (v1.9). The checkout URL is only where to send the browser; payment is confirmed solely by the provider callback, verified server to server.
       parameters:
         - {$ref: '#/components/parameters/OrderId'}
       responses:
@@ -361,13 +374,31 @@ paths:
       summary: Payment methods checkout can offer (v1.4)
       description: |
         Fixed per deployment. COD always; MANUAL when receiving accounts are
-        configured; ONLINE when a payment gateway is active.
+        configured; ONLINE when a payment gateway is active. Only COD while SMS
+        is explicitly disabled (v1.9).
       responses:
         '200':
           description: Available methods, in display order
           content:
             application/json:
               schema: {$ref: '#/components/schemas/PaymentMethods'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /notifications/channels:
+    get:
+      tags: [Notifications]
+      security: [{bearerAuth: []}]
+      operationId: getNotificationChannels
+      summary: How customers are told about their orders (v1.9)
+      description: |
+        Fixed per deployment. `sms` is false when SMS is explicitly disabled
+        (ADR-0034): no SMS is sent, so pages must not promise one and should
+        point customers at the order page instead.
+      responses:
+        '200':
+          description: The channels in use
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/NotificationChannels'}
         '401': {$ref: '#/components/responses/Unauthorized'}
   /payments/manual-accounts:
     get:
@@ -1359,6 +1390,9 @@ paths:
                   refundsToProcess:
                     type: integer
                     description: v1.7. Refunds waiting for an ADMIN, REQUESTED (to approve) or APPROVED (to pay out).
+                  skippedNoticesToday:
+                    type: integer
+                    description: v1.9. Customer notices recorded as SKIPPED today (Asia/Dhaka) because SMS is disabled; those customers were not told by SMS.
         '403': {$ref: '#/components/responses/Forbidden'}
   /admin/reports/daily-sales:
     get:
@@ -2094,6 +2128,46 @@ components:
         available:
           type: array
           items: {$ref: '#/components/schemas/PaymentMethod'}
+    NotificationChannels:
+      type: object
+      description: How customers are told about their orders in this deployment (v1.9).
+      required: [sms]
+      properties:
+        sms:
+          type: boolean
+          description: False when SMS is explicitly disabled (ADR-0034); no SMS is sent.
+    NoticeKind:
+      type: string
+      enum: [ORDER_RECEIVED, ORDER_CONFIRMED, ORDER_DISPATCHED, ORDER_CANCELLED, ORDER_EXPIRED, REFUND_COMPLETED]
+    NoticeChannel:
+      type: string
+      enum: [SMS, EMAIL]
+    NoticeStatus:
+      type: string
+      description: |
+        PENDING: not sent yet, retried. SENT: handed to the provider. FAILED:
+        the provider rejected it for good. EXPIRED: still unsent a day after
+        its event. SKIPPED: not sent because SMS is disabled (ADR-0034); the
+        customer was not told by SMS. Every status but PENDING is final.
+      enum: [PENDING, SENT, FAILED, EXPIRED, SKIPPED]
+    AdminNotice:
+      type: object
+      description: One customer notice, as the ADMIN sees it (v1.9). Carries neither the text nor the recipient.
+      required: [kind, channel, status, createdAt]
+      properties:
+        kind: {$ref: '#/components/schemas/NoticeKind'}
+        channel: {$ref: '#/components/schemas/NoticeChannel'}
+        status: {$ref: '#/components/schemas/NoticeStatus'}
+        createdAt: {type: string, format: date-time}
+        resolvedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: When it was sent, failed, expired or skipped; null while PENDING.
+        reason:
+          type: string
+          nullable: true
+          description: SMS_DISABLED for SKIPPED; the provider's status code, or EXPIRED, for FAILED and EXPIRED.
     ManualPaymentAccount:
       type: object
       required: [provider, label, accountName, accountNumber]
@@ -2233,7 +2307,7 @@ components:
       allOf:
         - {$ref: '#/components/schemas/OrderDetail'}
         - type: object
-          required: [customerUserId, customerName, customerPhone, statusEvents, payments, refunds]
+          required: [customerUserId, customerName, customerPhone, statusEvents, payments, refunds, notices]
           properties:
             customerUserId: {$ref: '#/components/schemas/Uuid'}
             customerName: {type: string}
@@ -2247,6 +2321,10 @@ components:
             refunds:
               type: array
               items: {$ref: '#/components/schemas/Refund'}
+            notices:
+              type: array
+              description: v1.9. The customer notices of this order, oldest first, without their text or recipient.
+              items: {$ref: '#/components/schemas/AdminNotice'}
     DailySalesRow:
       type: object
       required: [date, orderCount, bookedRevenue, collectedRevenue, cancelledCount]

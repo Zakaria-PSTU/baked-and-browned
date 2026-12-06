@@ -19,7 +19,7 @@ Staging is a second environment run with `SPRING_PROFILES_ACTIVE=prod`, behind a
 |---|---|---|
 | Staging runs the `prod` profile | ADR-0030 applies to every environment run with `prod`, staging included. | HTTPS origins only, no `localhost`, a persistent JWT key, an absolute proof directory. |
 | **SSLCommerz cannot use its sandbox under `prod`** | The readiness check refuses an enabled gateway whose `base-url` is the sandbox (the shipped default) or unset. | Staging runs with the gateway **disabled** (cash on delivery and manual bKash, Nagad or bank accounts). Online payment is proved elsewhere: the ADR-0018 contract suite against the sandbox from a dev environment, and one low-value live payment at launch. |
-| **An SMS sender is mandatory** | In `prod` the only `SmsSender` is the SSL Wireless adapter; the application refuses to start without it enabled, with a token and a sender id. | Staging needs the real account, and its outgoing IP allowlisted. Test messages are real: send only to numbers whose owners agreed. |
+| **An SMS sender is mandatory, unless SMS is disabled explicitly** | In `prod` the only `SmsSender` is the SSL Wireless adapter; the application refuses to start without it enabled, with a token and a sender id, **unless** `APP_NOTIFICATIONS_SMS_MODE=disabled` is set (ADR-0034, Proposed). Credentials missing is never treated as disabled. | Either the real account with its outgoing IP allowlisted (test messages are real: send only to numbers whose owners agreed), or the explicit disabled mode (cash on delivery only; no real SMS can be sent). |
 | A fake adapter cannot be loaded | `prod` combined with `dev` or `test` is refused. | Never add a second profile to staging. |
 | One API instance | In-process schedulers and rate limits assume it (`docs/architecture.md`). | Deploy by stopping the old instance, then starting the new one. |
 
@@ -67,7 +67,8 @@ Settings are environment variables (Spring relaxed binding). **Secrets come only
 | `APP_PAYMENTS_PROOF_STORAGE_DIRECTORY` | The absolute path of the proof volume | Refused if not absolute |
 | `APP_PAYMENTS_SSLCOMMERZ_ENABLED` | `false` (see section 1) | A warning that only cash on delivery (and manual accounts) is available, unless manual accounts are configured |
 | `app.payments.manual.accounts` | Test receiving accounts, if manual payments are to be exercised | Not checked |
-| `APP_NOTIFICATIONS_SMS_SSL_WIRELESS_ENABLED` | `true` | Refused otherwise |
+| `APP_NOTIFICATIONS_SMS_MODE` | `ssl-wireless` (default), or `disabled` for cash-on-delivery-only staging with no SMS | Unknown value refused. `disabled` refuses SSL Wireless settings, SSLCommerz and manual accounts, and logs a warning |
+| `APP_NOTIFICATIONS_SMS_SSL_WIRELESS_ENABLED` | `true` (not with mode `disabled`) | Refused otherwise |
 | `APP_NOTIFICATIONS_SMS_SSL_WIRELESS_API_TOKEN`, `_SENDER_ID` | From the account | Refused if blank; the adapter also checks https and the sender id length later in start-up |
 
 A refused configuration stops the application **before** it opens a database connection or runs a migration, and the message names each setting (never its value). Treat that as a test in its own right (section 8, check 2).
@@ -93,7 +94,7 @@ A refused configuration stops the application **before** it opens a database con
 
 1. **Database.** PostgreSQL 17, empty, reachable from the API host only. Confirm backups are configured before it holds anything you care about.
 2. **Secrets and volume.** Secrets in place, proof volume mounted and writable by the API process.
-3. **API.** Start with the `prod` profile and the settings in section 4. On the first start Flyway applies V1 to V18; confirm 18 successful rows in `flyway_schema_history`. Wait for `/actuator/health/readiness` to report `UP`. Read the start-up log for warnings: the cash-on-delivery-only warning is expected on staging; an ephemeral-key warning is not.
+3. **API.** Start with the `prod` profile and the settings in section 4. On the first start Flyway applies V1 to V19; confirm 19 successful rows in `flyway_schema_history`. Wait for `/actuator/health/readiness` to report `UP`. Read the start-up log for warnings: the cash-on-delivery-only warning is expected on staging; an ephemeral-key warning is not.
 4. **Proxy and web app.** Start the proxy with the static files and the `/api` route.
 5. **Provision the first admin,** only after the API is healthy and idle, with the one-off command described in the README ("Provisioning admins"): the same jar, `--spring.profiles.active=provision-admin`, passwords as secret files with mode `0400` or `0600`, removed after the run. Then provision the **second** admin with `ADMIN_PROVISION_MODE=additional`. Never type passwords inline, and do not run the command while the API is starting.
 6. **Configure the six shipped delivery zones by hand,** once per environment, with the approved values. The seeded zones are inactive and have no fee, and the catalogue loader cannot change them (it is create-only and reports them as `DRIFT`). The commands are in [the loader README, "Shipped delivery zones (configure by hand)"](../tools/catalogue-loader/README.md#shipped-delivery-zones-configure-by-hand). In order, for each zone:
@@ -127,7 +128,7 @@ Work through these in order and record the result of each (section 11). "Expect"
 | 9 | Restart the API | Signed-in users stay signed in (the JWT key is stable) |
 | 10 | Place an order by cash on delivery; with a manual account, upload a proof just under 5 MB | The order is created; the proof is accepted, stored on the proof volume, and appears in the volume's backup |
 | 11 | An ADMIN moves an order to delivery; the **second** ADMIN approves a test refund requested by the first | The refund is recorded; the requester cannot approve their own |
-| 12 | One real SMS to an agreed number | Delivered, not rejected (error 4003 means the IP is not allowlisted). Notices end as SENT, FAILED or EXPIRED. |
+| 12 | One real SMS to an agreed number (mode `ssl-wireless`). With mode `disabled`: place a cash order instead | Delivered, not rejected (error 4003 means the IP is not allowlisted). Notices end as SENT, FAILED or EXPIRED. In disabled mode no SMS is sent, the notice ends SKIPPED, the admin order shows "Not sent: SMS is disabled" and the dashboard counts it. |
 | 13 | Rate limit by real client IP: from two different networks, exceed the login limit from one | Only that client is limited, not the other (proves forwarded headers work) |
 | 14 | Disable an account with the operator command, then try to use its session | Its access tokens are refused from the next request (ADR-0028, ADR-0032) |
 | 15 | The §4 launch-day smoke test in [launch-readiness.md](launch-readiness.md) | Passes |
@@ -138,7 +139,7 @@ The target is the database **and** the proof volume restored together; the point
 
 1. With staging holding test orders and at least one proof file, take a backup of the database and of the proof volume at the same time.
 2. Restore both into a **separate** scratch environment (a different database and volume; never over a running staging).
-3. Start the API against the restored copy with the `prod` profile and confirm it is healthy and migrated to V17.
+3. Start the API against the restored copy with the `prod` profile and confirm it is healthy and migrated to V19.
 4. Open a restored order that has a proof, and check the file is served.
 5. Record how long the restore took, and what the defined retention is (architecture: daily backups with a tested restore).
 
@@ -148,7 +149,7 @@ Backups that have never been restored do not count.
 
 - **Start-up refusal:** read the message; it names every setting to fix. No data was touched.
 - **Late refusals:** the SMS adapter checks the address scheme and sender id length after the migrations may have run; an unreachable database fails at connection. Fix the setting and restart.
-- **Roll back the application** to the previous release: V16, V17 and V18 are additive and the previous code ignores their columns and index. The previous code does not move the V18 `version` columns, so its admin edits are unprotected. Sessions created by the older release get token version 0; where an account's version is above 0 those users sign in again (fail closed).
+- **Roll back the application** to the previous release: V16, V17, V18 and V19 are additive and the previous code ignores their columns and index. The previous code does not move the V18 `version` columns, so its admin edits are unprotected. Sessions created by the older release get token version 0; where an account's version is above 0 those users sign in again (fail closed).
 - **Roll back the web app:** keep the previous build's files and switch the proxy back to them, `index.html` included. The F7–F9 changes are web-only (no API or database change), so they roll back on their own.
 - **Roll back data:** restore from backup (section 9). A migration is never edited after it has been applied anywhere.
 - **Do not** run `docker system prune`, delete volumes, or reuse a production key or database in staging.
@@ -170,3 +171,13 @@ Create `docs/qa/<date>-staging-verification.md` in the format of the earlier QA 
 4. **Admin MFA, alerting and a checkout load test** appear under "production hardening" in `docs/architecture.md` but not in the launch checklist. Decide whether they gate launch.
 5. **Shared office IP.** If staff share one public IP, the login limit (10 per 5 minutes per IP) will apply to all of them together.
 6. **The per-request session query** should be re-checked with `EXPLAIN` on the staging database once it holds realistic volume (ADR-0032, amendment).
+
+## 11. Switching an environment to cash-on-delivery-only, SMS-disabled (ADR-0034)
+
+Do this before setting `APP_NOTIFICATIONS_SMS_MODE=disabled` on an environment that has ever taken online or manual payments. A new, empty environment needs none of it.
+
+1. **Drain.** No order in PENDING_PAYMENT with an online or manual payment; no manual submission awaiting verification; no refund in REQUESTED or APPROVED; no open reconciliation case. Work them to an end with the adapters still enabled.
+2. **Why:** with SSLCommerz disabled there is no gateway adapter, so a late provider callback is answered 400 `UNKNOWN_PROVIDER` and reconciliation can only open an AMBIGUOUS_STATUS case. Nothing is lost, but nothing settles by itself. Admin verification and refund recording still work.
+3. **Remove** SSL Wireless settings, the SSLCommerz gateway and manual accounts from the configuration, set the mode, and start **every** instance with the same mode.
+4. **After start:** the log shows the SMS-disabled warning; `GET /api/v1/payments/methods` lists only COD; a cash order ends with a SKIPPED notice; PENDING notices from before the switch become SKIPPED on their next delivery and are never sent later, even if SMS is enabled again.
+5. **Going back** needs ADR-0027 accepted, provider verification and B2 done, then the mode set to `ssl-wireless` with credentials.

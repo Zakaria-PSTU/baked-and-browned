@@ -25,7 +25,7 @@ Secrets come only from the platform's secret store, never from files in the repo
 ### Database and files
 | Setting | What it is | Supplied by | If wrong | How to verify |
 |---|---|---|---|---|
-| `SPRING_DATASOURCE_URL` / `_USERNAME` / `_PASSWORD` | PostgreSQL 17 | Operator, secret store | startup fails to connect | The Flyway migrations V1–V18 apply on first start |
+| `SPRING_DATASOURCE_URL` / `_USERNAME` / `_PASSWORD` | PostgreSQL 17 | Operator, secret store | startup fails to connect | The Flyway migrations V1–V19 apply on first start |
 | `APP_PAYMENTS_PROOF_STORAGE_DIRECTORY` | Private volume for manual-payment proof files, outside any web root | Operator | refused (absolute path required) | Upload a proof, and check that it is on the volume and in the backups |
 | Backups | Database and proof volume, together | Operator | not checked | Restore once, before launch |
 
@@ -38,7 +38,8 @@ Secrets come only from the platform's secret store, never from files in the repo
 | `APP_PAYMENTS_SSLCOMMERZ_BASE_URL` | **Defaults to the sandbox** | Operator | refused when the gateway is enabled with the sandbox or no address | Set it to the live SSLCommerz URL from the merchant panel |
 | `app.payments.manual.accounts` | bKash / Nagad / bank receiving accounts shown at checkout (ADR-0022) | Business | warned if no accounts and no online gateway (cash on delivery only) | Checkout shows the right account numbers |
 
-### SMS (ADR-0027)
+### SMS (ADR-0027, ADR-0034)
+| `APP_NOTIFICATIONS_SMS_MODE` | `ssl-wireless` (default) or `disabled`. **`disabled` is the approved first operating mode** (cash on delivery only): no SMS is sent, each notice is recorded as SKIPPED, and SSL Wireless settings, SSLCommerz and manual accounts must all be absent | Owner decision | an unknown value, or a contradiction with the settings above, is refused before the database is touched; a startup warning names the mode | Startup log shows the SMS-disabled warning; place a cash order and see it in the admin order's "Customer notices" as not sent |
 | Setting | What it is | Supplied by | If wrong | How to verify |
 |---|---|---|---|---|
 | `APP_NOTIFICATIONS_SMS_SSL_WIRELESS_ENABLED=true`, `_API_TOKEN`, `_SENDER_ID` | SSL Wireless ISMS Plus | Business account, secret store | refused if not enabled, or the token or sender id is missing (before the database is touched); the https scheme and sender id length are checked by the adapter later in startup | One approved real test SMS |
@@ -74,7 +75,7 @@ Secrets come only from the platform's secret store, never from files in the repo
 1. The app starts, and the startup log shows no readiness warning, or only the one you expect.
 2. `GET /actuator/health` returns UP.
 3. Register a customer, sign in, and reload after 15 minutes: still signed in.
-4. Place an order with each enabled payment method. The customer receives the SMS notices.
+4. Place an order with each enabled payment method. With SMS enabled the customer receives the SMS notices; with `APP_NOTIFICATIONS_SMS_MODE=disabled` only cash on delivery is offered, no SMS is sent, the admin order shows the notices as skipped, and the customer page says to check it for status.
 5. An ADMIN marks the order through to delivery. A second ADMIN approves a test refund, and the refund is recorded as sent.
 
 ## 5. Outstanding blockers and limits (5 December 2026)
@@ -86,7 +87,8 @@ The platform is **not production-ready**. A local release candidate was verified
 - [ ] Hero video (packaging and products confirmed) and editorial banner approved.
 - [ ] Delivery zones and fees confirmed and activated (section 3).
 - [ ] Production administrators provisioned, two of them (section 2).
-- [ ] SMS and payment sandbox verification; ADR-0018 and ADR-0027 accepted (section 3).
+- [ ] SMS and payment sandbox verification; ADR-0018 and ADR-0027 accepted (section 3). Deferred while operating cash-on-delivery-only with SMS disabled (ADR-0034, Proposed): this operating mode is **not** approval of a public commercial launch.
+- [ ] COD staff confirmation and cash caps (a separate slice, not built).
 - [ ] Hosting provisioned, including the SPA fallback ([staging-runbook.md](staging-runbook.md), section 6).
 - [ ] B2, the outbound-IP test for the SMS allowlist: blocked and not executed.
 - [ ] Safari, Android, real-device and screen-reader verification.

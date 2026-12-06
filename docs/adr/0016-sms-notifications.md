@@ -20,3 +20,6 @@ Business rules require order received, confirmed, dispatched and cancelled notic
 ## Consequences
 - Adapters must not log message text or full phone numbers (`SmsMessage.toString` masks them).
 - An email channel can be added under the same table (`notification_channel` already has `EMAIL`).
+
+
+> **Amendment proposed by [ADR-0034](0034-cod-only-sms-disabled-operation.md)** (Proposed; takes effect only when it is accepted): an `SmsSender` no longer always exists. With `app.notifications.sms.mode=disabled` there is none, and each notice is recorded as SKIPPED instead of sent.

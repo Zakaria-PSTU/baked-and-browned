@@ -193,3 +193,6 @@ Every response is classified by its `status_code`, and for a single message also
   - per-message prices conflict between sources.
 - **Retrying forever (no FAILED or EXPIRED):** endless retries for numbers that can never receive SMS, and late notices that confuse customers.
 - **Marking configuration errors FAILED:** a wrong token or a missing whitelist entry would silently drop every notice until noticed.
+
+
+> **Amendment proposed by [ADR-0034](0034-cod-only-sms-disabled-operation.md)** (Proposed; takes effect only when it is accepted): SSL Wireless credentials are mandatory in production **unless** `app.notifications.sms.mode=disabled` is set explicitly; missing credentials alone are still refused. Notice statuses gain SKIPPED (reason SMS_DISABLED) beside SENT, FAILED and EXPIRED.
