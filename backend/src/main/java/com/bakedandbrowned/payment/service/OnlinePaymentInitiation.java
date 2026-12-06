@@ -65,24 +65,29 @@ public class OnlinePaymentInitiation {
 
 	private final PaymentGateways gateways;
 
+	private final PaymentAvailability availability;
+
 	private final Clock clock;
 
 	/** Public API origin, for the browser return endpoint the provider sends the customer to. */
 	private final String apiBaseUrl;
 
 	public OnlinePaymentInitiation(JdbcTemplate jdbc, TransactionTemplate transactions, OrderPaymentOutcomes orders,
-			PaymentGateways gateways, Clock clock,
+			PaymentGateways gateways, PaymentAvailability availability, Clock clock,
 			@Value("${app.payments.online.api-base-url}") String apiBaseUrl) {
 		this.jdbc = jdbc;
 		this.transactions = transactions;
 		this.orders = orders;
 		this.gateways = gateways;
+		this.availability = availability;
 		this.clock = clock;
 		this.apiBaseUrl = apiBaseUrl.endsWith("/") ? apiBaseUrl.substring(0, apiBaseUrl.length() - 1) : apiBaseUrl;
 	}
 
 	public PaymentInitiation initiate(UUID orderId, UUID customerId) {
+		// No new gateway session when SMS is disabled (ADR-0034), even if an adapter is present.
 		PaymentGateway gateway = gateways.active()
+			.filter(active -> availability.online())
 			.orElseThrow(() -> ApiException.conflict(ONLINE_PAYMENT_UNAVAILABLE,
 					"Online payment is not available right now. Please choose another payment method."));
 		Prepared prepared = inTransaction(() -> prepare(orderId, customerId));

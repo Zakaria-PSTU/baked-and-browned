@@ -15,6 +15,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.bakedandbrowned.notification.service.NoticeQueries;
 import com.bakedandbrowned.ordering.dto.AdminOrderDtos.AdminOrderDetail;
 import com.bakedandbrowned.ordering.dto.AdminOrderDtos.AdminOrderStatusEvent;
 import com.bakedandbrowned.ordering.dto.AdminOrderDtos.OrderStatus;
@@ -42,10 +43,14 @@ public class AdminOrderController {
 
 	private final AdminPaymentQueries payments;
 
-	AdminOrderController(OrderQueryService queries, OrderAdminService admin, AdminPaymentQueries payments) {
+	private final NoticeQueries notices;
+
+	AdminOrderController(OrderQueryService queries, OrderAdminService admin, AdminPaymentQueries payments,
+			NoticeQueries notices) {
 		this.queries = queries;
 		this.admin = admin;
 		this.payments = payments;
+		this.notices = notices;
 	}
 
 	@GetMapping
@@ -58,7 +63,7 @@ public class AdminOrderController {
 		Customer customer = admin.customer(orderId);
 		return new AdminOrderDetail(queries.detail(orderId, UUID.fromString(jwt.getSubject()), true),
 				customer.userId(), customer.name(), customer.phone(), admin.history(orderId), payments.forOrder(orderId),
-				payments.refunds(orderId));
+				payments.refunds(orderId), notices.forOrder(orderId));
 	}
 
 	@GetMapping("/{orderId}/status-history")

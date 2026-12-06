@@ -14,8 +14,7 @@ import com.bakedandbrowned.common.web.ApiException;
 import com.bakedandbrowned.ordering.dto.OrderDtos.OrderDetail;
 import com.bakedandbrowned.ordering.dto.OrderDtos.PaymentMethod;
 import com.bakedandbrowned.ordering.dto.OrderDtos.PlaceOrderRequest;
-import com.bakedandbrowned.payment.gateway.PaymentGateways;
-import com.bakedandbrowned.payment.service.ManualPaymentProperties;
+import com.bakedandbrowned.payment.service.PaymentAvailability;
 
 import tools.jackson.databind.json.JsonMapper;
 
@@ -27,7 +26,8 @@ import tools.jackson.databind.json.JsonMapper;
  * {@code IDEMPOTENCY_KEY_REUSED}. Replays never re-price, so a later price change cannot break them.</li>
  * <li>An ONLINE order needs an active payment gateway (409 {@code ONLINE_PAYMENT_UNAVAILABLE}) and a MANUAL
  * order configured receiving accounts (409 {@code MANUAL_PAYMENT_UNAVAILABLE}), so no
- * stock or slot is held for an order that could never be paid.</li>
+ * stock or slot is held for an order that could never be paid. With SMS explicitly disabled only
+ * cash on delivery is accepted and both are refused the same way (ADR-0034).</li>
  * <li>Re-price and validate the cart against current data ({@link CartPricer}, 422s).</li>
  * <li>Write order, snapshots and reservations in one transaction ({@link OrderWriter}, 409 when the
  * last capacity or stock was taken first).</li>
@@ -59,20 +59,17 @@ public class OrderPlacementService {
 
 	private final Clock clock;
 
-	private final PaymentGateways gateways;
-
-	private final ManualPaymentProperties manual;
+	private final PaymentAvailability availability;
 
 	OrderPlacementService(CartPricer pricer, OrderWriter writer, OrderQueryService queries, JdbcTemplate jdbc,
-			JsonMapper json, Clock clock, PaymentGateways gateways, ManualPaymentProperties manual) {
+			JsonMapper json, Clock clock, PaymentAvailability availability) {
 		this.pricer = pricer;
 		this.writer = writer;
 		this.queries = queries;
 		this.jdbc = jdbc;
 		this.json = json;
 		this.clock = clock;
-		this.gateways = gateways;
-		this.manual = manual;
+		this.availability = availability;
 	}
 
 	public OrderDetail place(UUID userId, PlaceOrderRequest request) {
@@ -81,11 +78,11 @@ public class OrderPlacementService {
 		if (existing != null) {
 			return existing;
 		}
-		if (request.paymentMethod() == PaymentMethod.ONLINE && gateways.active().isEmpty()) {
+		if (request.paymentMethod() == PaymentMethod.ONLINE && !availability.online()) {
 			throw ApiException.conflict(ONLINE_PAYMENT_UNAVAILABLE,
 					"Online payment is not available right now. Please choose another payment method.");
 		}
-		if (request.paymentMethod() == PaymentMethod.MANUAL && manual.accounts().isEmpty()) {
+		if (request.paymentMethod() == PaymentMethod.MANUAL && !availability.manual()) {
 			throw ApiException.conflict(MANUAL_PAYMENT_UNAVAILABLE,
 					"Payment by transfer is not available right now. Please choose another payment method.");
 		}

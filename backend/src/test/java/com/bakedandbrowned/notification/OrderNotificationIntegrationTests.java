@@ -1,7 +1,9 @@
 package com.bakedandbrowned.notification;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.util.List;
@@ -227,6 +229,59 @@ class OrderNotificationIntegrationTests extends CheckoutIntegrationTest {
 
 		assertThat(sms.sent()).hasSize(1);
 		assertThat(outcome(orderId, "ORDER_RECEIVED")).containsEntry("status", "SENT").containsEntry("ended", false);
+	}
+
+	@Test
+	void aSkippedNoticeIsNeverSentWhenSmsIsEnabledLater() throws Exception {
+		String customer = bearer("CUSTOMER");
+		UUID orderId = placeOrder(customer, "COD", slot, line(fudge, 1, six));
+		OutboxMessage event = event(orderId, OrderEvents.PLACED);
+		UUID user = jdbc.queryForObject("SELECT user_id FROM orders WHERE id = ?", UUID.class, orderId);
+		// Recorded while SMS was disabled (ADR-0034); the event was then completed or redelivered.
+		jdbc.update("""
+				INSERT INTO notifications (outbox_event_id, order_id, user_id, kind, channel, recipient, body, status,
+				                           skipped_at, skip_reason)
+				VALUES (?, ?, ?, 'ORDER_RECEIVED', 'SMS', '+8801912345678', 'Earlier text', 'SKIPPED', now(),
+				        'SMS_DISABLED')""", event.id(), orderId, user);
+		String before = jdbc.queryForObject("SELECT to_jsonb(n)::text FROM notifications n", String.class);
+
+		// With SMS on, the redelivered event completes without sending anything.
+		assertThat(dispatcher.dispatchDue()).isEqualTo(1);
+		handler(OrderEvents.PLACED).handle(event);
+
+		assertThat(sms.sent()).isEmpty();
+		assertThat(jdbc.queryForObject("SELECT to_jsonb(n)::text FROM notifications n", String.class)).isEqualTo(before);
+		assertThat(dispatcher.pendingCount()).isZero();
+		// A later event for the same order is an ordinary notice, sent as usual; the skipped one stays.
+		cancel(customer, orderId, null).andExpect(status().isOk());
+		assertThat(dispatcher.dispatchDue()).isEqualTo(1);
+		assertThat(sms.sent()).singleElement().extracting(SmsMessage::text).asString().contains("has been cancelled");
+		assertThat(jdbc.queryForObject("SELECT status::text FROM notifications WHERE kind = 'ORDER_RECEIVED'",
+				String.class)).isEqualTo("SKIPPED");
+		assertThat(jdbc.queryForObject("SELECT status::text FROM notifications WHERE kind = 'ORDER_CANCELLED'",
+				String.class)).isEqualTo("SENT");
+	}
+
+	@Test
+	void theAdminSeesSentNoticesAndNoSkippedOnesWhenSmsIsOn() throws Exception {
+		String admin = bearer("ADMIN");
+		UUID orderId = placeOrder(bearer("CUSTOMER"), "COD", slot, line(fudge, 1, six));
+		dispatcher.dispatchDue();
+
+		mockMvc.perform(get("/api/v1/admin/orders/{id}", orderId).header(HttpHeaders.AUTHORIZATION, admin))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.notices.length()").value(1))
+			.andExpect(jsonPath("$.notices[0].kind").value("ORDER_RECEIVED"))
+			.andExpect(jsonPath("$.notices[0].channel").value("SMS"))
+			.andExpect(jsonPath("$.notices[0].status").value("SENT"))
+			.andExpect(jsonPath("$.notices[0].reason").doesNotExist())
+			.andExpect(jsonPath("$.notices[0].resolvedAt").isNotEmpty());
+		mockMvc.perform(get("/api/v1/admin/dashboard/summary").header(HttpHeaders.AUTHORIZATION, admin))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.skippedNoticesToday").value(0));
+		mockMvc.perform(get("/api/v1/notifications/channels").header(HttpHeaders.AUTHORIZATION, bearer("CUSTOMER")))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.sms").value(true));
 	}
 
 	@Test
