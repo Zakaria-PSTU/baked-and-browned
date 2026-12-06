@@ -95,6 +95,18 @@ export const routes: Routes = [
     loadComponent: () => import('./features/admin/admin-order-page').then((m) => m.AdminOrderPage),
   },
   {
+    path: 'admin/zones',
+    title: 'Delivery zones · Baked & Browned',
+    canMatch: [requireAdmin],
+    loadComponent: () => import('./features/admin/admin-zones-page').then((m) => m.AdminZonesPage),
+  },
+  {
+    path: 'admin/slots',
+    title: 'Delivery slots · Baked & Browned',
+    canMatch: [requireAdmin],
+    loadComponent: () => import('./features/admin/admin-slots-page').then((m) => m.AdminSlotsPage),
+  },
+  {
     path: 'admin/categories',
     title: 'Categories · Baked & Browned',
     canMatch: [requireAdmin],
