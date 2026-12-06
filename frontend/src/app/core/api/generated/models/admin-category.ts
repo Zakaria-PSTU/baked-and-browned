@@ -5,5 +5,10 @@ import { Category } from '../models/category';
 export type AdminCategory = Category & {
 'sortOrder': number;
 'active': boolean;
+
+/**
+ * Send back on PATCH (v1.8)
+ */
+'version': number;
 };
 

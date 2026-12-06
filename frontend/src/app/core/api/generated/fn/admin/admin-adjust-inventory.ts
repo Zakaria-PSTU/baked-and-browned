@@ -15,6 +15,11 @@ export interface AdminAdjustInventory$Params {
       body: {
 'onHand': number;
 'reason': string;
+
+/**
+ * Optional precondition (v1.8): the on-hand quantity the admin read. Compares quantities, so stock that changed and changed back is not detected.
+ */
+'expectedOnHand'?: number;
 }
 }
 

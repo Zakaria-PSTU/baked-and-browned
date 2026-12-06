@@ -11,4 +11,9 @@ export interface AdminDeliveryZone {
   minOrderAmount?: Money | null;
   name: string;
   sortOrder: number;
+
+  /**
+   * Send back on PATCH (v1.8)
+   */
+  version: number;
 }

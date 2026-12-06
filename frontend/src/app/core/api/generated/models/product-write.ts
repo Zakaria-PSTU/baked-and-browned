@@ -22,4 +22,9 @@ export interface ProductWrite {
   productionUnits: number;
   slug: string;
   status?: 'DRAFT' | 'ACTIVE' | 'ARCHIVED';
+
+  /**
+   * Optional update precondition (v1.8); ignored on create
+   */
+  version?: number;
 }

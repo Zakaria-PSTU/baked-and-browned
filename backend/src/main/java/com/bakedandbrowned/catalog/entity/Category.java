@@ -8,6 +8,7 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import jakarta.persistence.Version;
 
 /** A row of {@code categories}. Inactive categories, and their products, are hidden from the public catalog. */
 @Entity
@@ -29,6 +30,11 @@ public class Category {
 
 	@Column(nullable = false)
 	private boolean active;
+
+	/** Optimistic concurrency (ADR-0033): Hibernate checks and moves it on every update. */
+	@Version
+	@Column(nullable = false)
+	private long version;
 
 	protected Category() {
 	}
@@ -52,6 +58,10 @@ public class Category {
 
 	public UUID getId() {
 		return id;
+	}
+
+	public long getVersion() {
+		return version;
 	}
 
 	public String getName() {

@@ -11,4 +11,9 @@ export interface AdminCustomizationGroup {
   name: string;
   options: Array<AdminOption>;
   selectionType: 'SINGLE' | 'MULTIPLE' | 'TEXT';
+
+  /**
+   * Send back on PATCH (v1.8)
+   */
+  version: number;
 }

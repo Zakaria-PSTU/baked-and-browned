@@ -8,6 +8,11 @@ export type AdminOption = Option & {
 'active': boolean;
 
 /**
+ * Send back on PATCH (v1.8)
+ */
+'version': number;
+
+/**
  * Kitchen capacity units this option adds per item, on top of the product's (v1.2).
  */
 'extraProductionUnits': number;

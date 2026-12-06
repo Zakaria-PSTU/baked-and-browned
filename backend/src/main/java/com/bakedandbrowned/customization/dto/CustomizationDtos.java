@@ -25,36 +25,37 @@ public final class CustomizationDtos {
 
 	/** Contract {@code AdminOption}. */
 	public record AdminOptionResponse(UUID id, UUID groupId, String name, Money priceDelta, boolean active,
-			int extraProductionUnits, @Nullable Integer minLeadHours) {
+			int extraProductionUnits, @Nullable Integer minLeadHours, long version) {
 
 		public static AdminOptionResponse from(CustomizationOption o) {
 			return new AdminOptionResponse(o.getId(), o.getGroup().getId(), o.getName(), o.getPriceDelta(), o.isActive(),
-					o.getExtraProductionUnits(), o.getMinLeadHours());
+					o.getExtraProductionUnits(), o.getMinLeadHours(), o.getVersion());
 		}
 
 	}
 
 	/** Contract {@code AdminCustomizationGroup}: all options, including inactive ones. */
 	public record AdminGroupResponse(UUID id, String code, String name, SelectionType selectionType,
-			int minSelections, int maxSelections, List<AdminOptionResponse> options) {
+			int minSelections, int maxSelections, List<AdminOptionResponse> options, long version) {
 
 		public static AdminGroupResponse from(CustomizationGroup g, List<CustomizationOption> options) {
 			return new AdminGroupResponse(g.getId(), g.getCode(), g.getName(), g.getSelectionType(), g.getMinSelections(),
-					g.getMaxSelections(), options.stream().map(AdminOptionResponse::from).toList());
+					g.getMaxSelections(), options.stream().map(AdminOptionResponse::from).toList(), g.getVersion());
 		}
 
 	}
 
-	/** Contract {@code CustomizationGroupWrite}. */
+	/** Contract {@code CustomizationGroupWrite}; {@code version} (ADR-0033) is ignored on create. */
 	public record GroupWrite(@NotNull @Pattern(regexp = "^[A-Z0-9_]{2,80}$") String code,
 			@NotBlank @Size(max = 100) String name, @NotNull SelectionType selectionType,
-			@NotNull @Min(0) Integer minSelections, @NotNull @Min(1) Integer maxSelections) {
+			@NotNull @Min(0) Integer minSelections, @NotNull @Min(1) Integer maxSelections,
+			@Nullable @Min(0) Long version) {
 	}
 
-	/** Contract {@code OptionWrite}. */
+	/** Contract {@code OptionWrite}; {@code version} (ADR-0033) is ignored on create. */
 	public record OptionWrite(@NotBlank @Size(max = 120) String name, @NotNull Money priceDelta,
 			@Nullable Boolean active, @Nullable @Min(0) @Max(100) Integer extraProductionUnits,
-			@Nullable @Min(0) @Max(720) Integer minLeadHours) {
+			@Nullable @Min(0) @Max(720) Integer minLeadHours, @Nullable @Min(0) Long version) {
 
 		public boolean activeOrDefault() {
 			return active == null || active;

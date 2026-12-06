@@ -6,4 +6,9 @@ export interface CategoryWrite {
   name: string;
   slug: string;
   sortOrder?: number;
+
+  /**
+   * Optional update precondition (v1.8); ignored on create
+   */
+  version?: number;
 }

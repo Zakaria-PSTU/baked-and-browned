@@ -8,5 +8,10 @@ export type AdminProduct = Product & {
 'productionUnits': number;
 'createdAt': string;
 'updatedAt': string;
+
+/**
+ * Send back on PATCH (v1.8)
+ */
+'version': number;
 };
 

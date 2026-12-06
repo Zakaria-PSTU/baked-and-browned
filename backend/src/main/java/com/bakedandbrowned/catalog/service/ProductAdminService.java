@@ -25,6 +25,7 @@ import com.bakedandbrowned.catalog.repository.ProductRepository;
 import com.bakedandbrowned.catalog.repository.ProductSpecifications;
 import com.bakedandbrowned.common.web.ApiException;
 import com.bakedandbrowned.common.web.PageResponse;
+import com.bakedandbrowned.common.web.StaleVersion;
 
 import jakarta.persistence.EntityManager;
 
@@ -97,6 +98,7 @@ public class ProductAdminService {
 	@Transactional
 	public AdminProductResponse update(UUID actor, UUID id, ProductWrite write) {
 		Product product = find(id);
+		StaleVersion.check(write.version(), product.getVersion());
 		if (products.existsBySlugAndIdNot(write.slug(), id)) {
 			throw slugTaken();
 		}

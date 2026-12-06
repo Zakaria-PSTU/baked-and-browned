@@ -15,6 +15,7 @@ import com.bakedandbrowned.catalog.dto.CatalogDtos.CategoryWrite;
 import com.bakedandbrowned.catalog.entity.Category;
 import com.bakedandbrowned.catalog.repository.CategoryRepository;
 import com.bakedandbrowned.common.web.ApiException;
+import com.bakedandbrowned.common.web.StaleVersion;
 
 /** Admin category management; every change is audited in the same transaction. */
 @Service
@@ -58,6 +59,7 @@ public class CategoryAdminService {
 	public AdminCategoryResponse update(UUID actor, UUID id, CategoryWrite write) {
 		Category category = categories.findById(id)
 			.orElseThrow(() -> ApiException.notFound(CATEGORY_NOT_FOUND, "Category not found."));
+		StaleVersion.check(write.version(), category.getVersion());
 		String name = write.name().strip();
 		if (categories.nameOrSlugTakenByOther(name, write.slug(), id)) {
 			throw exists();

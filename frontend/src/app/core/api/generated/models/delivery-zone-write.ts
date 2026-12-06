@@ -13,4 +13,9 @@ export interface DeliveryZoneWrite {
   minOrderAmount?: Money | null;
   name: string;
   sortOrder?: number;
+
+  /**
+   * Optional update precondition (v1.8); ignored on create
+   */
+  version?: number;
 }

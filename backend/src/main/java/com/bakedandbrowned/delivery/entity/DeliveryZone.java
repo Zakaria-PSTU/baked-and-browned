@@ -14,6 +14,7 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import jakarta.persistence.Version;
 
 /**
  * A row of {@code delivery_zones} (ADR-0010). A zone cannot be active without a fee (database
@@ -52,6 +53,11 @@ public class DeliveryZone {
 	@Column(name = "updated_at", nullable = false, insertable = false, updatable = false)
 	private Instant updatedAt;
 
+	/** Optimistic concurrency (ADR-0033): Hibernate checks and moves it on every update. */
+	@Version
+	@Column(nullable = false)
+	private long version;
+
 	protected DeliveryZone() {
 	}
 
@@ -80,6 +86,10 @@ public class DeliveryZone {
 
 	public UUID getId() {
 		return id;
+	}
+
+	public long getVersion() {
+		return version;
 	}
 
 	public String getCode() {
