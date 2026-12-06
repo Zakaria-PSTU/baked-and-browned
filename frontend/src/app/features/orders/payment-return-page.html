@@ -10,7 +10,12 @@
       <h1 class="bb-heading">Your payment is still being confirmed</h1>
       <p class="mt-3 text-muted" data-testid="slow">
         The payment provider has not confirmed it yet. This can take a few minutes. Please do not
-        pay again; we will send you an SMS once your order is confirmed.
+        pay again;
+        @if (sms() === true) {
+          we will send you an SMS once your order is confirmed.
+        } @else {
+          open your order to see when it is confirmed.
+        }
       </p>
       <a
         [routerLink]="['/orders', orderId()]"

@@ -12,6 +12,7 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Router, RouterLink } from '@angular/router';
 import { defer, repeat, takeWhile } from 'rxjs';
 import type { OrderDetail } from '../../core/api/generated/models';
+import { NotificationChannels } from '../../shared/notification-channels';
 import { CheckoutApi } from '../checkout/checkout-api';
 
 /** How the return page waits for the provider's verified callback. */
@@ -47,6 +48,9 @@ export class PaymentReturnPage implements OnInit {
   private readonly router = inject(Router);
   private readonly polling = inject(PAYMENT_POLLING);
   private readonly destroyRef = inject(DestroyRef);
+
+  /** `true` only when SMS notices are sent (ADR-0034); otherwise nothing may promise one. */
+  protected readonly sms = inject(NotificationChannels).sms;
 
   /** Route parameter `:orderId`. */
   readonly orderId = input.required<string>();

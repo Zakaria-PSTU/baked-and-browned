@@ -23,6 +23,7 @@ import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
 
 import com.bakedandbrowned.common.security.JwtSigningKey;
+import com.bakedandbrowned.notification.sms.SmsMode;
 
 /**
  * Refuses to start the production web application while a local-development default is still in
@@ -43,8 +44,9 @@ import com.bakedandbrowned.common.security.JwtSigningKey;
  * <p>
  * The refusals that used to come from ordinary beans are rules here too, so they also happen before
  * the database: no usable JWT signing key, no SMS sender (the real adapter is the only one in
- * {@code prod}), and {@code prod} combined with {@code dev} or {@code test}, the only way the fake
- * adapters could load. The rules only look at settings; the adapters still validate their own
+ * {@code prod}, unless SMS is explicitly disabled, ADR-0034), and {@code prod} combined with
+ * {@code dev} or {@code test}, the only way the fake adapters could load. The rules only look at
+ * settings; the adapters still validate their own
  * details (for example the SMS address scheme) when they are created.
  */
 @Component
@@ -127,13 +129,23 @@ public class ProductionReadinessCheck implements BeanFactoryPostProcessor, Envir
 	}
 
 	/**
-	 * In {@code prod} the only SmsSender is the SSL Wireless adapter, so it must be enabled and have
-	 * its token and sender id. Only presence is checked; the adapter validates the rest when created.
+	 * Unless SMS is explicitly disabled ({@code app.notifications.sms.mode=disabled}, ADR-0034), the
+	 * only SmsSender in {@code prod} is the SSL Wireless adapter, so it must be enabled and have its
+	 * token and sender id. Only presence is checked; the adapter validates the rest when created.
+	 * A missing credential never selects the disabled mode: only the explicit setting does, and it
+	 * refuses the settings that contradict it (a second SMS provider, online or manual payment).
 	 */
 	private static void smsProblems(Binder binder, Environment environment, List<String> problems) {
+		SmsMode mode = SmsMode.parse(environment.getProperty(SmsMode.PROPERTY));
+		if (mode != SmsMode.SSL_WIRELESS) {
+			// An unknown mode, or disabled: the shared rules say what is wrong, if anything.
+			problems.addAll(SmsMode.conflicts(environment));
+			return;
+		}
 		if (!binder.bind("app.notifications.sms.ssl-wireless.enabled", Boolean.class).orElse(false)) {
 			problems.add("app.notifications.sms.ssl-wireless.enabled (APP_NOTIFICATIONS_SMS_SSL_WIRELESS_ENABLED) "
-					+ "must be true: production has no other SMS sender");
+					+ "must be true: production has no other SMS sender (to run without SMS, set "
+					+ SmsMode.PROPERTY + "=disabled explicitly, ADR-0034)");
 			return;
 		}
 		if (isBlank(environment.getProperty("app.notifications.sms.ssl-wireless.api-token"))) {
@@ -168,13 +180,18 @@ public class ProductionReadinessCheck implements BeanFactoryPostProcessor, Envir
 	/** Allowed but worth a look before launch. */
 	public static List<String> warnings(Environment environment) {
 		Binder binder = Binder.get(environment);
+		List<String> warnings = new ArrayList<>();
+		if (SmsMode.parse(environment.getProperty(SmsMode.PROPERTY)) == SmsMode.DISABLED) {
+			warnings.add("SMS notices are disabled (app.notifications.sms.mode=disabled): customers receive no SMS, "
+					+ "every notice is recorded as SKIPPED, and only cash on delivery is offered (ADR-0034)");
+		}
 		boolean manual = binder.bind("app.payments.manual.accounts[0].account-number", String.class).isBound();
 		boolean online = binder.bind("app.payments.sslcommerz.enabled", Boolean.class).orElse(false);
 		if (!manual && !online) {
-			return List.of("No manual receiving accounts and no online gateway are configured: customers can pay "
+			warnings.add("No manual receiving accounts and no online gateway are configured: customers can pay "
 					+ "only by cash on delivery (docs/launch-readiness.md)");
 		}
-		return List.of();
+		return List.copyOf(warnings);
 	}
 
 	private static boolean isPublicHttps(@Nullable String value) {

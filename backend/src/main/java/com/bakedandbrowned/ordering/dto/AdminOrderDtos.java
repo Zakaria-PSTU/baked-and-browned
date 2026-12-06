@@ -6,6 +6,7 @@ import java.util.UUID;
 
 import org.jspecify.annotations.Nullable;
 
+import com.bakedandbrowned.notification.dto.NoticeDtos.AdminNotice;
 import com.bakedandbrowned.ordering.dto.OrderDtos.OrderDetail;
 import com.bakedandbrowned.payment.dto.PaymentDtos.AdminPayment;
 import com.bakedandbrowned.payment.dto.PaymentDtos.Refund;
@@ -36,11 +37,12 @@ public final class AdminOrderDtos {
 
 	/**
 	 * Contract {@code AdminOrderDetail}: the customer {@code OrderDetail} fields (flattened) plus
-	 * the customer's identity, the full history, every payment and every refund.
+	 * the customer's identity, the full history, every payment and every refund, and (v1.9) every
+	 * customer notice, so a skipped SMS is told apart from a sent or failed one.
 	 */
 	public record AdminOrderDetail(@JsonUnwrapped OrderDetail order, UUID customerUserId, String customerName,
 			String customerPhone, List<AdminOrderStatusEvent> statusEvents, List<AdminPayment> payments,
-			List<Refund> refunds) {
+			List<Refund> refunds, List<AdminNotice> notices) {
 	}
 
 }

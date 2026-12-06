@@ -8,6 +8,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.Conditional;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
@@ -15,11 +16,13 @@ import org.springframework.stereotype.Component;
 /**
  * Development and test stand-in for an SMS provider: keeps sent messages in memory and logs only a
  * masked number. It refuses to start under the {@code prod} profile, and steps aside when the real
- * adapter is enabled (ADR-0027), so exactly one SmsSender exists. Tests can make the next sends fail
- * with {@link #failNext} (retried) or {@link #rejectNext} (permanent).
+ * adapter is enabled (ADR-0027) or SMS is disabled (ADR-0034), so at most one SmsSender exists.
+ * Tests can make the next sends fail with {@link #failNext} (retried) or {@link #rejectNext}
+ * (permanent).
  */
 @Component
 @Profile({ "dev", "test" })
+@Conditional(SmsEnabledCondition.class)
 @ConditionalOnProperty(prefix = "app.notifications.sms.ssl-wireless", name = "enabled", havingValue = "false",
 		matchIfMissing = true)
 public class FakeSmsSender implements SmsSender {

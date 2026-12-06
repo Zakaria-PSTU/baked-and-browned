@@ -62,6 +62,7 @@ const order = (
   statusEvents: [],
   payments: [codPayment(paymentStatus)],
   refunds: [],
+  notices: [],
 });
 
 describe('AdminOrderPage', () => {
@@ -131,6 +132,79 @@ describe('AdminOrderPage', () => {
     expect(paymentLine()).toContain('COD · SUCCEEDED');
     expect(root.querySelector('#cash-note')).toBeNull();
     expect(stale()).toBeNull();
+  });
+
+  it('lists the customer notices and sets a skipped one apart from sent, failed and expired ones', async () => {
+    await open({
+      ...order('CONFIRMED'),
+      notices: [
+        {
+          kind: 'ORDER_RECEIVED',
+          channel: 'SMS',
+          status: 'SKIPPED',
+          createdAt: '2026-11-20T04:00:00Z',
+          resolvedAt: '2026-11-20T04:00:01Z',
+          reason: 'SMS_DISABLED',
+        },
+        {
+          kind: 'ORDER_CONFIRMED',
+          channel: 'SMS',
+          status: 'SENT',
+          createdAt: '2026-11-20T04:05:00Z',
+          resolvedAt: '2026-11-20T04:05:02Z',
+        },
+        {
+          kind: 'ORDER_DISPATCHED',
+          channel: 'SMS',
+          status: 'FAILED',
+          createdAt: '2026-11-20T05:00:00Z',
+          resolvedAt: '2026-11-20T05:00:01Z',
+          reason: '4025',
+        },
+        {
+          kind: 'ORDER_CANCELLED',
+          channel: 'SMS',
+          status: 'EXPIRED',
+          createdAt: '2026-11-20T06:00:00Z',
+          resolvedAt: '2026-11-21T06:00:00Z',
+          reason: 'EXPIRED',
+        },
+        {
+          kind: 'ORDER_EXPIRED',
+          channel: 'SMS',
+          status: 'PENDING',
+          createdAt: '2026-11-20T07:00:00Z',
+        },
+      ],
+    });
+
+    const rows = [...root.querySelectorAll('[data-testid="notice"]')];
+    expect(rows.map((r) => r.getAttribute('data-status'))).toEqual([
+      'SKIPPED',
+      'SENT',
+      'FAILED',
+      'EXPIRED',
+      'PENDING',
+    ]);
+    const outcome = (i: number) =>
+      rows[i].querySelector('[data-testid="notice-outcome"]')?.textContent?.trim();
+    expect(outcome(0)).toBe('Not sent: SMS is disabled. The customer was not told by SMS.');
+    expect(outcome(1)).toBe('Sent by SMS');
+    expect(outcome(2)).toBe('Failed: the SMS provider rejected it (code 4025).');
+    expect(outcome(3)).toBe('Not sent: still unsent a day after the event.');
+    expect(outcome(4)).toBe('Waiting to be sent');
+    expect(rows[0].textContent).toContain('Order received');
+    // Only the skipped one is highlighted, and nobody's text or number is shown.
+    expect(rows.filter((r) => r.className.includes('bg-amber-50')).length).toBe(1);
+    expect(root.querySelector('[data-testid="no-notices"]')).toBeNull();
+  });
+
+  it('says so when no notice has been recorded yet', async () => {
+    await open(order('CONFIRMED'));
+    expect(root.querySelector('[data-testid="notice"]')).toBeNull();
+    expect(root.querySelector('[data-testid="no-notices"]')?.textContent).toContain(
+      'No notices recorded yet',
+    );
   });
 
   it('shows a fulfilment step together with the new status', async () => {

@@ -1,17 +1,22 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import type { ManualPaymentAccount, OrderDetail } from '../../core/api/generated/models';
 import { AuthSession } from '../../core/auth/auth-session';
 import { FakeIntersectionObserver, fakeBrowser } from '../../layout/fake-browser.testing';
 import { ExternalNavigation } from '../../shared/external-navigation';
+import { NotificationChannels } from '../../shared/notification-channels';
 import { CartStore } from '../cart/cart-store';
 import { OrderPage } from '../orders/order-page';
 import { forgetAttempt } from './checkout-attempt';
 import { CheckoutPage } from './checkout-page';
 
 const settle = () => new Promise((resolve) => setTimeout(resolve));
+
+/** SMS notices are on, as in every deployment before ADR-0034. */
+const smsOn = { provide: NotificationChannels, useValue: { sms: signal<boolean | null>(true) } };
 
 const BKASH: ManualPaymentAccount = {
   provider: 'BKASH',
@@ -85,7 +90,7 @@ describe('checkout', () => {
     sessionStorage.clear();
     forgetAttempt();
     TestBed.configureTestingModule({
-      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting()],
+      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting(), smsOn],
     });
     http = TestBed.inject(HttpTestingController);
   });

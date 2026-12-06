@@ -85,6 +85,7 @@ const detail = (overrides: Partial<AdminOrderDetail> = {}): AdminOrderDetail => 
   ],
   payments: [cod()],
   refunds: [],
+  notices: [],
   updatedAt: '2026-11-18T08:05:00Z',
   cancellationDeadline: '2026-11-19T10:00:00Z',
   cancellable: true,

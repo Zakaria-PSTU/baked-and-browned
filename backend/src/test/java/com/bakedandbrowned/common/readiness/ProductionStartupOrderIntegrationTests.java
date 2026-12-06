@@ -18,12 +18,15 @@ import java.util.UUID;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.jdbc.autoconfigure.JdbcConnectionDetails;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.core.env.StandardEnvironment;
 import org.springframework.core.env.SystemEnvironmentPropertySource;
@@ -31,6 +34,12 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 import com.bakedandbrowned.BakedAndBrownedApplication;
 import com.bakedandbrowned.IntegrationTest;
+import com.bakedandbrowned.notification.sms.FakeSmsSender;
+import com.bakedandbrowned.notification.sms.SmsMode;
+import com.bakedandbrowned.notification.sms.SmsSender;
+import com.bakedandbrowned.notification.sms.sslwireless.SslWirelessSmsSender;
+import com.bakedandbrowned.ordering.dto.OrderDtos.PaymentMethod;
+import com.bakedandbrowned.payment.service.PaymentAvailability;
 
 /**
  * QA finding F-3 (ADR-0030): under {@code prod}, the readiness check refuses an unsafe
@@ -39,6 +48,7 @@ import com.bakedandbrowned.IntegrationTest;
  * the test container (or against no database at all).
  */
 @IntegrationTest
+@ExtendWith(OutputCaptureExtension.class)
 class ProductionStartupOrderIntegrationTests {
 
 	private static final String NOT_READY = "Production configuration is not ready";
@@ -107,6 +117,61 @@ class ProductionStartupOrderIntegrationTests {
 		}
 	}
 
+	@Test
+	void anExplicitSslWirelessModeStartsExactlyLikeTheDefault() throws Exception {
+		String url = newProbeDatabase();
+		Map<String, Object> env = safe();
+		env.put("app.notifications.sms.mode", "ssl-wireless");
+		env.put("spring.datasource.url", url);
+
+		try (ConfigurableApplicationContext context = start(env)) {
+			assertThat(context.getBean(SmsMode.class)).isEqualTo(SmsMode.SSL_WIRELESS);
+			assertThat(context.getBeansOfType(SmsSender.class)).hasSize(1)
+				.allSatisfy((name, sender) -> assertThat(sender.provider()).isEqualTo(SslWirelessSmsSender.PROVIDER));
+			assertThat(context.getBean(PaymentAvailability.class).methods()).contains(PaymentMethod.COD);
+		}
+	}
+
+	@Test
+	void anExplicitlyDisabledProductionStartsWithoutSmsCredentialsAndSaysSo(CapturedOutput output) throws Exception {
+		String url = newProbeDatabase();
+		Map<String, Object> env = disabled();
+		env.put("spring.datasource.url", url);
+
+		try (ConfigurableApplicationContext context = start(env)) {
+			assertThat(context.isActive()).isTrue();
+			assertThat(context.getBean(SmsMode.class)).isEqualTo(SmsMode.DISABLED);
+			// Nothing that could send exists, and only cash on delivery is accepted.
+			assertThat(context.getBeansOfType(SmsSender.class)).isEmpty();
+			assertThat(context.getBeansOfType(FakeSmsSender.class)).isEmpty();
+			assertThat(context.getBean(PaymentAvailability.class).methods()).containsExactly(PaymentMethod.COD);
+		}
+		// The deployment is told, in the log, without any credential.
+		assertThat(output.getAll()).contains("SMS notices are disabled (app.notifications.sms.mode=disabled)")
+			.contains("only cash on delivery is offered")
+			.doesNotContain(SECRET_TOKEN);
+		try (Connection connection = connect(url); ResultSet rs = connection.createStatement()
+			.executeQuery("SELECT count(*) FROM flyway_schema_history WHERE success AND script = 'V19__skipped_notices.sql'")) {
+			rs.next();
+			assertThat(rs.getInt(1)).as("V19 applied").isEqualTo(1);
+		}
+	}
+
+	@Test
+	void missingSmsCredentialsWithoutTheExplicitSettingStillRefuseProduction() throws Exception {
+		// The safe configuration with the adapter simply not configured: refused, never treated as disabled.
+		Map<String, Object> env = safe();
+		env.remove("app.notifications.sms.ssl-wireless.enabled");
+		env.remove("app.notifications.sms.ssl-wireless.api-token");
+		env.remove("app.notifications.sms.ssl-wireless.sender-id");
+		env.put("spring.datasource.url", "jdbc:postgresql://localhost:1/nothing_here");
+
+		assertThatThrownBy(() -> start(env).close()).isInstanceOf(IllegalStateException.class)
+			.hasMessageContaining(NOT_READY)
+			.hasMessageContaining("app.notifications.sms.ssl-wireless.enabled")
+			.hasMessageContaining("app.notifications.sms.mode=disabled explicitly");
+	}
+
 	/**
 	 * The refusals that used to come from ordinary beans (JWT key, SMS sender, fake adapters) now come
 	 * from the readiness check too: the safe configuration with exactly one thing broken. The closed
@@ -117,7 +182,11 @@ class ProductionStartupOrderIntegrationTests {
 			"SMS sender not enabled,app.notifications.sms.ssl-wireless.enabled",
 			"SMS token missing,app.notifications.sms.ssl-wireless.api-token",
 			"SMS sender id missing,app.notifications.sms.ssl-wireless.sender-id",
-			"prod combined with dev,spring.profiles.active" })
+			"prod combined with dev,spring.profiles.active",
+			"unknown SMS mode,app.notifications.sms.mode",
+			"SMS disabled with the adapter enabled,app.notifications.sms.ssl-wireless.enabled",
+			"SMS disabled with a token set,app.notifications.sms.ssl-wireless.api-token",
+			"SMS disabled with SSLCommerz enabled,app.payments.sslcommerz.enabled" })
 	void aLateRefusalNowHappensWithoutTryingTheDatabase(String broken, String setting) throws Exception {
 		int closedPort;
 		try (ServerSocket socket = new ServerSocket(0)) {
@@ -139,7 +208,11 @@ class ProductionStartupOrderIntegrationTests {
 			"SMS sender not enabled,app.notifications.sms.ssl-wireless.enabled",
 			"SMS token missing,app.notifications.sms.ssl-wireless.api-token",
 			"SMS sender id missing,app.notifications.sms.ssl-wireless.sender-id",
-			"prod combined with dev,spring.profiles.active" })
+			"prod combined with dev,spring.profiles.active",
+			"unknown SMS mode,app.notifications.sms.mode",
+			"SMS disabled with the adapter enabled,app.notifications.sms.ssl-wireless.enabled",
+			"SMS disabled with a token set,app.notifications.sms.ssl-wireless.api-token",
+			"SMS disabled with SSLCommerz enabled,app.payments.sslcommerz.enabled" })
 	void aLateRefusalNowLeavesAFreshDatabaseUntouched(String broken, String setting) throws Exception {
 		String url = newProbeDatabase();
 		Map<String, Object> env = breakOne(broken);
@@ -168,11 +241,35 @@ class ProductionStartupOrderIntegrationTests {
 			case "SMS token missing" -> env.put("app.notifications.sms.ssl-wireless.api-token", "");
 			case "SMS sender id missing" -> env.put("app.notifications.sms.ssl-wireless.sender-id", " ");
 			case "prod combined with dev" -> env.put("spring.profiles.active", "prod,dev");
+			case "unknown SMS mode" -> env.put("app.notifications.sms.mode", "disable");
+			case "SMS disabled with the adapter enabled" -> {
+				env = disabled();
+				env.put("app.notifications.sms.ssl-wireless.enabled", "true");
+			}
+			case "SMS disabled with a token set" -> {
+				env = disabled();
+				env.put("app.notifications.sms.ssl-wireless.api-token", SECRET_TOKEN);
+			}
+			case "SMS disabled with SSLCommerz enabled" -> {
+				env = disabled();
+				env.put("app.payments.sslcommerz.enabled", "true");
+			}
 			default -> throw new IllegalArgumentException(broken);
 		}
 		return env;
 	}
 
+
+	/** A production configuration with SMS explicitly disabled: no SMS provider settings at all. */
+	private Map<String, Object> disabled() throws Exception {
+		Map<String, Object> env = safe();
+		env.put("app.notifications.sms.mode", "disabled");
+		env.remove("app.notifications.sms.ssl-wireless.enabled");
+		env.remove("app.notifications.sms.ssl-wireless.base-url");
+		env.remove("app.notifications.sms.ssl-wireless.api-token");
+		env.remove("app.notifications.sms.ssl-wireless.sender-id");
+		return env;
+	}
 
 	/** The shipped local-development defaults, which production must refuse. */
 	private Map<String, Object> unsafe() {

@@ -9,6 +9,7 @@ import java.util.UUID;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -16,6 +17,7 @@ import org.springframework.stereotype.Service;
 import com.bakedandbrowned.common.outbox.OutboxMessage;
 import com.bakedandbrowned.notification.service.OrderNotices.Kind;
 import com.bakedandbrowned.notification.service.OrderNotices.OrderFacts;
+import com.bakedandbrowned.notification.sms.SmsMode;
 import com.bakedandbrowned.notification.sms.SmsSender;
 import com.bakedandbrowned.notification.sms.SmsSender.SmsDeliveryException;
 import com.bakedandbrowned.notification.sms.SmsSender.SmsMessage;
@@ -32,6 +34,12 @@ import com.bakedandbrowned.notification.sms.SmsSender.SmsRejectedException;
  * A notice can also end unsent (ADR-0027), which completes its outbox event: FAILED when the
  * provider rejects it permanently, EXPIRED when it was not sent within {@link #MAX_AGE} of its
  * event. Every other provider failure is retried by the outbox, with the same text and key.
+ * <p>
+ * With SMS explicitly disabled (ADR-0034) nothing is sent and no provider is called: the notice is
+ * recorded as SKIPPED (reason SMS_DISABLED) in one statement, and the outbox event completes only
+ * once that statement has committed. A failure to record it propagates, so the outbox retries; a
+ * redelivered event finds the SKIPPED notice and does nothing. A notice recorded PENDING while SMS
+ * was still on is ended as SKIPPED the same way, so it is never sent after the switch or later.
  */
 // Not in the provision-admin command (ADR-0024): it sends no notices, so it needs no SmsSender.
 @Profile("!provision-admin")
@@ -48,11 +56,23 @@ public class OrderNotificationDelivery {
 
 	private final JdbcTemplate jdbc;
 
-	private final SmsSender sms;
+	/** Null exactly when SMS is disabled: there is then no sender to call. */
+	private final @Nullable SmsSender sms;
 
-	public OrderNotificationDelivery(JdbcTemplate jdbc, SmsSender sms) {
+	public OrderNotificationDelivery(JdbcTemplate jdbc, SmsMode mode, ObjectProvider<SmsSender> senders) {
 		this.jdbc = jdbc;
-		this.sms = sms;
+		if (mode == SmsMode.DISABLED) {
+			if (senders.getIfAvailable() != null) {
+				// Unreachable through configuration (the fake and the adapter both stand down); a guard
+				// so that disabled can never coexist with a sender that could be called.
+				throw new IllegalStateException("SMS is disabled but an SmsSender is registered");
+			}
+			this.sms = null;
+		}
+		else {
+			// Fails at startup, as constructor injection did, when no sender exists.
+			this.sms = senders.getObject();
+		}
 	}
 
 	/**
@@ -60,6 +80,11 @@ public class OrderNotificationDelivery {
 	 * the same notice is resent
 	 */
 	public void deliver(OutboxMessage event, Kind kind) throws SmsDeliveryException {
+		SmsSender sms = this.sms;
+		if (sms == null) {
+			skip(event, kind);
+			return;
+		}
 		Map<String, Object> notice = existing(event).orElseGet(() -> {
 			record(event, kind);
 			return existing(event).orElseThrow();
@@ -72,7 +97,7 @@ public class OrderNotificationDelivery {
 		}
 		UUID noticeId = (UUID) notice.get("id");
 		if (tooOld(event)) {
-			end(noticeId, "EXPIRED", "EXPIRED");
+			end(sms, noticeId, "EXPIRED", "EXPIRED");
 			log.warn("Notice {} for {} expired unsent after {}", noticeId, event, MAX_AGE);
 			return;
 		}
@@ -83,7 +108,7 @@ public class OrderNotificationDelivery {
 				.send(new SmsMessage(noticeId, (String) notice.get("recipient"), (String) notice.get("body")));
 		}
 		catch (SmsRejectedException ex) {
-			end(noticeId, "FAILED", ex.code());
+			end(sms, noticeId, "FAILED", ex.code());
 			log.warn("Notice {} for {} rejected by {} with code {}; not retried", noticeId, event, sms.provider(),
 					ex.code());
 			return;
@@ -101,11 +126,32 @@ public class OrderNotificationDelivery {
 		return Boolean.TRUE.equals(old);
 	}
 
-	private void end(UUID noticeId, String status, String code) {
+	private void end(SmsSender sms, UUID noticeId, String status, String code) {
+		String provider = sms.provider();
 		String shortCode = code.length() <= MAX_CODE_LENGTH ? code : code.substring(0, MAX_CODE_LENGTH);
 		jdbc.update("""
 				UPDATE notifications SET status = ?::notification_status, failed_at = now(), failure_code = ?, provider = ?
-				WHERE id = ? AND status = 'PENDING'""", status, shortCode, sms.provider(), noticeId);
+				WHERE id = ? AND status = 'PENDING'""", status, shortCode, provider, noticeId);
+	}
+
+	/** SMS is disabled: ends the notice as SKIPPED without calling anyone (ADR-0034). */
+	private void skip(OutboxMessage event, Kind kind) {
+		Map<String, Object> notice = existing(event).orElse(null);
+		if (notice == null) {
+			if (recordSkipped(event, kind)) {
+				log.debug("Notice for {} skipped: SMS is disabled", event);
+				return;
+			}
+			// Another run recorded it between the read and the insert.
+			notice = existing(event).orElseThrow();
+		}
+		if ("PENDING".equals(notice.get("status"))) {
+			jdbc.update("""
+					UPDATE notifications SET status = 'SKIPPED', skipped_at = now(), skip_reason = 'SMS_DISABLED'
+					WHERE id = ? AND status = 'PENDING'""", notice.get("id"));
+			log.debug("Pending notice for {} skipped: SMS is disabled", event);
+		}
+		// SENT, FAILED, EXPIRED or SKIPPED already: final, left as it is.
 	}
 
 	private java.util.Optional<Map<String, Object>> existing(OutboxMessage event) {
@@ -116,6 +162,33 @@ public class OrderNotificationDelivery {
 
 	/** First attempt: fixes recipient and text. A concurrent first attempt for the same event loses quietly. */
 	private void record(OutboxMessage event, Kind kind) {
+		Draft draft = draft(event, kind);
+		jdbc.update("""
+				INSERT INTO notifications (outbox_event_id, order_id, user_id, kind, channel, recipient, body)
+				VALUES (?, ?, ?, ?, 'SMS', ?, ?)
+				ON CONFLICT ON CONSTRAINT uq_notification_event_channel DO NOTHING""", event.id(), draft.orderId(),
+				draft.userId(), kind.name(), draft.phone(), draft.text());
+	}
+
+	/**
+	 * Records the notice as SKIPPED in one statement: the text that would have been sent is kept for
+	 * staff, nothing says it was sent.
+	 * @return false if a notice for the event already exists (a concurrent run won)
+	 */
+	private boolean recordSkipped(OutboxMessage event, Kind kind) {
+		Draft draft = draft(event, kind);
+		return jdbc.update("""
+				INSERT INTO notifications (outbox_event_id, order_id, user_id, kind, channel, recipient, body, status,
+				                           skipped_at, skip_reason)
+				VALUES (?, ?, ?, ?, 'SMS', ?, ?, 'SKIPPED', now(), 'SMS_DISABLED')
+				ON CONFLICT ON CONSTRAINT uq_notification_event_channel DO NOTHING""", event.id(), draft.orderId(),
+				draft.userId(), kind.name(), draft.phone(), draft.text()) == 1;
+	}
+
+	private record Draft(UUID orderId, UUID userId, String phone, String text) {
+	}
+
+	private Draft draft(OutboxMessage event, Kind kind) {
 		// Order events carry the order id; refund events the refund id, which names its order and amount.
 		UUID orderId = event.aggregateId();
 		BigDecimal refundAmount = null;
@@ -134,12 +207,8 @@ public class OrderNotificationDelivery {
 				JOIN delivery_slots s ON s.id = o.delivery_slot_id
 				JOIN users u ON u.id = o.user_id
 				WHERE o.id = ?""", orderId);
-		String text = OrderNotices.text(kind, facts(kind, order, refundAmount));
-		jdbc.update("""
-				INSERT INTO notifications (outbox_event_id, order_id, user_id, kind, channel, recipient, body)
-				VALUES (?, ?, ?, ?, 'SMS', ?, ?)
-				ON CONFLICT ON CONSTRAINT uq_notification_event_channel DO NOTHING""", event.id(), orderId,
-				order.get("user_id"), kind.name(), order.get("phone"), text);
+		return new Draft(orderId, (UUID) order.get("user_id"), (String) order.get("phone"),
+				OrderNotices.text(kind, facts(kind, order, refundAmount)));
 	}
 
 	private static OrderFacts facts(Kind kind, Map<String, Object> order, @Nullable BigDecimal refundAmount) {

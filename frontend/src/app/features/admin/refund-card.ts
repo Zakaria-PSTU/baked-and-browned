@@ -13,6 +13,7 @@ import type { Refund } from '../../core/api/generated/models';
 import { problemOf, userMessage } from '../../core/http/problem';
 import { BdtPipe } from '../../shared/bdt.pipe';
 import { formatDhakaDateTime } from '../../shared/dhaka-time';
+import { NotificationChannels } from '../../shared/notification-channels';
 import { AdminRefundsApi } from './admin-refunds-api';
 
 type Step = 'approve' | 'reject' | 'complete';
@@ -23,7 +24,8 @@ const OUTDATED = new Set(['REFUND_ALREADY_DECIDED', 'REFUND_NOT_APPROVED', 'REFU
 /**
  * One refund waiting for an ADMIN (ADR-0017). REQUESTED: approve (never by whoever requested it)
  * or reject / withdraw, each with a note. APPROVED: record the reference of money already sent,
- * which tells the customer by SMS. Every action is confirmed first and checked again by the server.
+ * which tells the customer by SMS when SMS is on (ADR-0034). Every action is confirmed first and
+ * checked again by the server.
  */
 @Component({
   selector: 'bb-refund-card',
@@ -33,6 +35,7 @@ const OUTDATED = new Set(['REFUND_ALREADY_DECIDED', 'REFUND_NOT_APPROVED', 'REFU
 })
 export class RefundCard {
   private readonly api = inject(AdminRefundsApi);
+  private readonly sms = inject(NotificationChannels).sms;
 
   readonly refund = input.required<Refund>();
   /** The signed-in ADMIN's user id. */
@@ -104,6 +107,19 @@ export class RefundCard {
     this.confirming.set(null);
   }
 
+  /** Whether the customer is told depends on the deployment; it is never promised when unknown. */
+  private sentMessage(order: string): string {
+    const base = `The refund for order ${order} is recorded as sent`;
+    switch (this.sms()) {
+      case true:
+        return `${base}; the customer is told by SMS.`;
+      case false:
+        return `${base}. The customer is not notified by SMS.`;
+      default:
+        return `${base}.`;
+    }
+  }
+
   protected confirm(): void {
     const step = this.confirming();
     const r = this.refund();
@@ -126,7 +142,7 @@ export class RefundCard {
         break;
       case 'complete':
         action = this.api.complete(r.id, this.reference().trim());
-        message = `The refund for order ${order} is recorded as sent; the customer is told by SMS.`;
+        message = this.sentMessage(order);
         break;
     }
     this.busy.set(true);

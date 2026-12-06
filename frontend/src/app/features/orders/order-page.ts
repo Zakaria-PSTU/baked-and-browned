@@ -5,6 +5,7 @@ import { RouterLink } from '@angular/router';
 import type { OrderDetail } from '../../core/api/generated/models';
 import { BdtPipe } from '../../shared/bdt.pipe';
 import { formatDhakaRange } from '../../shared/dhaka-time';
+import { NotificationChannels } from '../../shared/notification-channels';
 import { CheckoutApi } from '../checkout/checkout-api';
 import { CancelOrderPanel } from './cancel-order-panel';
 import { ManualPaymentPanel } from './manual-payment-panel';
@@ -23,6 +24,9 @@ import { FINISHED, statusLabel } from './order-status';
 })
 export class OrderPage {
   private readonly api = inject(CheckoutApi);
+
+  /** `false` when SMS is disabled (ADR-0034); `null` until known. Only `true` may promise an SMS. */
+  protected readonly sms = inject(NotificationChannels).sms;
 
   /** Route parameter `:orderId`. */
   readonly orderId = input.required<string>();
@@ -64,7 +68,9 @@ export class OrderPage {
     switch (order.payment.refundStatus) {
       case 'REQUESTED':
       case 'APPROVED':
-        return 'We are processing a refund for this order and will send you an SMS when it is done.';
+        return this.sms() === true
+          ? 'We are processing a refund for this order and will send you an SMS when it is done.'
+          : 'We are processing a refund for this order. Check this page to see when it is done.';
       case 'COMPLETED':
         return 'A refund for this order has been sent.';
       case 'REJECTED':

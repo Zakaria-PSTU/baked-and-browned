@@ -61,3 +61,6 @@
 - **Still late, by nature:** an unreachable or wrong database, and failures while creating beans that depend on external state.
 - **Guards against drift:** `SslWirelessWiringTest.theReadinessCheckAgreesWithTheWiring` fails if the SMS rule and the real wiring disagree. `ProductionStartupOrderIntegrationTests` shows, for each new rule, that a refused configuration reaches neither a closed database port nor a fresh database (zero tables).
 - The fake adapters keep their own constructor guards as a second layer. The operator command (`provision-admin`) is still excluded, so it does not need SMS or key settings.
+
+
+> **Amendment proposed by [ADR-0034](0034-cod-only-sms-disabled-operation.md)** (Proposed; takes effect only when it is accepted): the check gains the SMS-disabled rules: an explicit `disabled` mode is the only way to start without SSL Wireless credentials; in that mode SSL Wireless settings, SSLCommerz and manual accounts are refused as contradictions, and a warning names the mode.

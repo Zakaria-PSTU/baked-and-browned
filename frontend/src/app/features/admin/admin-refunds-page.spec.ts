@@ -1,14 +1,21 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { routes } from '../../app.routes';
 import type { Refund } from '../../core/api/generated/models';
 import { AuthSession } from '../../core/auth/auth-session';
 import { requireAdmin } from '../../core/auth/auth.guards';
+import { NotificationChannels } from '../../shared/notification-channels';
 import { AdminRefundsPage } from './admin-refunds-page';
 
 const settle = () => new Promise((resolve) => setTimeout(resolve));
+
+/** What the channel service reports: SMS on, as in every deployment before ADR-0034, unless a test says otherwise. */
+const smsState = signal<boolean | null>(true);
+const smsOn = { provide: NotificationChannels, useValue: { sms: smsState } };
+afterEach(() => smsState.set(true));
 
 const LIST = '/api/v1/admin/refunds';
 const ME = 'admin-me';
@@ -92,7 +99,7 @@ describe('AdminRefundsPage', () => {
 
   beforeEach(() => {
     TestBed.configureTestingModule({
-      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting()],
+      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting(), smsOn],
     });
     http = TestBed.inject(HttpTestingController);
     TestBed.inject(AuthSession).start('token', 900, {
@@ -284,6 +291,24 @@ describe('AdminRefundsPage', () => {
 
     expect(status()).toContain('recorded as sent; the customer is told by SMS');
     expect(root.querySelector('[data-testid="history"]')?.textContent).toContain('BKASH-RF-77120');
+  });
+
+  it.each([
+    [false, 'recorded as sent. The customer is not notified by SMS.'],
+    [null, 'recorded as sent.'],
+  ])('does not say the customer is told by SMS unless SMS is on (%s)', async (sms, wording) => {
+    smsState.set(sms);
+    await show([refund({ status: 'APPROVED', decisionNote: 'Approved' })]);
+    await type('#refund-ref-r1', 'BKASH-RF-1');
+    await click('Record refund sent');
+    button('Yes, the money was sent').click();
+    http.expectOne(`${LIST}/r1/completion`).flush(refund({ status: 'COMPLETED' }));
+    await reloaded([refund({ status: 'COMPLETED', externalReference: 'BKASH-RF-1' })]);
+
+    expect(status()).toContain(wording);
+    if (sms === null) {
+      expect(status()).not.toContain('SMS');
+    }
   });
 
   it('refreshes when someone else handled the refund first', async () => {

@@ -183,6 +183,120 @@ class ProductionReadinessCheckTest {
 			.run(context -> assertThat(context).hasNotFailed().doesNotHaveBean(ProductionReadinessCheck.class));
 	}
 
+	// ------------------------------------------------------------------ SMS mode (ADR-0034)
+
+	/** Production with SMS explicitly disabled: no SMS provider settings, no advance payment. */
+	private static MockEnvironment disabled() {
+		return ready().withProperty("app.notifications.sms.mode", "disabled")
+			.withProperty("app.notifications.sms.ssl-wireless.enabled", "false")
+			.withProperty("app.notifications.sms.ssl-wireless.api-token", "")
+			.withProperty("app.notifications.sms.ssl-wireless.sender-id", "")
+			.withProperty("app.payments.sslcommerz.enabled", "false");
+	}
+
+	@Test
+	void anExplicitlyDisabledSmsConfigurationIsReadyAndSaysSo() {
+		assertThat(ProductionReadinessCheck.problems(disabled())).isEmpty();
+		assertThat(ProductionReadinessCheck.warnings(disabled())).hasSize(2)
+			.anySatisfy(warning -> assertThat(warning).contains("SMS notices are disabled", "SKIPPED", "ADR-0034"))
+			.anySatisfy(warning -> assertThat(warning).contains("cash on delivery"));
+		// The warning names the mode, never a credential.
+		assertThat(String.join("\n", ProductionReadinessCheck.warnings(disabled()))).doesNotContain(SMS_TOKEN);
+		// Spelling and case of the explicit setting do not matter.
+		assertThat(ProductionReadinessCheck.problems(disabled().withProperty("app.notifications.sms.mode", " Disabled ")))
+			.isEmpty();
+	}
+
+	@Test
+	void missingSmsSettingsNeverSelectTheDisabledMode() {
+		// The shipped default and a blank value both mean ssl-wireless, so production still refuses.
+		for (String mode : List.of("", "  ", "ssl-wireless", "SSL-WIRELESS")) {
+			MockEnvironment env = ready().withProperty("app.notifications.sms.mode", mode)
+				.withProperty("app.notifications.sms.ssl-wireless.enabled", "false");
+			assertThat(ProductionReadinessCheck.problems(env)).as("mode '%s'", mode)
+				.singleElement()
+				.asString()
+				.contains("ssl-wireless.enabled", "app.notifications.sms.mode");
+		}
+		for (String missing : List.of("api-token", "sender-id")) {
+			assertThat(ProductionReadinessCheck.problems(ready().withProperty("app.notifications.sms.ssl-wireless." + missing, "")))
+				.singleElement()
+				.asString()
+				.contains(missing);
+		}
+		// Without the setting at all, as a deployment that never heard of it.
+		assertThat(ProductionReadinessCheck.problems(ready())).isEmpty();
+		// An explicit ssl-wireless is the same as the default.
+		assertThat(ProductionReadinessCheck.problems(ready().withProperty("app.notifications.sms.mode", "ssl-wireless")))
+			.isEmpty();
+	}
+
+	@Test
+	void anUnknownSmsModeIsRefusedNotTreatedAsDisabledOrEnabled() {
+		for (String mode : List.of("disable", "off", "none", "true", "false", "ssl_wireless", "sslwireless", "fake")) {
+			List<String> problems = ProductionReadinessCheck.problems(ready().withProperty("app.notifications.sms.mode", mode));
+			assertThat(problems).as("mode '%s'", mode)
+				.singleElement()
+				.asString()
+				.contains("app.notifications.sms.mode", "ssl-wireless or disabled")
+				.doesNotContain("'" + mode + "'");
+			// Even when no credentials are set it is the mode that is reported, and nothing is disabled.
+			assertThat(ProductionReadinessCheck.problems(disabled().withProperty("app.notifications.sms.mode", mode)))
+				.as("mode '%s' without credentials", mode)
+				.singleElement()
+				.asString()
+				.contains("app.notifications.sms.mode");
+		}
+		assertThat(ProductionReadinessCheck.warnings(disabled().withProperty("app.notifications.sms.mode", "disable")))
+			.noneMatch(warning -> warning.contains("SMS notices are disabled"));
+	}
+
+	@Test
+	void eachSettingThatContradictsDisabledSmsIsRefusedOnItsOwn() {
+		assertThat(disabledWith("app.notifications.sms.ssl-wireless.enabled", "true"))
+			.contains("ssl-wireless.enabled", "choose one SMS mode");
+		assertThat(disabledWith("app.notifications.sms.ssl-wireless.api-token", SMS_TOKEN)).contains("api-token")
+			.doesNotContain(SMS_TOKEN);
+		assertThat(disabledWith("app.notifications.sms.ssl-wireless.sender-id", "BAKEDBROWN")).contains("sender-id")
+			.doesNotContain("BAKEDBROWN");
+		assertThat(disabledWith("app.payments.sslcommerz.enabled", "true")).contains("sslcommerz.enabled", "cash on delivery");
+		assertThat(disabledWith("app.payments.manual.accounts[0].account-number", "01700000000"))
+			.contains("app.payments.manual.accounts", "cash on delivery")
+			.doesNotContain("01700000000");
+		// All together: five problems, one list.
+		MockEnvironment everything = disabled().withProperty("app.notifications.sms.ssl-wireless.enabled", "true")
+			.withProperty("app.notifications.sms.ssl-wireless.api-token", SMS_TOKEN)
+			.withProperty("app.notifications.sms.ssl-wireless.sender-id", "BAKEDBROWN")
+			.withProperty("app.payments.sslcommerz.enabled", "true")
+			.withProperty("app.payments.manual.accounts[0].account-number", "01700000000");
+		assertThat(ProductionReadinessCheck.problems(everything)).hasSize(5);
+	}
+
+	@Test
+	void unrelatedProductionSafeguardsStayEnforcedWhenSmsIsDisabled() {
+		// Every development default is still refused, except the SMS rule that disabled mode replaces.
+		assertThat(ProductionReadinessCheck
+			.problems(developmentDefaults().withProperty("app.notifications.sms.mode", "disabled"))).hasSize(7);
+		assertThat(String.join("\n", ProductionReadinessCheck
+			.problems(developmentDefaults().withProperty("app.notifications.sms.mode", "disabled"))))
+			.contains("app.security.allowed-origins", "app.security.secure-cookies", "allow-ephemeral-key",
+					"online.return-url", "online.api-base-url", "proof-storage.directory", "jwt.private-key")
+			.doesNotContain("app.notifications.sms");
+		MockEnvironment withDev = disabled();
+		withDev.setActiveProfiles("prod", "dev");
+		assertThat(ProductionReadinessCheck.problems(withDev)).singleElement().asString().contains("spring.profiles.active");
+		assertThat(ProductionReadinessCheck.problems(disabled().withProperty("app.security.secure-cookies", "false")))
+			.singleElement()
+			.asString()
+			.contains("secure-cookies");
+	}
+
+	private static String disabledWith(String property, String value) {
+		List<String> problems = ProductionReadinessCheck.problems(disabled().withProperty(property, value));
+		assertThat(problems).as("problems with %s", property).hasSize(1);
+		return problems.get(0);
+	}
+
 	private static String only(String property, String value) {
 		List<String> problems = ProductionReadinessCheck.problems(ready().withProperty(property, value));
 		assertThat(problems).as("problems with %s", property).hasSize(1);

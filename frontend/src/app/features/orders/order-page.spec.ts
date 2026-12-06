@@ -1,12 +1,19 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import type { OrderDetail } from '../../core/api/generated/models';
 import { ExternalNavigation } from '../../shared/external-navigation';
+import { NotificationChannels } from '../../shared/notification-channels';
 import { OrderPage } from './order-page';
 
 const settle = () => new Promise((resolve) => setTimeout(resolve));
+
+/** What the channel service reports: SMS on, as in every deployment before ADR-0034, unless a test says otherwise. */
+const smsState = signal<boolean | null>(true);
+const smsOn = { provide: NotificationChannels, useValue: { sms: smsState } };
+afterEach(() => smsState.set(true));
 
 const detail = (overrides: Partial<OrderDetail> = {}): OrderDetail => ({
   orderId: 'o1',
@@ -43,7 +50,7 @@ describe('OrderPage cancellation', () => {
 
   beforeEach(() => {
     TestBed.configureTestingModule({
-      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting()],
+      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting(), smsOn],
     });
     http = TestBed.inject(HttpTestingController);
   });
@@ -151,7 +158,7 @@ describe('OrderPage placed banner and cash wording', () => {
 
   beforeEach(() => {
     TestBed.configureTestingModule({
-      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting()],
+      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting(), smsOn],
     });
     http = TestBed.inject(HttpTestingController);
   });
@@ -216,7 +223,7 @@ describe('OrderPage online payment', () => {
 
   beforeEach(() => {
     TestBed.configureTestingModule({
-      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting()],
+      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting(), smsOn],
     });
     http = TestBed.inject(HttpTestingController);
   });
@@ -290,7 +297,7 @@ describe('OrderPage payment received after expiry (QA-03)', () => {
 
   beforeEach(() => {
     TestBed.configureTestingModule({
-      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting()],
+      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting(), smsOn],
     });
     http = TestBed.inject(HttpTestingController);
   });
@@ -362,5 +369,80 @@ describe('OrderPage payment received after expiry (QA-03)', () => {
       latePaid({ underReview: false }, { orderId: 'o2', status: 'CONFIRMED' }),
     );
     expect(reinstated.late()).toBeNull();
+  });
+});
+
+describe('OrderPage notification wording (ADR-0034)', () => {
+  let http: HttpTestingController;
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting(), smsOn],
+    });
+    http = TestBed.inject(HttpTestingController);
+  });
+
+  afterEach(() => http.verify());
+
+  const open = async (order: OrderDetail) => {
+    const fixture = TestBed.createComponent(OrderPage);
+    fixture.componentRef.setInput('orderId', order.orderId);
+    await settle();
+    http.expectOne(`/api/v1/orders/${order.orderId}`).flush(order);
+    await fixture.whenStable();
+    return fixture.nativeElement as HTMLElement;
+  };
+
+  const refunding = () =>
+    detail({
+      status: 'CANCELLED',
+      cancellable: false,
+      payment: { method: 'ONLINE', status: 'SUCCEEDED', refundStatus: 'REQUESTED' },
+    });
+
+  it('promises an SMS for a refund only while SMS notices are sent', async () => {
+    const root = await open(refunding());
+    expect(root.querySelector('[data-testid="refund-note"]')?.textContent).toContain(
+      'will send you an SMS',
+    );
+    expect(root.querySelector('[data-testid="no-sms"]')).toBeNull();
+  });
+
+  it('says nothing about SMS for a refund when SMS is disabled, and says how to follow the order', async () => {
+    smsState.set(false);
+    const root = await open(
+      detail({
+        payment: { method: 'COD', status: 'PENDING', refundStatus: 'APPROVED' },
+      }),
+    );
+    expect(root.querySelector('[data-testid="refund-note"]')?.textContent).toContain(
+      'Check this page to see when it is done',
+    );
+    expect(root.querySelector('[data-testid="refund-note"]')?.textContent).not.toContain('SMS');
+    expect(root.querySelector('[data-testid="no-sms"]')?.textContent).toContain(
+      'We do not send SMS updates. Check this page',
+    );
+  });
+
+  it('never promises an SMS while it is not known whether SMS is sent', async () => {
+    smsState.set(null);
+    const root = await open(refunding());
+    expect(root.querySelector('[data-testid="refund-note"]')?.textContent).not.toContain('SMS');
+    // Not "we do not send SMS" either: that is only said once the server has said so.
+    expect(root.querySelector('[data-testid="no-sms"]')).toBeNull();
+  });
+
+  it('does not show the no-SMS guidance on an order that is already over', async () => {
+    smsState.set(false);
+    for (const status of ['CANCELLED', 'EXPIRED', 'DELIVERED'] as const) {
+      TestBed.resetTestingModule();
+      TestBed.configureTestingModule({
+        providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting(), smsOn],
+      });
+      http = TestBed.inject(HttpTestingController);
+      const root = await open(detail({ status, cancellable: false }));
+      expect(root.querySelector('[data-testid="no-sms"]')).toBeNull();
+      http.verify();
+    }
   });
 });
