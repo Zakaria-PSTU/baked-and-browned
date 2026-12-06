@@ -252,7 +252,7 @@ export class AdminProductFormPage {
           }
           if (!original || original.customizationGroups.length === 0) {
             warnings.push(
-              'No customization groups are set up. Customers cannot choose options such as size or flavour.',
+              'This product has no customization groups. That is fine if it has no options to choose; otherwise customers cannot pick them.',
             );
           }
           if (this.imageUrl().trim() === '') {
@@ -272,6 +272,9 @@ export class AdminProductFormPage {
   }
 
   protected publishAnyway(): void {
+    if (this.busy()) {
+      return;
+    }
     this.publishWarnings.set(null);
     this.send();
   }

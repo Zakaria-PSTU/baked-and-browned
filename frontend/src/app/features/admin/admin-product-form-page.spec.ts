@@ -131,11 +131,13 @@ describe('AdminProductFormPage', () => {
     await fixture.whenStable();
     const warnings = q('[data-testid="publish-warnings"]')!.textContent!;
     expect(warnings).toContain('No recipe is set');
-    expect(warnings).toContain('No customization groups');
+    expect(warnings).toContain('no customization groups');
     expect(warnings).toContain('no image');
     http.expectNone(P);
 
+    // A double click sends one request.
     q<HTMLButtonElement>('[data-testid="publish-anyway"]')!.click();
+    q<HTMLButtonElement>('[data-testid="publish-anyway"]')?.click();
     const req = http.expectOne(P);
     expect(req.request.body.status).toBe('ACTIVE');
     req.flush(product({ status: 'ACTIVE', version: 8 }));
