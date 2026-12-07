@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Baked & Browned API
-  version: 1.10.0
+  version: 1.11.0
   description: |
     MVP contract for an online bakery in Dhaka. Prices are server-calculated.
     JWT bearer authentication protects customer/admin endpoints. Refresh token
@@ -254,7 +254,11 @@ paths:
         while no receiving accounts are configured returns 409 with code
         MANUAL_PAYMENT_UNAVAILABLE and reserves nothing (v1.5). While SMS is
         explicitly disabled only COD is accepted: ONLINE and MANUAL orders
-        return those same 409 codes and reserve nothing (v1.9).
+        return those same 409 codes and reserve nothing (v1.9). A COD order
+        whose total exceeds the configured limit returns 409
+        COD_TOTAL_LIMIT_EXCEEDED, and one from an account already at its limit
+        of active COD orders 409 COD_ACTIVE_ORDER_LIMIT_REACHED; neither writes
+        anything, and a replay of an existing order is unaffected (v1.11).
       requestBody:
         required: true
         content:
@@ -524,6 +528,9 @@ paths:
         Fulfillment transitions and admin cancellation. `reason` is required
         when status is CANCELLED. Cannot confirm a PENDING_PAYMENT order or
         change an EXPIRED order; use payment verification or reconciliation.
+        Moving a COD order from CONFIRMED to PREPARING requires a nonblank
+        `reason` recording the customer's confirmation, else 422
+        CUSTOMER_CONFIRMATION_REQUIRED (v1.11).
       parameters:
         - {$ref: '#/components/parameters/OrderId'}
       requestBody:

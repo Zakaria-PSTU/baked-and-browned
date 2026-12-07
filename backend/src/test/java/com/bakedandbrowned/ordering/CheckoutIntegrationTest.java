@@ -20,6 +20,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
@@ -31,8 +32,10 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * Checkout fixture: a brownie box (2 capacity units, required box size, optional gift note, 100 g of
  * chocolate each) and cookies (1 unit, no recipe), an active Dhanmondi zone (fee 60.00) and a slot
- * two days ahead with 10 units.
+ * two days ahead with 10 units. The cash-on-delivery limits (ADR-0036) are raised out of the way;
+ * {@code CodSafeguardIntegrationTests} restores them.
  */
+@TestPropertySource(properties = { "app.orders.cod.max-total=1000000", "app.orders.cod.max-active-orders=1000" })
 public abstract class CheckoutIntegrationTest extends InventoryIntegrationTest {
 
 	@Autowired

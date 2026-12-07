@@ -209,9 +209,16 @@ describe('AdminOrderPage', () => {
 
   it('shows a fulfilment step together with the new status', async () => {
     await open(order('CONFIRMED'));
+    // Without a confirmation note nothing is sent.
+    button('Start baking').click();
+    await fixture.whenStable();
+    expect(root.querySelector('[role="alert"]')?.textContent).toContain('customer confirmed');
+    const note = root.querySelector<HTMLInputElement>('#confirmation-note')!;
+    note.value = '  Called, confirmed  ';
+    note.dispatchEvent(new Event('input'));
     button('Start baking').click();
     const change = http.expectOne(`${ORDER_URL}/status`);
-    expect(change.request.body).toEqual({ status: 'PREPARING' });
+    expect(change.request.body).toEqual({ status: 'PREPARING', reason: 'Called, confirmed' });
     change.flush({ ...order('PREPARING') });
     await settle();
     await fixture.whenStable();

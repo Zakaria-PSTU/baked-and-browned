@@ -38,3 +38,4 @@ Format: Context / Decision / Consequences. An accepted ADR is never edited to ch
 | [0032](0032-session-bound-access-tokens.md) | Bind access tokens to their session, so logout ends them | Accepted 2026-11-22 (amended 2026-11-22) | 2026-11-22 |
 | [0033](0033-admin-write-versioning.md) | Version the records an admin edits, so an old copy cannot overwrite a newer one | Proposed | 2026-12-06 |
 | [0034](0034-cod-only-sms-disabled-operation.md) | Cash-on-delivery-only, SMS-disabled operation: SKIPPED notices | Proposed | 2026-12-06 |
+| [0036](0036-cod-order-safeguards.md) | Cash-on-delivery limits and staff confirmation | Proposed | 2026-12-07 |

@@ -218,7 +218,7 @@ class StockAdjustmentPreconditionIntegrationTests extends CheckoutIntegrationTes
 
 	/** Preparation starts: the order's reserved stock is consumed. */
 	private void prepare() {
-		orders.changeStatus(orderId, adminId, OrderStatus.PREPARING, null);
+		orders.changeStatus(orderId, adminId, OrderStatus.PREPARING, "Confirmed by phone");
 	}
 
 	private void adjustDirectly(String onHand, @Nullable String expected) {

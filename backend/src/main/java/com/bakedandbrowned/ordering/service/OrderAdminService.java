@@ -27,7 +27,8 @@ import com.bakedandbrowned.ordering.service.OrderClosing.CurrentPayment;
  * status history:
  * <ul>
  * <li>Fulfilment, one step at a time: CONFIRMED → PREPARING (ingredients consumed once) → READY →
- * OUT_FOR_DELIVERY (dispatched notice) → DELIVERED.</li>
+ * OUT_FOR_DELIVERY (dispatched notice) → DELIVERED. A cash-on-delivery order starts PREPARING only
+ * with a note of how staff confirmed it with the customer (ADR-0036).</li>
  * <li>Cancellation with a reason, from PENDING_PAYMENT, CONFIRMED, PREPARING or READY, at any time:
  * unconsumed holds are released once, consumed stock is not returned, and a succeeded payment gets
  * a refund request.</li>
@@ -39,6 +40,8 @@ import com.bakedandbrowned.ordering.service.OrderClosing.CurrentPayment;
 public class OrderAdminService {
 
 	public static final String INVALID_TRANSITION = "INVALID_TRANSITION";
+
+	public static final String CUSTOMER_CONFIRMATION_REQUIRED = "CUSTOMER_CONFIRMATION_REQUIRED";
 
 	private static final Map<String, String> NEXT_STEP = Map.of("CONFIRMED", "PREPARING", "PREPARING", "READY",
 			"READY", "OUT_FOR_DELIVERY", "OUT_FOR_DELIVERY", "DELIVERED");
@@ -99,7 +102,8 @@ public class OrderAdminService {
 
 	/**
 	 * @throws ApiException 404 for an unknown order; 409 {@link #INVALID_TRANSITION}; 422 when a
-	 * cancellation has no reason
+	 * cancellation has no reason, or {@link #CUSTOMER_CONFIRMATION_REQUIRED} when preparing a
+	 * cash-on-delivery order without a note
 	 */
 	@Transactional
 	public OrderSummary changeStatus(UUID orderId, UUID adminId, OrderStatus target, @Nullable String reason) {
@@ -108,12 +112,13 @@ public class OrderAdminService {
 			throw ApiException.unprocessable(ApiExceptionHandler.VALIDATION_FAILED,
 					"reason: required when cancelling an order");
 		}
-		List<String> rows = jdbc.queryForList("SELECT status::text FROM orders WHERE id = ? FOR UPDATE", String.class,
+		List<Map<String, Object>> rows = jdbc.queryForList(
+				"SELECT status::text AS status, payment_method::text AS method FROM orders WHERE id = ? FOR UPDATE",
 				orderId);
 		if (rows.isEmpty()) {
 			throw notFound();
 		}
-		String from = rows.get(0);
+		String from = (String) rows.get(0).get("status");
 		String to = target.name();
 
 		if (target == OrderStatus.CANCELLED) {
@@ -127,6 +132,10 @@ public class OrderAdminService {
 		else {
 			if (!to.equals(NEXT_STEP.get(from))) {
 				throw invalid(from, to);
+			}
+			if (target == OrderStatus.PREPARING && "COD".equals(rows.get(0).get("method")) && note == null) {
+				throw ApiException.unprocessable(CUSTOMER_CONFIRMATION_REQUIRED,
+						"Record how the customer confirmed this cash on delivery order before preparing it.");
 			}
 			jdbc.update("UPDATE orders SET status = ?::order_status WHERE id = ?", to, orderId);
 			jdbc.update("""

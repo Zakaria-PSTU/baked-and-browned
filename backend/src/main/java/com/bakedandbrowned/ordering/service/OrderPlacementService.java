@@ -30,7 +30,7 @@ import tools.jackson.databind.json.JsonMapper;
  * cash on delivery is accepted and both are refused the same way (ADR-0034).</li>
  * <li>Re-price and validate the cart against current data ({@link CartPricer}, 422s).</li>
  * <li>Write order, snapshots and reservations in one transaction ({@link OrderWriter}, 409 when the
- * last capacity or stock was taken first).</li>
+ * last capacity or stock was taken first, or when a cash-on-delivery limit is reached, ADR-0036).</li>
  * <li>A concurrent duplicate that loses the unique {@code (user_id, idempotency_key)} race recovers the
  * winner's committed order the same way as step 1.</li>
  * </ol>
@@ -91,6 +91,9 @@ public class OrderPlacementService {
 		UUID orderId;
 		try {
 			orderId = writer.write(userId, request, hash, cart, now);
+			if (orderId == null) {
+				return replay(userId, request.idempotencyKey(), hash);
+			}
 		}
 		catch (DuplicateKeyException ex) {
 			OrderDetail winner = replay(userId, request.idempotencyKey(), hash);

@@ -9,6 +9,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import org.jspecify.annotations.Nullable;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
@@ -25,14 +27,22 @@ import com.bakedandbrowned.scheduling.service.SlotCapacity;
 
 /**
  * Writes one order and its reservations in a single short transaction (architecture, Core checkout
- * consistency, step 4). Lock order is deterministic: the new order row, then the slot, then
- * ingredients by id. Any failure rolls back everything, including reservations already taken.
+ * consistency, step 4). Lock order is deterministic: for cash on delivery the account's advisory
+ * lock, then the new order row, then the slot, then ingredients by id. Any failure rolls back everything, including reservations already taken.
  * <p>
  * Orders are written with SQL, not JPA entities, so no snapshot can ever be changed by accidental
  * dirty checking after placement.
  */
 @Component
+@EnableConfigurationProperties(CodLimitProperties.class)
 class OrderWriter {
+
+	static final String COD_TOTAL_LIMIT_EXCEEDED = "COD_TOTAL_LIMIT_EXCEEDED";
+
+	static final String COD_ACTIVE_ORDER_LIMIT_REACHED = "COD_ACTIVE_ORDER_LIMIT_REACHED";
+
+	/** First key of the two-int {@code pg_advisory_xact_lock} that serializes one account's COD placements ("CD"). */
+	private static final int COD_LOCK_CLASS = 0x4344;
 
 	/** ADR-0008: ONLINE and MANUAL orders hold their reservations for 15 minutes. */
 	static final Duration PAYMENT_HOLD = Duration.ofMinutes(15);
@@ -47,7 +57,11 @@ class OrderWriter {
 
 	private final OutboxPublisher outbox;
 
-	OrderWriter(JdbcTemplate jdbc, SlotCapacity slotCapacity, StockReservations stock, OutboxPublisher outbox) {
+	private final CodLimitProperties codLimits;
+
+	OrderWriter(JdbcTemplate jdbc, SlotCapacity slotCapacity, StockReservations stock, OutboxPublisher outbox,
+			CodLimitProperties codLimits) {
+		this.codLimits = codLimits;
 		this.jdbc = jdbc;
 		this.slotCapacity = slotCapacity;
 		this.stock = stock;
@@ -55,6 +69,10 @@ class OrderWriter {
 	}
 
 	/**
+	 * @return the new order's id, or null when a cash-on-delivery request with this idempotency key
+	 * committed while this one waited for the account lock
+	 * @throws ApiException 409 {@link #COD_TOTAL_LIMIT_EXCEEDED} or
+	 * {@link #COD_ACTIVE_ORDER_LIMIT_REACHED}, before anything is written
 	 * @throws ApiException 409 {@link QuoteService#SLOT_FULL} or
 	 * {@link StockReservations#INSUFFICIENT_STOCK} when the last capacity or stock went to someone
 	 * else first
@@ -62,10 +80,19 @@ class OrderWriter {
 	 * idempotency key committed first
 	 */
 	@Transactional
-	public UUID write(UUID userId, PlaceOrderRequest request, String requestHash, PricedCart cart, Instant now) {
+	public @Nullable UUID write(UUID userId, PlaceOrderRequest request, String requestHash, PricedCart cart, Instant now) {
 		boolean cod = request.paymentMethod() == PaymentMethod.COD;
 		String status = cod ? "CONFIRMED" : "PENDING_PAYMENT";
 		Timestamp expiresAt = cod ? null : Timestamp.from(now.plus(PAYMENT_HOLD));
+		if (cod) {
+			jdbc.queryForList("SELECT pg_advisory_xact_lock(?, ?)", COD_LOCK_CLASS, userId.hashCode());
+			// A duplicate of this request may have won the lock first: replay it, never count it against itself.
+			if (count("SELECT count(*) FROM orders WHERE user_id = ? AND idempotency_key = ?", userId,
+					request.idempotencyKey()) > 0) {
+				return null;
+			}
+			checkCodLimits(userId, cart);
+		}
 
 		UUID orderId = jdbc.queryForObject("""
 				INSERT INTO orders (order_number, user_id, delivery_slot_id, status, customer_name, customer_phone,
@@ -122,6 +149,28 @@ class OrderWriter {
 				VALUES (?, NULL, ?::order_status, 'CUSTOMER', ?)""", orderId, status, userId);
 		outbox.publish(OrderEvents.AGGREGATE, orderId, OrderEvents.PLACED, Map.of("orderId", orderId.toString()));
 		return orderId;
+	}
+
+	/** Called under the account lock, so the count cannot change upwards before this order commits. */
+	private void checkCodLimits(UUID userId, PricedCart cart) {
+		if (cart.total().amount().compareTo(codLimits.maxTotal()) > 0) {
+			throw ApiException.conflict(COD_TOTAL_LIMIT_EXCEEDED,
+					"Cash on delivery is available for orders up to BDT " + codLimits.maxTotal().toPlainString()
+							+ ", delivery included. Reduce your cart, or choose another payment method if one is offered.");
+		}
+		int active = count("""
+				SELECT count(*) FROM orders WHERE user_id = ? AND payment_method = 'COD'
+				  AND status IN ('CONFIRMED', 'PREPARING', 'READY', 'OUT_FOR_DELIVERY')""", userId);
+		if (active >= codLimits.maxActiveOrders()) {
+			throw ApiException.conflict(COD_ACTIVE_ORDER_LIMIT_REACHED,
+					"You already have " + active + " cash on delivery orders in progress, the most allowed. "
+							+ "Place another after one is delivered or cancelled.");
+		}
+	}
+
+	private int count(String sql, Object... args) {
+		Integer n = jdbc.queryForObject(sql, Integer.class, args);
+		return n == null ? 0 : n;
 	}
 
 	/** {@code BB-YYYYMMDD-NNNNNN}: Dhaka date of placement and the database sequence. */
