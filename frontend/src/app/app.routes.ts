@@ -95,6 +95,13 @@ export const routes: Routes = [
     loadComponent: () => import('./features/admin/admin-order-page').then((m) => m.AdminOrderPage),
   },
   {
+    path: 'admin/inventory',
+    title: 'Inventory · Baked & Browned',
+    canMatch: [requireAdmin],
+    loadComponent: () =>
+      import('./features/admin/admin-inventory-page').then((m) => m.AdminInventoryPage),
+  },
+  {
     path: 'admin/zones',
     title: 'Delivery zones · Baked & Browned',
     canMatch: [requireAdmin],
