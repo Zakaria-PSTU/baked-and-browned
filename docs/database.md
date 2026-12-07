@@ -845,6 +845,18 @@ ALTER TABLE notifications
 ```
 A SKIPPED notice is final (`ck_notification_final`, V14) and carries `skipped_at` and `skip_reason`, never a provider, `sent_at` or a failure. It is never sent later, whatever the SMS setting becomes. An application that predates V19 treats every status other than PENDING as final, so it leaves a SKIPPED notice alone, but it cannot record one. The new enum value cannot be dropped again.
 
+## V20 — product recipe version (`V20__product_recipe_version.sql`)
+ADR-0035: a recipe replacement made from an older read cannot overwrite a newer recipe.
+```sql
+-- Optimistic concurrency for a product's recipe (ADR-0035). The recipe lives in product_ingredients
+-- rows, which have no row version of their own, and it is replaced as a whole, so the token sits
+-- on the product. It is separate from products.version (V18): editing a product's details must not
+-- refuse a recipe save, nor the reverse. RecipeService moves it on every replacement, under the
+-- product row lock. Existing rows start at 0. SQL run by hand does not move it.
+ALTER TABLE products ADD COLUMN recipe_version BIGINT NOT NULL DEFAULT 0;
+```
+`RecipeService.replace` holds the product row lock, compares the version it was given, writes the lines and moves `recipe_version` in one transaction, so a refused or failed replacement changes nothing. The read pairs lines and version from one REPEATABLE READ snapshot. Option recipes are not versioned.
+
 ## Service-enforced invariants not fully captured by DDL
 - Refund requests name at most what is left of the payment (amount minus completed refunds); the V7 trigger is the backstop for the total.
 - Selected option belongs to the product and correct group; effective selection count rule (business-rules.md) and product-specific text limit.

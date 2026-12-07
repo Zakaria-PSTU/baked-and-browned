@@ -12,6 +12,11 @@ import { Uuid } from '../../models/uuid';
 
 export interface AdminSetProductRecipe$Params {
   productId: Uuid;
+
+/**
+ * The ETag of the recipe as read. If it is outdated nothing is written (409 STALE_VERSION). Omitted, the write is unconditional.
+ */
+  'If-Match'?: string;
       body: Array<ProductIngredientLine>
 }
 
@@ -19,6 +24,7 @@ export function adminSetProductRecipe(http: HttpClient, rootUrl: string, params:
   const rb = new RequestBuilder(rootUrl, adminSetProductRecipe.PATH, 'put');
   if (params) {
     rb.path('productId', params.productId, {});
+    rb.header('If-Match', params['If-Match'], {});
     rb.body(params.body, 'application/json');
   }
 
