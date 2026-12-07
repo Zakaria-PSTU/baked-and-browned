@@ -1,0 +1,345 @@
+<p class="text-sm"><a routerLink="/admin" class="text-amber-800 underline">← Dashboard</a></p>
+<section class="mt-4">
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <h1 class="text-2xl font-semibold tracking-tight">Inventory</h1>
+    <button
+      type="button"
+      class="rounded-md bg-amber-800 px-3 py-1.5 text-sm font-medium text-white hover:bg-amber-900 disabled:opacity-50"
+      [disabled]="cBusy() || aBusy()"
+      (click)="startCreate()"
+      data-testid="new-ingredient"
+    >
+      New ingredient
+    </button>
+  </div>
+  <p class="mt-1 text-sm text-stone-600">
+    Available is on-hand minus the quantity reserved for open orders. Reserved stock is managed by
+    orders and cannot be edited here.
+  </p>
+
+  @if (done(); as message) {
+    <p class="mt-4 rounded-md bg-green-50 px-3 py-2 text-sm text-green-900" role="status">
+      {{ message }}
+    </p>
+  }
+
+  @if (creating()) {
+    <form
+      class="mt-4 rounded-lg border border-stone-200 bg-white p-4"
+      novalidate
+      aria-label="New ingredient"
+      data-testid="create-form"
+      (submit)="$event.preventDefault(); create()"
+    >
+      <h2 class="font-medium">New ingredient</h2>
+      @if (cFailure(); as m) {
+        <p class="mt-3 rounded-md bg-red-50 px-3 py-2 text-sm text-red-800" role="alert">
+          {{ m }}
+        </p>
+      }
+      <div class="mt-3 grid gap-3 sm:grid-cols-2">
+        <div>
+          <label for="i-name" class="block text-sm font-medium">Name</label>
+          <input
+            id="i-name"
+            type="text"
+            maxlength="120"
+            class="mt-1 w-full rounded-md border border-stone-300 px-3 py-2 text-sm"
+            [value]="cName()"
+            (input)="typeCreate('name', $event)"
+            [attr.aria-invalid]="cSubmitted() && cErrors()['name'] ? 'true' : null"
+          />
+          @if (cSubmitted() && cErrors()['name']; as m) {
+            <p class="mt-1 text-xs text-red-700">{{ m }}</p>
+          }
+        </div>
+        <div>
+          <label for="i-unit" class="block text-sm font-medium">Unit</label>
+          <input
+            id="i-unit"
+            type="text"
+            maxlength="20"
+            class="mt-1 w-full rounded-md border border-stone-300 px-3 py-2 text-sm"
+            [value]="cUnit()"
+            (input)="typeCreate('unit', $event)"
+            [attr.aria-invalid]="cSubmitted() && cErrors()['unit'] ? 'true' : null"
+          />
+          @if (cSubmitted() && cErrors()['unit']; as m) {
+            <p class="mt-1 text-xs text-red-700">{{ m }}</p>
+          }
+        </div>
+        <div>
+          <label for="i-onhand" class="block text-sm font-medium">Opening on-hand (optional)</label>
+          <input
+            id="i-onhand"
+            type="text"
+            inputmode="decimal"
+            class="mt-1 w-full rounded-md border border-stone-300 px-3 py-2 text-sm"
+            [value]="cOnHand()"
+            (input)="typeCreate('onHand', $event)"
+            [attr.aria-invalid]="cSubmitted() && cErrors()['onHand'] ? 'true' : null"
+          />
+          @if (cSubmitted() && cErrors()['onHand']; as m) {
+            <p class="mt-1 text-xs text-red-700">{{ m }}</p>
+          }
+        </div>
+        <div>
+          <label for="i-threshold" class="block text-sm font-medium"
+            >Low-stock threshold (optional)</label
+          >
+          <input
+            id="i-threshold"
+            type="text"
+            inputmode="decimal"
+            class="mt-1 w-full rounded-md border border-stone-300 px-3 py-2 text-sm"
+            [value]="cThreshold()"
+            (input)="typeCreate('threshold', $event)"
+            [attr.aria-invalid]="cSubmitted() && cErrors()['threshold'] ? 'true' : null"
+          />
+          @if (cSubmitted() && cErrors()['threshold']; as m) {
+            <p class="mt-1 text-xs text-red-700">{{ m }}</p>
+          }
+        </div>
+      </div>
+      <div class="mt-4 flex gap-3">
+        <button
+          type="submit"
+          class="rounded-md bg-amber-800 px-4 py-2 text-sm font-medium text-white hover:bg-amber-900 disabled:opacity-50"
+          [disabled]="cBusy()"
+        >
+          {{ cBusy() ? 'Saving…' : 'Add ingredient' }}
+        </button>
+        <button type="button" class="text-sm hover:underline" (click)="cancelCreate()">
+          Cancel
+        </button>
+      </div>
+    </form>
+  }
+
+  @if (adjusting(); as a) {
+    <form
+      class="mt-4 rounded-lg border border-stone-200 bg-white p-4"
+      novalidate
+      aria-label="Adjust stock"
+      data-testid="adjust-form"
+      (submit)="$event.preventDefault(); adjust()"
+    >
+      <h2 class="font-medium">Adjust {{ a.ingredient.name }}</h2>
+      <p class="mt-1 text-sm text-stone-600" data-testid="adjust-baseline">
+        On-hand when loaded: {{ a.expected }} {{ a.ingredient.unit }} · Reserved:
+        {{ a.ingredient.reserved }}
+      </p>
+      @if (aNotice(); as m) {
+        <p class="mt-3 rounded-md bg-blue-50 px-3 py-2 text-sm text-blue-900" role="status">
+          {{ m }}
+        </p>
+      }
+      @if (aFailure(); as f) {
+        <div
+          class="mt-3 rounded-md px-3 py-2 text-sm"
+          [class]="f.kind === 'stale' ? 'bg-amber-50 text-amber-900' : 'bg-red-50 text-red-800'"
+          role="alert"
+          data-testid="adjust-failure"
+          [attr.data-kind]="f.kind"
+        >
+          <p>{{ f.message }}</p>
+          @if (reloadError(); as r) {
+            <p class="mt-1 font-medium" data-testid="reload-error">{{ r }}</p>
+          }
+          @if (f.kind === 'stale') {
+            <button
+              type="button"
+              class="mt-2 rounded-md border border-amber-300 bg-white px-3 py-1 font-medium hover:bg-amber-100"
+              [disabled]="reloading()"
+              (click)="loadLatest()"
+              data-testid="load-latest"
+            >
+              {{ reloading() ? 'Loading…' : 'Load the latest stock' }}
+            </button>
+          }
+        </div>
+      }
+      <div class="mt-3 grid gap-3 sm:grid-cols-2">
+        <div>
+          <label for="a-onhand" class="block text-sm font-medium"
+            >New on-hand ({{ a.ingredient.unit }})</label
+          >
+          <input
+            id="a-onhand"
+            type="text"
+            inputmode="decimal"
+            class="mt-1 w-full rounded-md border border-stone-300 px-3 py-2 text-sm"
+            [value]="newOnHand()"
+            (input)="typeAdjust('onHand', $event)"
+            [attr.aria-invalid]="aSubmitted() && aErrors()['onHand'] ? 'true' : null"
+          />
+          @if (aSubmitted() && aErrors()['onHand']; as m) {
+            <p class="mt-1 text-xs text-red-700">{{ m }}</p>
+          }
+        </div>
+        <div>
+          <label for="a-reason" class="block text-sm font-medium">Reason (required)</label>
+          <input
+            id="a-reason"
+            type="text"
+            maxlength="300"
+            class="mt-1 w-full rounded-md border border-stone-300 px-3 py-2 text-sm"
+            [value]="reason()"
+            (input)="typeAdjust('reason', $event)"
+            [attr.aria-invalid]="aSubmitted() && aErrors()['reason'] ? 'true' : null"
+          />
+          @if (aSubmitted() && aErrors()['reason']; as m) {
+            <p class="mt-1 text-xs text-red-700">{{ m }}</p>
+          }
+        </div>
+      </div>
+      <div class="mt-4 flex gap-3">
+        <button
+          type="submit"
+          class="rounded-md bg-amber-800 px-4 py-2 text-sm font-medium text-white hover:bg-amber-900 disabled:opacity-50"
+          [disabled]="aBusy() || reloading()"
+        >
+          {{ aBusy() ? 'Saving…' : 'Save adjustment' }}
+        </button>
+        <button type="button" class="text-sm hover:underline" (click)="cancelAdjust()">
+          Cancel
+        </button>
+      </div>
+    </form>
+  }
+
+  @if (ingredients.error() && !ingredients.hasValue()) {
+    <p class="mt-6 rounded-md bg-red-50 px-3 py-2 text-sm text-red-800" role="alert">
+      We could not load the inventory. Please try again in a moment.
+      <button type="button" class="ml-2 underline" (click)="ingredients.reload()">Try again</button>
+    </p>
+  } @else if (ingredients.hasValue()) {
+    @if (sorted().length === 0) {
+      <p class="mt-6 text-sm text-stone-600" data-testid="no-ingredients">No ingredients yet.</p>
+    } @else {
+      <ul
+        class="mt-6 divide-y divide-stone-200 rounded-lg border border-stone-200 bg-white"
+        data-testid="ingredients"
+      >
+        @for (i of sorted(); track i.id) {
+          <li
+            class="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+            data-testid="ingredient"
+          >
+            <div>
+              <p class="font-medium">
+                {{ i.name }}
+                @if (isLow(i)) {
+                  <span
+                    class="ml-1 rounded bg-red-100 px-1.5 py-0.5 text-xs font-medium text-red-800"
+                    data-testid="low-stock"
+                    >Low stock</span
+                  >
+                }
+              </p>
+              <p class="text-xs text-stone-600">
+                On hand {{ i.onHand }} {{ i.unit }} · Reserved {{ i.reserved }} · Available
+                {{ i.available }}
+                @if (i.lowStockThreshold !== null && i.lowStockThreshold !== undefined) {
+                  · Low at {{ i.lowStockThreshold }}
+                }
+              </p>
+            </div>
+            <div class="flex gap-2">
+              <button
+                type="button"
+                class="rounded-md border border-stone-300 px-3 py-1 text-sm hover:bg-stone-100 disabled:opacity-50"
+                [disabled]="aBusy()"
+                (click)="startAdjust(i)"
+              >
+                Adjust<span class="sr-only"> {{ i.name }}</span>
+              </button>
+              <button
+                type="button"
+                class="rounded-md border border-stone-300 px-3 py-1 text-sm hover:bg-stone-100"
+                (click)="showHistory(i)"
+              >
+                History<span class="sr-only"> of {{ i.name }}</span>
+              </button>
+            </div>
+          </li>
+        }
+      </ul>
+    }
+  } @else {
+    <p class="mt-6 text-sm text-stone-600">Loading…</p>
+  }
+
+  @if (history(); as h) {
+    <section class="mt-6 rounded-lg border border-stone-200 bg-white p-4" data-testid="history">
+      <div class="flex items-center justify-between gap-3">
+        <h2 class="font-medium">Stock movements: {{ h.name }}</h2>
+        <button type="button" class="text-sm hover:underline" (click)="closeHistory()">
+          Close
+        </button>
+      </div>
+      @if (mError()) {
+        <p class="mt-3 rounded-md bg-red-50 px-3 py-2 text-sm text-red-800" role="alert">
+          We could not load the movements.
+          <button type="button" class="ml-2 underline" (click)="showHistory(h, mPage())">
+            Try again
+          </button>
+        </p>
+      } @else if (mLoading() && movements().length === 0) {
+        <p class="mt-3 text-sm text-stone-600">Loading…</p>
+      } @else if (movements().length === 0) {
+        <p class="mt-3 text-sm text-stone-600" data-testid="no-movements">No movements yet.</p>
+      } @else {
+        <div class="mt-3 overflow-x-auto">
+          <table class="w-full text-left text-sm">
+            <thead class="text-xs text-stone-600 uppercase">
+              <tr>
+                <th class="py-1 pr-3">When</th>
+                <th class="py-1 pr-3">Type</th>
+                <th class="py-1 pr-3">Change</th>
+                <th class="py-1 pr-3">On hand after</th>
+                <th class="py-1 pr-3">By</th>
+                <th class="py-1">Reason</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (m of movements(); track m.id) {
+                <tr class="border-t border-stone-100" data-testid="movement">
+                  <td class="py-1 pr-3 whitespace-nowrap">
+                    {{ m.createdAt | date: 'd MMM y, h:mm a' : '+0600' }}
+                  </td>
+                  <td class="py-1 pr-3">{{ m.movementType }}</td>
+                  <td class="py-1 pr-3">
+                    {{ m.quantityDelta > 0 ? '+' : '' }}{{ m.quantityDelta }}
+                  </td>
+                  <td class="py-1 pr-3">{{ m.onHandAfter }} {{ h.unit }}</td>
+                  <td class="py-1 pr-3">{{ m.actorType }}</td>
+                  <td class="py-1">{{ m.reason ?? '' }}</td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+        <div class="mt-3 flex items-center gap-3 text-sm">
+          <button
+            type="button"
+            class="rounded-md border border-stone-300 px-3 py-1 hover:bg-stone-100 disabled:opacity-50"
+            [disabled]="mPage() === 0 || mLoading()"
+            (click)="goto(-1)"
+          >
+            Newer
+          </button>
+          <button
+            type="button"
+            class="rounded-md border border-stone-300 px-3 py-1 hover:bg-stone-100 disabled:opacity-50"
+            [disabled]="!mHasNext() || mLoading()"
+            (click)="goto(1)"
+          >
+            Older
+          </button>
+          <span class="text-xs text-stone-600">{{ mTotal() }} in total</span>
+        </div>
+      }
+    </section>
+  }
+</section>
