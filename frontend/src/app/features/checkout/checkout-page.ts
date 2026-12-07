@@ -20,7 +20,7 @@ import type {
   PaymentMethod,
 } from '../../core/api/generated/models';
 import { AuthSession } from '../../core/auth/auth-session';
-import { userMessage } from '../../core/http/problem';
+import { problemOf, userMessage } from '../../core/http/problem';
 import { BD_MOBILE_PATTERN, normalizeBdMobile } from '../auth/phone';
 import { KeepClear } from '../../layout/back-to-top';
 import { CartStore } from '../cart/cart-store';
@@ -89,6 +89,8 @@ export class CheckoutPage {
   /** The order is placed and the browser is on its way to the payment page. */
   protected readonly redirecting = signal(false);
   protected readonly error = signal<string | null>(null);
+  /** The refusal for too many cash orders in progress, so its message can link to them. */
+  protected readonly orderLimitError = signal<string | null>(null);
 
   private readonly summary = viewChild<ElementRef<HTMLElement>>('summary');
 
@@ -197,7 +199,11 @@ export class CheckoutPage {
         error: (err: unknown) => {
           // A slot or stock change since the quote makes it stale; price again before retrying.
           this.quote.set(null);
-          this.error.set(userMessage(err, 'We could not place your order. Please try again.'));
+          const message = userMessage(err, 'We could not place your order. Please try again.');
+          this.error.set(message);
+          if (problemOf(err)?.code === 'COD_ACTIVE_ORDER_LIMIT_REACHED') {
+            this.orderLimitError.set(message);
+          }
         },
       });
   }

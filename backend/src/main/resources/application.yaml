@@ -73,6 +73,12 @@ app:
     initial-backoff: 30s
     max-backoff: 1h
   orders:
+    cod:
+      # Cash-on-delivery safeguards (ADR-0036). Both must be positive.
+      # Largest order total in BDT, delivery fee included.
+      max-total: 3000
+      # Most COD orders one account may have CONFIRMED, PREPARING, READY or OUT_FOR_DELIVERY.
+      max-active-orders: 2
     hold-expiry:
       # HoldExpiryJob: unpaid ONLINE/MANUAL orders past their 15-minute hold become EXPIRED.
       interval: PT1M

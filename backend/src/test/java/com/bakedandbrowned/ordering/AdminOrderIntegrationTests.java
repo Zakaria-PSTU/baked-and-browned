@@ -36,6 +36,8 @@ import com.bakedandbrowned.ordering.service.OrderCancellationService;
  */
 class AdminOrderIntegrationTests extends CheckoutIntegrationTest {
 
+	private static final String CONFIRMED_BY_PHONE = "Confirmed by phone";
+
 	@Autowired
 	private OrderAdminService admins;
 
@@ -68,7 +70,7 @@ class AdminOrderIntegrationTests extends CheckoutIntegrationTest {
 	void anOrderMovesThroughFulfilmentOneStepAtATime() throws Exception {
 		UUID orderId = placeOrder(customer, "COD", slot, line(fudge, 1, six));
 
-		change(orderId, "PREPARING", null).andExpect(status().isOk())
+		change(orderId, "PREPARING", CONFIRMED_BY_PHONE).andExpect(status().isOk())
 			.andExpect(jsonPath("$.orderId").value(orderId.toString()))
 			.andExpect(jsonPath("$.status").value("PREPARING"));
 		// Preparation consumes the reserved chocolate exactly once; the slot stays booked.
@@ -118,7 +120,7 @@ class AdminOrderIntegrationTests extends CheckoutIntegrationTest {
 			change(orderId, target, null).andExpect(status().isConflict())
 				.andExpect(jsonPath("$.code").value(OrderAdminService.INVALID_TRANSITION));
 		}
-		change(orderId, "PREPARING", null).andExpect(status().isOk());
+		change(orderId, "PREPARING", CONFIRMED_BY_PHONE).andExpect(status().isOk());
 		change(orderId, "PREPARING", null).andExpect(status().isConflict());
 		change(orderId, "CONFIRMED", null).andExpect(status().isConflict());
 
@@ -179,7 +181,7 @@ class AdminOrderIntegrationTests extends CheckoutIntegrationTest {
 	@Test
 	void cancellingDuringPreparationReleasesTheSlotButNotTheConsumedStock() throws Exception {
 		UUID orderId = placeOrder(customer, "COD", slot, line(fudge, 1, six));
-		change(orderId, "PREPARING", null).andExpect(status().isOk());
+		change(orderId, "PREPARING", CONFIRMED_BY_PHONE).andExpect(status().isOk());
 		change(orderId, "READY", null).andExpect(status().isOk());
 
 		change(orderId, "CANCELLED", "Customer unreachable").andExpect(status().isOk());
@@ -215,7 +217,7 @@ class AdminOrderIntegrationTests extends CheckoutIntegrationTest {
 	void ordersOutForDeliveryOrClosedCannotBeCancelled() throws Exception {
 		UUID onTheWay = placeOrder(customer, "COD", slot, line(cookies, 1));
 		for (String step : List.of("PREPARING", "READY", "OUT_FOR_DELIVERY")) {
-			change(onTheWay, step, null).andExpect(status().isOk());
+			change(onTheWay, step, CONFIRMED_BY_PHONE).andExpect(status().isOk());
 		}
 		UUID cancelled = placeOrder(customer, "COD", slot, line(cookies, 1));
 		cancel(customer, cancelled, null).andExpect(status().isOk());
@@ -307,7 +309,7 @@ class AdminOrderIntegrationTests extends CheckoutIntegrationTest {
 	void dispatchingSendsTheOnItsWayNotice() throws Exception {
 		UUID orderId = placeOrder(customer, "COD", slot, line(cookies, 1));
 		for (String step : List.of("PREPARING", "READY", "OUT_FOR_DELIVERY")) {
-			change(orderId, step, null).andExpect(status().isOk());
+			change(orderId, step, CONFIRMED_BY_PHONE).andExpect(status().isOk());
 		}
 
 		assertThat(dispatcher.dispatchDue()).isEqualTo(2);
@@ -328,7 +330,7 @@ class AdminOrderIntegrationTests extends CheckoutIntegrationTest {
 		race(2, i -> () -> {
 			try {
 				if (i == 0) {
-					admins.changeStatus(orderId, adminId, OrderStatus.PREPARING, null);
+					admins.changeStatus(orderId, adminId, OrderStatus.PREPARING, CONFIRMED_BY_PHONE);
 				}
 				else {
 					cancellations.cancelByCustomer(orderId, customerId, null);

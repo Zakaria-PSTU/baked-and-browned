@@ -27,7 +27,8 @@ type Pending = 'step' | 'cancel' | 'cash';
  * One order for an ADMIN: customer, delivery, items, payments, refunds, the customer notices and
  * the full history, with
  * the actions its status allows. Fulfillment steps go one at a time; cancelling needs a reason and
- * a second click; recording cash for a COD order needs a note. Every action is checked and audited
+ * a second click; starting to bake a COD order needs a note of the customer's confirmation, and
+ * recording its cash needs a note. Every action is checked and audited
  * by the server. After a successful action the order is read again before the confirmation shows,
  * so the message never sits next to the state from before the action (QA-02). If that read fails,
  * the page says its details may be out of date and holds the actions until it is reloaded.
@@ -76,6 +77,16 @@ export class AdminOrderPage {
   protected readonly cancelReason = signal('');
   protected readonly confirmingCancel = signal(false);
   protected readonly cashNote = signal('');
+  /** How staff confirmed a cash order with the customer; starts over for another order. */
+  protected readonly confirmationNote = linkedSignal({
+    source: this.orderId,
+    computation: () => '',
+  });
+  /** A cash order is not prepared without that note (ADR-0036; the server enforces it). */
+  protected readonly needsConfirmation = computed(() => {
+    const o = this.order.value();
+    return !!o && o.status === 'CONFIRMED' && o.paymentMethod === 'COD';
+  });
   protected readonly busy = signal<Pending | null>(null);
   protected readonly error = signal<string | null>(null);
   protected readonly done = signal<string | null>(null);
@@ -100,15 +111,27 @@ export class AdminOrderPage {
     this.cashNote.set((event.target as HTMLInputElement).value);
   }
 
+  protected typeConfirmation(event: Event): void {
+    this.confirmationNote.set((event.target as HTMLInputElement).value);
+  }
+
   protected advance(): void {
     const o = this.order.value();
     const step = this.next();
     if (!o || !step) {
       return;
     }
+    let note: string | undefined;
+    if (this.needsConfirmation()) {
+      note = this.confirmationNote().trim();
+      if (note.length < 3 || note.length > 500) {
+        this.error.set('Note how the customer confirmed this order (3 to 500 characters).');
+        return;
+      }
+    }
     this.run(
       'step',
-      this.orders.changeStatus(o.orderId, step.status),
+      this.orders.changeStatus(o.orderId, step.status, note),
       `Now ${this.labels[step.status].toLowerCase()}.`,
     );
   }

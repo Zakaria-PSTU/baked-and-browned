@@ -205,6 +205,9 @@
       @if (error(); as message) {
         <p class="bb-alert bb-alert-error" role="alert">
           {{ message }}
+          @if (message === orderLimitError()) {
+            <a routerLink="/orders" class="underline">View my orders</a>
+          }
         </p>
       }
 

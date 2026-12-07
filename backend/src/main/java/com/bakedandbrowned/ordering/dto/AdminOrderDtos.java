@@ -26,7 +26,7 @@ public final class AdminOrderDtos {
 		PENDING_PAYMENT, CONFIRMED, PREPARING, READY, OUT_FOR_DELIVERY, DELIVERED, CANCELLED, EXPIRED
 	}
 
-	/** Body of {@code adminChangeOrderStatus}; {@code reason} is required for CANCELLED. */
+	/** Body of {@code adminChangeOrderStatus}; {@code reason} is required for CANCELLED and for COD PREPARING. */
 	public record StatusChangeRequest(@NotNull OrderStatus status, @Nullable @Size(min = 3, max = 500) String reason) {
 	}
 

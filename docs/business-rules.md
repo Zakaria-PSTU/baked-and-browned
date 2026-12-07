@@ -91,6 +91,8 @@ Version: 1.1 | Market: Dhaka, Bangladesh | Currency: BDT | Time zone: Asia/Dhaka
 - Methods: COD, MANUAL (bank / mobile financial service transfer), ONLINE (hosted gateway). Payment status is separate from order status.
 - Every order gets a payment record at placement with status PENDING. `Order.paymentStatus` is the status of the order's current (latest non-superseded) payment record.
 - COD: order may be CONFIRMED before collection; payment becomes SUCCEEDED only when an ADMIN records the collection.
+- COD limits (ADR-0036, configurable): the server-calculated total, delivery fee included, is at most BDT 3000, and one account has at most two COD orders that are CONFIRMED, PREPARING, READY or OUT_FOR_DELIVERY. Both are checked at placement, before anything is reserved (409); a replay of an existing order is not affected.
+- COD confirmation (ADR-0036): staff confirm the order with the customer and record a note before it moves CONFIRMED → PREPARING (422 without one). The note is kept in the status history and audit log.
 - MANUAL: customer may submit provider, transaction reference and optional proof file. Submission never changes payment status. Payment stays PENDING until an ADMIN independently verifies it against the bank/MFS statement (→ SUCCEEDED, order → CONFIRMED) or rejects it (→ FAILED, order → CANCELLED, holds released). Verification and rejection require a note and are audited.
 - ONLINE: a hosted-page redirect is not proof of payment. Validate provider event authenticity, transaction ID, order reference, amount, currency and final status server-to-server.
 - Deduplicate callbacks using provider/event ID and transaction uniqueness.

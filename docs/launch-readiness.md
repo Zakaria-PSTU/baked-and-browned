@@ -88,7 +88,7 @@ The platform is **not production-ready**. A local release candidate was verified
 - [ ] Delivery zones and fees confirmed and activated (section 3).
 - [ ] Production administrators provisioned, two of them (section 2).
 - [ ] SMS and payment sandbox verification; ADR-0018 and ADR-0027 accepted (section 3). Deferred while operating cash-on-delivery-only with SMS disabled (ADR-0034, Proposed): this operating mode is **not** approval of a public commercial launch.
-- [ ] COD staff confirmation and cash caps (a separate slice, not built).
+- [ ] COD staff confirmation and cash caps are built (ADR-0036, Proposed): the owner confirms the limits (`app.orders.cod.max-total` BDT 3000, `app.orders.cod.max-active-orders` 2) and who confirms orders with customers, and how.
 - [ ] Hosting provisioned, including the SPA fallback ([staging-runbook.md](staging-runbook.md), section 6).
 - [ ] B2, the outbound-IP test for the SMS allowlist: blocked and not executed.
 - [ ] Safari, Android, real-device and screen-reader verification.
