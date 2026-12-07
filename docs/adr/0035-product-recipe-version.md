@@ -13,7 +13,7 @@
 - **GET** returns the recipe version as the `ETag` header (`"3"`); the body is unchanged. Lines and version are read in one REPEATABLE READ snapshot, so they cannot come from different replacements.
 - **PUT** accepts an optional `If-Match`. After taking the product row lock, the service compares it with the stored version and refuses a difference with 409 `STALE_VERSION`, before anything is written. The comparison, the rewrite and the increment share one transaction, so a refusal or failure changes nothing, audit event included. Of two overlapping replacements from the same version, one succeeds and one gets 409.
 - **Every successful replacement advances the version,** with or without `If-Match`, so a legacy client that sends none still invalidates other readers. A replacement identical to the stored recipe also advances it.
-- An `If-Match` that is not a quoted number is refused with 422 `INVALID_PRECONDITION`; `*` or an absent header means no precondition.
+- An `If-Match` that is not a quoted number, including a blank one, is refused with 422 `INVALID_PRECONDITION`; `*` or an absent header means no precondition.
 - The contract is 1.10.0, additive.
 
 ## Consequences and limits

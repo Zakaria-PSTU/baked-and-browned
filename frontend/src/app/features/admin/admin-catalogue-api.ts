@@ -9,6 +9,7 @@ import {
   adminGetProductRecipe,
   adminListCategories,
   adminListProducts,
+  adminSetProductRecipe,
   adminUpdateCategory,
   adminUpdateProduct,
 } from '../../core/api/generated/functions';
@@ -23,6 +24,12 @@ import type {
 
 /** The server's largest page (AdminCatalogController). */
 const PAGE = 100;
+
+/** A recipe with the `ETag` header it arrived with (ADR-0035); null when there was none. */
+export interface VersionedRecipe {
+  lines: ProductIngredientLine[];
+  etag: string | null;
+}
 
 /** ADMIN catalogue reads and writes (contract tag Admin), returning response bodies. */
 @Injectable({ providedIn: 'root' })
@@ -76,8 +83,27 @@ export class AdminCatalogueApi {
     );
   }
 
-  /** Read only: used to warn before publishing a product with no recipe. Never written here. */
+  /** Lines only: used to warn before publishing a product with no recipe. */
   recipe(productId: string): Observable<ProductIngredientLine[]> {
-    return adminGetProductRecipe(this.http, this.rootUrl, { productId }).pipe(map((r) => r.body));
+    return this.versionedRecipe(productId).pipe(map((r) => r.lines));
+  }
+
+  versionedRecipe(productId: string): Observable<VersionedRecipe> {
+    return adminGetProductRecipe(this.http, this.rootUrl, { productId }).pipe(
+      map((r) => ({ lines: r.body, etag: r.headers.get('ETag') })),
+    );
+  }
+
+  /** Replaces the whole recipe, only if it is still at `etag` (409 STALE_VERSION otherwise). */
+  replaceRecipe(
+    productId: string,
+    body: ProductIngredientLine[],
+    etag: string,
+  ): Observable<VersionedRecipe> {
+    return adminSetProductRecipe(this.http, this.rootUrl, {
+      productId,
+      'If-Match': etag,
+      body,
+    }).pipe(map((r) => ({ lines: r.body, etag: r.headers.get('ETag') })));
   }
 }

@@ -1,0 +1,176 @@
+<section class="mt-6 rounded-lg border border-stone-200 bg-white p-4" aria-label="Recipe">
+  <h2 class="text-lg font-semibold">Recipe</h2>
+  <p class="mt-1 text-xs text-stone-600">
+    What one sellable unit of this product uses. Saved separately from the product details above.
+    Orders already placed keep their reservations.
+  </p>
+
+  @if (loadError()) {
+    <p class="mt-3 rounded-md bg-red-50 px-3 py-2 text-sm text-red-800" role="alert">
+      We could not load the recipe.
+      <button type="button" class="ml-2 underline" (click)="reload()" data-testid="recipe-retry">
+        Try again
+      </button>
+    </p>
+  }
+  @if (loading()) {
+    <p class="mt-3 text-sm text-stone-600">Loading recipe…</p>
+  }
+
+  @if (stored(); as saved) {
+    @if (done(); as message) {
+      <p class="mt-3 rounded-md bg-green-50 px-3 py-2 text-sm text-green-900" role="status">
+        {{ message }}
+      </p>
+    }
+    @if (failure(); as message) {
+      <p class="mt-3 rounded-md bg-red-50 px-3 py-2 text-sm text-red-800" role="alert">
+        {{ message }}
+      </p>
+    }
+    @if (stale() || tokenMissing()) {
+      <div class="mt-3 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900" role="alert">
+        <p data-testid="recipe-blocked">
+          {{
+            stale()
+              ? 'Someone else changed this recipe, so your save was not applied. Your edits are still here. Reload to review the saved recipe before saving again.'
+              : 'The recipe version is missing or invalid, so saving is blocked. Reload the recipe.'
+          }}
+        </p>
+        <button
+          type="button"
+          class="mt-2 rounded-md border border-amber-300 bg-white px-3 py-1 font-medium disabled:opacity-50"
+          [disabled]="loading() || busy()"
+          (click)="reload()"
+          data-testid="recipe-reload"
+        >
+          Reload saved recipe
+        </button>
+      </div>
+    }
+    @if (reviewing()) {
+      <div
+        class="mt-3 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900"
+        role="status"
+        data-testid="recipe-review"
+      >
+        <p class="font-medium">The saved recipe now is:</p>
+        <ul class="mt-1 list-disc pl-5">
+          @for (l of saved; track l.ingredientId) {
+            <li>{{ l.ingredientName }}: {{ l.quantityPerUnit }} {{ l.unit }}</li>
+          } @empty {
+            <li>No ingredients.</li>
+          }
+        </ul>
+        <p class="mt-2">Your edits below were kept. Saving replaces the saved recipe with them.</p>
+        <button type="button" class="mt-1 underline" (click)="useStored()" data-testid="use-stored">
+          Discard my edits and use the saved recipe
+        </button>
+      </div>
+    }
+
+    <form novalidate (submit)="$event.preventDefault(); save()">
+      <fieldset [disabled]="busy()">
+        @for (row of rows(); track row.key; let i = $index) {
+          <div class="mt-3 flex flex-wrap items-start gap-2" data-testid="recipe-row">
+            <div>
+              <select
+                class="rounded-md border border-stone-300 bg-white px-3 py-2 text-sm"
+                [attr.aria-label]="'Ingredient ' + (i + 1)"
+                (change)="type(row.key, 'ingredientId', $event)"
+              >
+                <option value="" [selected]="!row.ingredientId">Choose…</option>
+                @for (ing of ingredients(); track ing.id) {
+                  <option [value]="ing.id" [selected]="row.ingredientId === ing.id">
+                    {{ ing.name }}
+                  </option>
+                }
+              </select>
+              @if (submitted() && errors()[i].ingredient; as m) {
+                <p class="mt-1 text-xs text-red-700">{{ m }}</p>
+              }
+            </div>
+            <div>
+              <input
+                type="text"
+                inputmode="decimal"
+                class="w-32 rounded-md border border-stone-300 px-3 py-2 text-sm"
+                [attr.aria-label]="'Quantity ' + (i + 1)"
+                [value]="row.quantity"
+                (input)="type(row.key, 'quantity', $event)"
+              />
+              <span class="ml-1 text-sm text-stone-600" data-testid="unit">
+                {{ unitOf(row.ingredientId) }}
+              </span>
+              @if (submitted() && errors()[i].quantity; as m) {
+                <p class="mt-1 text-xs text-red-700">{{ m }}</p>
+              }
+            </div>
+            <button
+              type="button"
+              class="py-2 text-sm text-red-800 underline"
+              [attr.aria-label]="'Remove ingredient ' + (i + 1)"
+              (click)="remove(row.key)"
+              data-testid="recipe-remove"
+            >
+              Remove
+            </button>
+          </div>
+        } @empty {
+          <p class="mt-3 text-sm text-stone-600">No ingredients.</p>
+        }
+
+        @if (ingredients().length === 0) {
+          <p class="mt-3 text-sm text-stone-600">
+            There are no ingredients yet.
+            <a routerLink="/admin/inventory" class="underline">Add them in Inventory</a>
+          </p>
+        }
+
+        @if (confirmingClear()) {
+          <div
+            class="mt-3 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900"
+            role="alert"
+            data-testid="confirm-clear"
+          >
+            <p>
+              Remove the whole recipe? New orders of this product will then reserve no ingredients
+              for it.
+            </p>
+            <div class="mt-2 flex gap-3">
+              <button
+                type="button"
+                class="rounded-md bg-amber-800 px-3 py-1.5 font-medium text-white"
+                (click)="save(true)"
+                data-testid="clear-recipe"
+              >
+                Remove the recipe
+              </button>
+              <button type="button" class="underline" (click)="cancelClear()">Cancel</button>
+            </div>
+          </div>
+        }
+
+        <div class="mt-4 flex flex-wrap gap-3">
+          <button
+            type="button"
+            class="rounded-md border border-stone-300 px-3 py-2 text-sm"
+            [disabled]="ingredients().length === 0"
+            (click)="add()"
+            data-testid="recipe-add"
+          >
+            Add ingredient
+          </button>
+          <button
+            type="submit"
+            class="rounded-md bg-amber-800 px-4 py-2 text-sm font-medium text-white hover:bg-amber-900 disabled:opacity-50"
+            [disabled]="busy() || loading() || stale() || tokenMissing()"
+            data-testid="recipe-save"
+          >
+            {{ busy() ? 'Saving…' : 'Save recipe' }}
+          </button>
+        </div>
+      </fieldset>
+    </form>
+  }
+</section>
