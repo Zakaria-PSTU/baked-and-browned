@@ -103,9 +103,9 @@ public class AdminInventoryController {
 		return ResponseEntity.ok().eTag("\"" + recipe.version() + "\"").body(recipe.lines());
 	}
 
-	/** The version in an {@code If-Match} header as the ETag this API issues ({@code "3"}); absent or {@code *} means none. */
+	/** The version in an {@code If-Match} header as the ETag this API issues ({@code "3"}); absent or {@code *} means none, blank is invalid. */
 	private static @Nullable Long expectedVersion(@Nullable String ifMatch) {
-		if (ifMatch == null || ifMatch.isBlank() || ifMatch.strip().equals("*")) {
+		if (ifMatch == null || ifMatch.strip().equals("*")) {
 			return null;
 		}
 		String tag = ifMatch.strip();

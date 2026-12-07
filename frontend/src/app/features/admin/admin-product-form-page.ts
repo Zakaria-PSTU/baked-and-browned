@@ -15,6 +15,7 @@ import { finalize, forkJoin, of } from 'rxjs';
 import type { AdminProduct, ProductStatus, ProductWrite } from '../../core/api/generated/models';
 import { AdminCatalogueApi } from './admin-catalogue-api';
 import { PRODUCT_STATUS_LABELS } from './admin-products-page';
+import { AdminRecipeEditor } from './admin-recipe-editor';
 import { SLUG, SaveFailure, parsePrice, parseWhole, saveFailure, slugFrom } from './catalogue-form';
 
 type Field =
@@ -25,12 +26,13 @@ type Field =
  * replaces the whole record with the version it was loaded at; a stale version keeps the admin's
  * edits and offers an explicit reload (ADR-0033). Publishing never happens silently: moving a
  * product to ACTIVE lists what is incomplete first (no recipe, no customization groups, no image)
- * and needs a second, explicit click. Recipes, customization assignments and combinations are not
- * edited here (ADR-0033: no safe read/write round trip yet).
+ * and needs a second, explicit click. The product recipe is edited in its own section with its own
+ * save (ADR-0035). Customization assignments and combinations are not edited here (ADR-0033: no
+ * safe read/write round trip yet).
  */
 @Component({
   selector: 'bb-admin-product-form-page',
-  imports: [RouterLink],
+  imports: [RouterLink, AdminRecipeEditor],
   templateUrl: './admin-product-form-page.html',
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
@@ -86,6 +88,9 @@ export class AdminProductFormPage {
   protected readonly failure = signal<SaveFailure | null>(null);
   protected readonly done = signal<string | null>(null);
   protected readonly publishWarnings = signal<string[] | null>(null);
+
+  /** The product whose recipe section the admin opened. */
+  protected readonly recipeFor = signal<string | null>(null);
 
   private filledFor: string | null = null;
 
@@ -247,7 +252,7 @@ export class AdminProductFormPage {
           const warnings: string[] = [];
           if (recipe.length === 0) {
             warnings.push(
-              'No recipe is set. Set one up outside this page so ingredient use is accounted for before customers order it.',
+              'No recipe is set. Add one in the Recipe section so ingredient use is accounted for before customers order it.',
             );
           }
           if (!original || original.customizationGroups.length === 0) {

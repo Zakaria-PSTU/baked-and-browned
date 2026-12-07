@@ -132,7 +132,7 @@ class RecipeVersioningIntegrationTests extends InventoryIntegrationTest {
 		replace("[" + line(butter, "1") + "," + line(butter, "2") + "]", "\"1\"")
 			.andExpect(status().isUnprocessableContent())
 			.andExpect(jsonPath("$.code").value("INVALID_RECIPE"));
-		for (String malformed : List.of("1", "W/1", "\"x\"", "\"-1\"", "\"\"")) {
+		for (String malformed : List.of("", "   ", "1", "W/1", "\"x\"", "\"-1\"", "\"\"")) {
 			replace("[]", malformed).andExpect(status().isUnprocessableContent())
 				.andExpect(jsonPath("$.code").value("INVALID_PRECONDITION"));
 		}

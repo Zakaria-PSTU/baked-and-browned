@@ -36,7 +36,7 @@ These are open items, not resolved ones.
 - **Existing callers send no version.** The manual zone procedure in the staging runbook and the loader README sends none, so it is not protected against a stale overwrite. The catalogue loader only creates and sends none.
 - **The admin screens, when built, must send `version` and `expectedOnHand` on every write,** and must reload on 409.
 - **`PATCH` still replaces the whole record.** Omitted fields still take their defaults or null (an omitted category `active` becomes `true`).
-- **Not versioned:** product customization assignments, disallowed combinations, product recipes (see ADR-0035), option recipes, and delivery slots. These writes behave as before. A product's `version` does not move when its assignments or recipe change.
+- **Not versioned:** product customization assignments, disallowed combinations, option recipes, and delivery slots. These writes behave as before. Product recipes are not covered by this ADR either, but are versioned separately (ADR-0035). A product's `version` does not move when its assignments or recipe change.
 - **Inactive customization options are still lost** if a client saves a product's assignments from what it read, because the read lists active options only. No editor may do that round trip until a full assignment read exists.
 - **A group's version covers the group row only,** not its options. Creating an option while another request changes the group's selection type is still possible, as before.
 - **`expectedOnHand` compares a quantity, not a version.** Stock that changed and returned to the same figure (ABA) is not detected. It also says nothing about `reserved`; the rule that on-hand never goes below reserved is unchanged.

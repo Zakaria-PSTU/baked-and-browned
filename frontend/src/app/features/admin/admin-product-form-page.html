@@ -229,8 +229,8 @@
           }
         </ul>
         <p class="mt-2">
-          Recipes and customization groups are set up outside this page. Genuine commercial
-          publication also depends on a complete recipe and production readiness.
+          Customization groups are set up outside this page. Genuine commercial publication also
+          depends on a complete recipe and production readiness.
         </p>
         <div class="mt-3 flex flex-wrap gap-3">
           <button
@@ -260,6 +260,21 @@
       </button>
     </div>
   </form>
+
+  @if (id(); as productId) {
+    @if (recipeFor() === productId) {
+      <bb-admin-recipe-editor [productId]="productId" />
+    } @else {
+      <button
+        type="button"
+        class="mt-6 rounded-md border border-stone-300 bg-white px-4 py-2 text-sm font-medium hover:bg-stone-100"
+        (click)="recipeFor.set(productId)"
+        data-testid="manage-recipe"
+      >
+        Manage recipe
+      </button>
+    }
+  }
 } @else {
   <p class="mt-6 text-sm text-stone-600">Loading…</p>
 }
