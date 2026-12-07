@@ -23,7 +23,7 @@ class DatabaseMigrationTests extends AbstractSchemaTest {
 				"V10__option_costs.sql", "V11__disallowed_combinations.sql",
 				"V12__customization_display_order.sql", "V13__absolute_session_lifetime.sql",
 				"V14__notice_outcomes.sql", "V15__refund_requester.sql", "V16__account_token_version.sql",
-				"V17__active_session_index.sql", "V18__admin_write_versions.sql", "V19__skipped_notices.sql,
+				"V17__active_session_index.sql", "V18__admin_write_versions.sql", "V19__skipped_notices.sql",
 				"V20__product_recipe_version.sql");
 		assertThat(history).allSatisfy(row -> assertThat(row.get("success")).isEqualTo(true));
 	}
