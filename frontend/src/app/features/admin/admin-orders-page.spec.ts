@@ -200,14 +200,14 @@ describe('admin orders', () => {
 
     it('moves a confirmed order to the next step and reads it again', async () => {
       await open(detail());
-	  await type('#confirmation-note', 'Confirmed by phone');
-	  await click('Start baking');
-	  const change = http.expectOne('/api/v1/admin/orders/o1/status');
-	  expect(change.request.method).toBe('PATCH');
-	  expect(change.request.body).toEqual({
-      status: 'PREPARING',
-      reason: 'Confirmed by phone',
-	  });
+      await type('#confirmation-note', 'Confirmed by phone');
+      await click('Start baking');
+      const change = http.expectOne('/api/v1/admin/orders/o1/status');
+      expect(change.request.method).toBe('PATCH');
+      expect(change.request.body).toEqual({
+        status: 'PREPARING',
+        reason: 'Confirmed by phone',
+      });
       change.flush(summary(1, { status: 'PREPARING' }));
       await reloadWith(
         detail({
@@ -294,8 +294,8 @@ describe('admin orders', () => {
 
     it('shows a refusal and the order as it is now', async () => {
       await open(detail());
-	  await type('#confirmation-note', 'Confirmed by phone');
-	  await click('Start baking');
+      await type('#confirmation-note', 'Confirmed by phone');
+      await click('Start baking');
       http.expectOne('/api/v1/admin/orders/o1/status').flush(
         {
           title: 'Conflict',
