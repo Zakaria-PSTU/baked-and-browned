@@ -9,14 +9,17 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 
+import org.jspecify.annotations.Nullable;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.bakedandbrowned.audit.service.AuditLog;
 import com.bakedandbrowned.catalog.service.ProductCatalog;
 import com.bakedandbrowned.common.value.Quantity;
 import com.bakedandbrowned.common.web.ApiException;
+import com.bakedandbrowned.common.web.StaleVersion;
 import com.bakedandbrowned.inventory.dto.InventoryDtos.RecipeLine;
 
 /**
@@ -44,25 +47,43 @@ public class RecipeService {
 		this.audit = audit;
 	}
 
-	@Transactional(readOnly = true)
-	public List<RecipeLine> recipe(UUID productId) {
-		catalog.requireExists(productId);
-		return lines(productId);
+	/** A product's recipe lines and the {@code recipe_version} they were read at (ADR-0035). */
+	public record VersionedRecipe(List<RecipeLine> lines, long version) {
 	}
 
-	/** Replaces the product's recipe (an empty list removes it), under the product row lock. */
+	/**
+	 * The recipe and its version, read from one snapshot: under READ COMMITTED the two statements
+	 * could straddle a replacement and pair new lines with an old version (or the reverse).
+	 */
+	@Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+	public VersionedRecipe recipe(UUID productId) {
+		catalog.requireExists(productId);
+		long version = jdbc.queryForObject("SELECT recipe_version FROM products WHERE id = ?", Long.class, productId);
+		return new VersionedRecipe(lines(productId), version);
+	}
+
+	/**
+	 * Replaces the product's recipe (an empty list removes it), under the product row lock. With
+	 * {@code expectedVersion} the replacement is refused (409 {@code STALE_VERSION}) unless the
+	 * recipe is still at that version once the lock is held; without it the write is unconditional.
+	 * Every successful replacement, with or without a precondition, advances the version, so a
+	 * client that read before it is refused later. A refused replacement changes nothing.
+	 */
 	@Transactional
-	public List<RecipeLine> replace(UUID actor, UUID productId, List<RecipeLine> lines) {
+	public VersionedRecipe replace(UUID actor, UUID productId, List<RecipeLine> lines, @Nullable Long expectedVersion) {
 		catalog.lockForUpdate(productId);
+		long current = jdbc.queryForObject("SELECT recipe_version FROM products WHERE id = ?", Long.class, productId);
+		StaleVersion.check(expectedVersion, current);
 		check(lines);
 		jdbc.update("DELETE FROM product_ingredients WHERE product_id = ?", productId);
 		for (RecipeLine line : lines) {
 			jdbc.update("INSERT INTO product_ingredients (product_id, ingredient_id, quantity_per_unit) VALUES (?, ?, ?)",
 					productId, line.ingredientId(), line.quantityPerUnit().value());
 		}
+		jdbc.update("UPDATE products SET recipe_version = recipe_version + 1 WHERE id = ?", productId);
 		List<RecipeLine> saved = lines(productId);
 		audit.admin(actor, "PRODUCT_RECIPE_SET", "product", productId, null, Map.of("lines", described(saved)));
-		return saved;
+		return new VersionedRecipe(saved, current + 1);
 	}
 
 	/** What one customization option consumes per item, on top of the product recipe. */

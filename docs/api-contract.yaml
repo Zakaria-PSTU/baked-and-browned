@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Baked & Browned API
-  version: 1.9.0
+  version: 1.10.0
   description: |
     MVP contract for an online bakery in Dhaka. Prices are server-calculated.
     JWT bearer authentication protects customer/admin endpoints. Refresh token
@@ -40,6 +40,13 @@ info:
     optional: a client that omits them is not protected against overwriting a
     change it has not seen. adminCreateProduct and adminUpdateProduct now
     declare the AdminProduct body they already returned.
+
+    v1.10, additive (ADR-0035): adminGetProductRecipe returns the recipe's version
+    as the ETag header, and adminSetProductRecipe accepts it back as If-Match,
+    refusing an outdated one with 409 STALE_VERSION. The precondition is
+    optional, so a client that omits it is not protected against overwriting a
+    change it has not seen; every replacement advances the version either way.
+    No body changed.
 
     v1.9, additive (ADR-0034): a deployment can run with SMS explicitly
     disabled. getNotificationChannels says whether SMS notices are sent. With
@@ -767,6 +774,10 @@ paths:
       responses:
         '200':
           description: Ingredient consumption per product unit
+          headers:
+            ETag:
+              description: The recipe's version, for example "3". Send it back as If-Match.
+              schema: {type: string}
           content:
             application/json:
               schema:
@@ -781,6 +792,11 @@ paths:
       summary: Replace ingredient consumption per product unit (v1.1)
       parameters:
         - {$ref: '#/components/parameters/ProductId'}
+        - name: If-Match
+          in: header
+          required: false
+          description: The ETag of the recipe as read. If it is outdated nothing is written (409 STALE_VERSION). Omitted, the write is unconditional.
+          schema: {type: string}
       requestBody:
         required: true
         content:
@@ -791,6 +807,10 @@ paths:
       responses:
         '200':
           description: Updated recipe
+          headers:
+            ETag:
+              description: The new version of the recipe
+              schema: {type: string}
           content:
             application/json:
               schema:
@@ -798,6 +818,7 @@ paths:
                 items: {$ref: '#/components/schemas/ProductIngredientLine'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
+        '409': {description: 'If-Match is outdated, or another replacement got there first (STALE_VERSION)', content: {application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}}}
         '422': {$ref: '#/components/responses/Unprocessable'}
   /admin/customization-groups:
     get:
