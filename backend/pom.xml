@@ -17,7 +17,7 @@
 	<properties>
 		<!-- ADR-0007: Java 25 only. -->
 		<java.version>25</java.version>
-		<bouncycastle.version>1.84</bouncycastle.version>
+		<bouncycastle.version>1.87</bouncycastle.version>
 	</properties>
 
 	<dependencies>
