@@ -38,4 +38,6 @@ Format: Context / Decision / Consequences. An accepted ADR is never edited to ch
 | [0032](0032-session-bound-access-tokens.md) | Bind access tokens to their session, so logout ends them | Accepted 2026-11-22 (amended 2026-11-22) | 2026-11-22 |
 | [0033](0033-admin-write-versioning.md) | Version the records an admin edits, so an old copy cannot overwrite a newer one | Proposed | 2026-12-06 |
 | [0034](0034-cod-only-sms-disabled-operation.md) | Cash-on-delivery-only, SMS-disabled operation: SKIPPED notices | Proposed | 2026-12-06 |
+| [0035](0035-product-recipe-version.md) | Version the product recipe, carried in ETag and If-Match | Proposed | 2026-12-07 |
 | [0036](0036-cod-order-safeguards.md) | Cash-on-delivery limits and staff confirmation | Proposed | 2026-12-07 |
+| [0037](0037-mandatory-admin-totp-mfa.md) | Mandatory administrator TOTP MFA (only the 8A foundation is implemented; not enforced) | Proposed | 2026-12-08 |

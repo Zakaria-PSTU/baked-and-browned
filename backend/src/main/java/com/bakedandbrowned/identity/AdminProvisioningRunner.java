@@ -3,6 +3,7 @@ package com.bakedandbrowned.identity;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
@@ -22,11 +23,14 @@ import org.springframework.core.env.StandardEnvironment;
 import org.springframework.stereotype.Component;
 
 import com.bakedandbrowned.common.value.PhoneNumber;
+import com.bakedandbrowned.identity.mfa.AdminTotpEnrollment;
+import com.bakedandbrowned.identity.mfa.MfaHost;
+import com.bakedandbrowned.identity.mfa.PrivateSecretFile;
 import com.bakedandbrowned.identity.service.AdminProvisioningService;
 
 /**
- * Operator-run one-off command that creates an ADMIN or changes whether an account is enabled,
- * active only under the {@code provision-admin}
+ * Operator-run one-off command that creates an ADMIN, changes whether an account is enabled or
+ * enrolls an ADMIN's TOTP factor, active only under the {@code provision-admin}
  * profile. That profile starts no web server and no scheduled jobs, and the notification and
  * outbox delivery beans are left out (ADR-0024). The command refuses to run if a web server was
  * started anyway, so the profile can never serve traffic without notification delivery.
@@ -40,20 +44,26 @@ import com.bakedandbrowned.identity.service.AdminProvisioningService;
  * {@code ACCOUNT_IDENTIFIER} (phone in +880 form, or email), with {@code ACCOUNT_CHANGE_REASON}
  * (3–500 characters), authorized by {@code PROVISIONER_IDENTIFIER} and
  * {@code PROVISIONER_PASSWORD}. Either revokes all the account's sessions.</li>
+ * <li>{@code ADMIN_PROVISION_MODE=mfa-enroll-begin}, {@code mfa-enroll-confirm} or
+ * {@code mfa-enroll-cancel} (ADR-0037): the ADMIN named by {@code ACCOUNT_IDENTIFIER}, with their
+ * {@code ACCOUNT_PASSWORD}. Begin writes the new secret to {@code MFA_SECRET_OUTPUT_FILE}; confirm
+ * takes the authenticator's {@code TOTP_CODE}. Sign-in does not ask for a code yet. These three
+ * modes run only on Linux and are refused elsewhere before any password or code is read.</li>
  * </ul>
- * Passwords are read <b>only</b> from a secret file named by {@code ADMIN_PASSWORD_FILE} /
- * {@code PROVISIONER_PASSWORD_FILE} (preferred, for example a mounted container secret) or from the
- * process environment. A password found in any other configuration source (command-line
- * arguments, {@code -D} system properties, {@code spring.application.json}, configuration files) is
- * refused, because process listings, shell history or the repository would show it. Passwords are
- * never logged or put in exception messages. Any refusal fails startup, so the process exits
- * non-zero. See README, "Provisioning admins".
+ * Passwords and codes are read <b>only</b> from a secret file named by the variable plus
+ * {@code _FILE} (preferred, for example a mounted container secret) or from the process
+ * environment. One found in any other configuration source (command-line arguments, {@code -D}
+ * system properties, {@code spring.application.json}, configuration files) is refused, because
+ * process listings, shell history or the repository would show it. They are never logged or put in
+ * exception messages. Any refusal fails startup, so the process exits non-zero. See README,
+ * "Provisioning admins".
  */
 @Component
 @Profile("provision-admin")
 class AdminProvisioningRunner implements ApplicationRunner {
 
-	static final List<String> SECRETS = List.of("ADMIN_PASSWORD", "PROVISIONER_PASSWORD");
+	static final List<String> SECRETS = List.of("ADMIN_PASSWORD", "PROVISIONER_PASSWORD", "ACCOUNT_PASSWORD",
+			"TOTP_CODE");
 
 	/** Spring Boot's attached view over all property sources (ConfigurationPropertySources). */
 	private static final String ATTACHED_VIEW = "configurationProperties";
@@ -66,9 +76,12 @@ class AdminProvisioningRunner implements ApplicationRunner {
 
 	private final ApplicationContext context;
 
-	AdminProvisioningRunner(AdminProvisioningService provisioning, ConfigurableEnvironment environment,
-			ApplicationContext context) {
+	private final AdminTotpEnrollment enrollment;
+
+	AdminProvisioningRunner(AdminProvisioningService provisioning, AdminTotpEnrollment enrollment,
+			ConfigurableEnvironment environment, ApplicationContext context) {
 		this.provisioning = provisioning;
+		this.enrollment = enrollment;
 		this.environment = environment;
 		this.context = context;
 	}
@@ -81,6 +94,9 @@ class AdminProvisioningRunner implements ApplicationRunner {
 		}
 		refuseSecretsOutsideTheProcessEnvironment();
 		String mode = environment.getProperty("ADMIN_PROVISION_MODE", "first").strip().toLowerCase(Locale.ROOT);
+		if (mode.startsWith("mfa-")) {
+			MfaHost.requireSupportedPlatform();
+		}
 		switch (mode) {
 			case "first" -> {
 				UUID id = provisioning.provisionFirstAdmin(required("ADMIN_FULL_NAME"),
@@ -109,8 +125,32 @@ class AdminProvisioningRunner implements ApplicationRunner {
 				log.info("Enabled account {}; it must sign in again ({} sessions revoked)", change.accountId(),
 						change.sessionsRevoked());
 			}
-			default -> throw new IllegalStateException(
-					"ADMIN_PROVISION_MODE must be 'first', 'additional', 'disable' or 'enable'");
+			case "mfa-enroll-begin" -> {
+				AdminTotpEnrollment.Started started = enrollment.begin(required("ACCOUNT_IDENTIFIER"),
+						secret("ACCOUNT_PASSWORD"), new PrivateSecretFile(path("MFA_SECRET_OUTPUT_FILE")));
+				log.info("Began TOTP enrollment of ADMIN account {}. The secret is in the requested file: confirm before "
+						+ "{}, then delete the file", started.userId(), started.expiresAt());
+			}
+			case "mfa-enroll-confirm" -> {
+				UUID id = enrollment.confirm(required("ACCOUNT_IDENTIFIER"), secret("ACCOUNT_PASSWORD"),
+						secret("TOTP_CODE"));
+				log.info("Activated the TOTP factor of ADMIN account {}; delete the enrollment secret file", id);
+			}
+			case "mfa-enroll-cancel" -> {
+				UUID id = enrollment.cancel(required("ACCOUNT_IDENTIFIER"), secret("ACCOUNT_PASSWORD"));
+				log.info("Cancelled the pending TOTP enrollment of account {}", id);
+			}
+			default -> throw new IllegalStateException("ADMIN_PROVISION_MODE must be 'first', 'additional', 'disable', "
+					+ "'enable', 'mfa-enroll-begin', 'mfa-enroll-confirm' or 'mfa-enroll-cancel'");
+		}
+	}
+
+	private Path path(String name) {
+		try {
+			return Path.of(required(name).strip());
+		}
+		catch (InvalidPathException ex) {
+			throw new IllegalStateException(name + " is not a valid path");
 		}
 	}
 

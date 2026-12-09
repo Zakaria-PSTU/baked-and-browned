@@ -187,6 +187,73 @@ Notes:
 - Alert on and review provisioning audit events, and review the ADMIN list periodically (ADR-0024,
   "Operational access").
 
+### Administrator TOTP enrollment (foundation only)
+
+**Not a security control yet:** sign-in still needs only the password (ADR-0037, slice 8A). Do not enroll
+real administrators until enforcement ships and a rollout is authorized.
+
+These are **offline operator commands**. Whoever can run them already controls the host, the database and
+the keyring. Password attempts made through them are audited but not rate limited; protection against remote
+password guessing belongs to sign-in, not here.
+
+**MFA runs only on Linux.** Reading a keyring and the `mfa-enroll-*` modes are refused on Windows, macOS
+and any other system, before a password, code, key or secret is read or written. They are also refused on
+Linux unless the file and every directory above it are on **ext4, XFS, Btrfs, tmpfs or overlay**; a type that
+cannot be determined is refused. Nothing overrides this. Everything else, including building, running the
+application and signing in with a password, works on Windows as before.
+
+Once sign-in requires a code (slice 8B), **signing in as an administrator on a local development setup will
+need the backend to run on Linux** (a container or a Linux machine), with its keyring on that system's own
+file system, not on a mounted Windows folder.
+
+The keyring encrypts TOTP secrets. It is a secret file outside the repository, named by its absolute path in
+`APP_SECURITY_MFA_KEYRING_FILE`:
+
+```text
+active=2026-12
+key.2026-12=<output of: openssl rand -base64 32>
+```
+
+It is refused unless all of this holds (nothing is relaxed for development):
+
+- Linux and a listed file system, as above.
+- A regular file **owned by the account that runs the command**, with mode `0400` or `0600`.
+- Every directory above it belongs to that account or root and is not group- or world-writable (a sticky
+  directory such as `/tmp` is accepted).
+- No symbolic link or other special file anywhere in the path, and no `.` or `..`.
+
+Network, FUSE and Windows folders mounted into WSL or a container report other types and are refused. Secret
+mounts that present the file as a symbolic link (Kubernetes secret volumes) or owned by another account are
+refused too.
+
+Keep every older `key.<id>` line while stored factors use it. Back the keyring up separately from the
+database: without it, factors cannot be read. There is no default key, and no rotation command yet.
+
+Begin, then confirm within 10 minutes with the code the authenticator shows:
+
+```sh
+# The directory must already exist, be owned by you, be owner-only (chmod 700) and not be inside a Git
+# checkout. The same rules about links and parent directories as for the keyring apply.
+ADMIN_PROVISION_MODE=mfa-enroll-begin ACCOUNT_IDENTIFIER='+8801XXXXXXXXX' ACCOUNT_PASSWORD_FILE=/run/secrets/account_password MFA_SECRET_OUTPUT_FILE=/run/private/enrollment java -jar backend/target/backend-0.0.1-SNAPSHOT.jar --spring.profiles.active=provision-admin
+ADMIN_PROVISION_MODE=mfa-enroll-confirm ACCOUNT_IDENTIFIER='+8801XXXXXXXXX' ACCOUNT_PASSWORD_FILE=/run/secrets/account_password TOTP_CODE_FILE=/run/secrets/totp_code java -jar backend/target/backend-0.0.1-SNAPSHOT.jar --spring.profiles.active=provision-admin
+```
+
+- The secret is written once, to a file that must not exist yet. Hand it to the administrator directly,
+  type it into the authenticator by hand, and delete the file after confirming. It cannot be exported again.
+- The command succeeds only after the file is written and flushed **and** that delivery is recorded. A
+  pending enrollment without the record cannot be confirmed (`DELIVERY_NOT_FINALIZED`), also after a crash
+  or a failed cleanup: cancel it, delete any file left behind and begin again.
+- If writing the secret or recording its delivery fails, the command exits non-zero and says what is left.
+  "Its file and the pending enrollment were removed" means start again. "Cleaning up is NOT complete" means at least one was **not**
+  confirmed removed: follow the message (delete the named file by hand; run `mfa-enroll-cancel` and do not
+  confirm that enrollment). This is audited as `admin.mfa_enrollment_cleanup_failed` if the database allows.
+- `mfa-enroll-cancel` (same identifier and password) removes a pending enrollment. An active factor cannot
+  be replaced or removed by these modes; there is no reset command yet.
+- A pending enrollment allows 5 wrong codes. Ten wrong codes in a row pause the account's code checks for
+  15 minutes.
+- Passwords and codes are accepted only from `*_FILE` secret files or the process environment.
+- Outcomes are audited as `admin.mfa_*`, without passwords, codes or secrets.
+
 ## Payments port, outbox and scheduled jobs (Phase 1E)
 
 - `payment.gateway.PaymentGateway` is the provider-neutral port (ADR-0012). The only adapter so far is
