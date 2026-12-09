@@ -9,6 +9,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -27,6 +28,8 @@ import com.bakedandbrowned.common.value.PhoneNumber;
 import com.bakedandbrowned.identity.entity.RevokeReason;
 import com.bakedandbrowned.identity.entity.Role;
 import com.bakedandbrowned.identity.entity.UserAccount;
+import com.bakedandbrowned.identity.lock.IdentityLocks;
+import com.bakedandbrowned.identity.repository.AccountCredentials;
 import com.bakedandbrowned.identity.repository.RefreshTokenRepository;
 import com.bakedandbrowned.identity.repository.UserAccountRepository;
 
@@ -47,9 +50,6 @@ import com.bakedandbrowned.identity.repository.UserAccountRepository;
  */
 @Service
 public class AdminProvisioningService {
-
-	/** Arbitrary constant key for {@code pg_advisory_xact_lock}. */
-	static final long LOCK_KEY = 0x4241_4b45_4144_4d4eL;
 
 	public static final String PROVISIONED = "admin.provisioned";
 
@@ -99,6 +99,8 @@ public class AdminProvisioningService {
 
 	private final JdbcTemplate jdbc;
 
+	private final IdentityLocks locks;
+
 	private final AuditLog audit;
 
 	private final TransactionTemplate transaction;
@@ -109,13 +111,14 @@ public class AdminProvisioningService {
 	private volatile @Nullable String timingDummyHash;
 
 	public AdminProvisioningService(UserAccountRepository users, RefreshTokenRepository refreshTokens,
-			PasswordEncoder passwordEncoder, JdbcTemplate jdbc, AuditLog audit,
+			PasswordEncoder passwordEncoder, JdbcTemplate jdbc, IdentityLocks locks, AuditLog audit,
 			PlatformTransactionManager transactionManager, Clock clock) {
 		this.users = users;
 		this.refreshTokens = refreshTokens;
 		this.clock = clock;
 		this.passwordEncoder = passwordEncoder;
 		this.jdbc = jdbc;
+		this.locks = locks;
 		this.audit = audit;
 		this.transaction = new TransactionTemplate(transactionManager);
 		this.separateTransaction = new TransactionTemplate(transactionManager);
@@ -185,23 +188,25 @@ public class AdminProvisioningService {
 	}
 
 	/**
-	 * Lock order: the provisioning lock (serializes status changes, so two runs cannot together
-	 * disable the last two ADMINs), then each of the account's refresh families in a fixed order,
-	 * then the account row. A refresh takes its family lock before the token and account rows, so
-	 * the two never wait on each other in opposite orders, and a rotation in progress commits
-	 * before its family is revoked (ADR-0025).
+	 * Lock order ({@link IdentityLocks}): the provisioning lock (serializes status changes, so two
+	 * runs cannot together disable the last two ADMINs), then the accounts of the provisioner and
+	 * the target, then the target's refresh families, then rows. A sign-in or rotation in progress
+	 * commits before its session is revoked (ADR-0025), and none starts until this commits.
 	 */
 	private StatusChange applyStatus(Attempt attempt, String provisionerIdentifier, String provisionerPassword,
 			String reason) {
 		if (reason.length() < 3 || reason.length() > 500) {
 			throw new InvalidAdminInput(INVALID_REASON, "The reason must be 3-500 characters");
 		}
-		jdbc.queryForList("SELECT pg_advisory_xact_lock(?)", LOCK_KEY);
-		authorize(attempt, provisionerIdentifier, provisionerPassword);
-		UserAccount account = (attempt.phone != null ? users.findByPhone(attempt.phone.value())
-				: attempt.email != null ? users.findByEmailIgnoringCase(attempt.email) : Optional.<UserAccount>empty())
+		locks.lockProvisioning();
+		Optional<UUID> provisionerFound = findId(provisionerIdentifier);
+		Optional<UUID> targetFound = findTargetId(attempt);
+		locks.lockAccounts(Stream.concat(provisionerFound.stream(), targetFound.stream()).toList());
+		authorize(attempt, provisionerIdentifier, provisionerPassword, provisionerFound);
+		UserAccount account = findTarget(attempt)
 			.orElseThrow(() -> new ProvisioningRefused(ACCOUNT_NOT_FOUND, "No account has this phone number or email."));
 		UUID id = account.getId();
+		requireLocked(targetFound, id);
 		attempt.accountId = id;
 		attempt.accountRole = account.getRole().name();
 		boolean enable = attempt.mode == Mode.ENABLE;
@@ -219,9 +224,7 @@ public class AdminProvisioningService {
 						"This is the last enabled ADMIN; provision another before disabling it.");
 			}
 		}
-		for (UUID familyId : refreshTokens.findActiveFamilyIds(id)) {
-			AuthService.lockFamily(jdbc, familyId);
-		}
+		locks.lockFamilies(refreshTokens.findActiveFamilyIds(id));
 		jdbc.update("UPDATE users SET enabled = ? WHERE id = ?", enable, id);
 		Instant now = clock.instant();
 		int revoked = refreshTokens.revokeAllOfUser(id, now, RevokeReason.ACCOUNT_DISABLED);
@@ -299,7 +302,7 @@ public class AdminProvisioningService {
 		if (password.length() < 12 || password.length() > AuthService.MAX_PASSWORD_LENGTH) {
 			throw new InvalidAdminInput(WEAK_PASSWORD, "Admin password must be 12-128 characters");
 		}
-		jdbc.queryForList("SELECT pg_advisory_xact_lock(?)", LOCK_KEY);
+		locks.lockProvisioning();
 		if (attempt.mode == Mode.FIRST) {
 			if (users.existsByRole(Role.ADMIN)) {
 				throw new ProvisioningRefused(ADMIN_ALREADY_EXISTS,
@@ -307,7 +310,9 @@ public class AdminProvisioningService {
 			}
 		}
 		else {
-			authorize(attempt, provisionerIdentifier, provisionerPassword);
+			Optional<UUID> provisionerFound = findId(provisionerIdentifier);
+			locks.lockAccounts(provisionerFound.stream().toList());
+			authorize(attempt, provisionerIdentifier, provisionerPassword, provisionerFound);
 		}
 		if (users.existsByPhone(attempt.phone.value())
 				|| (attempt.email != null && users.existsByEmailIgnoringCase(attempt.email))) {
@@ -326,8 +331,12 @@ public class AdminProvisioningService {
 		return id;
 	}
 
-	/** Verifies the provisioner on the backend: an existing, enabled ADMIN with the right password. */
-	private void authorize(Attempt attempt, @Nullable String identifier, @Nullable String password) {
+	/**
+	 * Verifies the provisioner on the backend: an existing, enabled ADMIN with the right password.
+	 * Called with the account named by {@code identifier} already locked, which it reads afresh.
+	 */
+	private void authorize(Attempt attempt, @Nullable String identifier, @Nullable String password,
+			Optional<UUID> locked) {
 		Optional<UserAccount> account = identifier == null ? Optional.empty() : findByIdentifier(identifier.strip());
 		if (account.isEmpty()) {
 			if (password != null && password.length() <= AuthService.MAX_PASSWORD_LENGTH) {
@@ -336,6 +345,7 @@ public class AdminProvisioningService {
 			throw provisionerRejected(PROVISIONER_NOT_FOUND);
 		}
 		UserAccount provisioner = account.get();
+		requireLocked(locked, provisioner.getId());
 		attempt.claimedProvisionerId = provisioner.getId();
 		// The password is checked first, so a wrong one never reveals the account's role or status.
 		if (password == null || password.length() > AuthService.MAX_PASSWORD_LENGTH
@@ -407,6 +417,49 @@ public class AdminProvisioningService {
 			}
 		}
 		return identifier.contains("@") ? users.findByEmailIgnoringCase(identifier) : Optional.empty();
+	}
+
+	/** Which account {@code identifier} names, without loading it: only to know what to lock. */
+	private Optional<UUID> findId(@Nullable String identifier) {
+		if (identifier == null) {
+			return Optional.empty();
+		}
+		String value = identifier.strip();
+		if (value.startsWith("+")) {
+			try {
+				return users.findCredentialsByPhone(PhoneNumber.of(value).value()).map(AccountCredentials::id);
+			}
+			catch (InvalidValueException ex) {
+				return Optional.empty();
+			}
+		}
+		return value.contains("@")
+				? users.findCredentialsByEmailIgnoringCase(value).map(AccountCredentials::id)
+				: Optional.empty();
+	}
+
+	/** The status change's counterpart of {@link #findId}. */
+	private Optional<UUID> findTargetId(Attempt attempt) {
+		if (attempt.phone != null) {
+			return users.findCredentialsByPhone(attempt.phone.value()).map(AccountCredentials::id);
+		}
+		return attempt.email != null
+				? users.findCredentialsByEmailIgnoringCase(attempt.email).map(AccountCredentials::id)
+				: Optional.empty();
+	}
+
+	private Optional<UserAccount> findTarget(Attempt attempt) {
+		if (attempt.phone != null) {
+			return users.findByPhone(attempt.phone.value());
+		}
+		return attempt.email != null ? users.findByEmailIgnoringCase(attempt.email) : Optional.empty();
+	}
+
+	/** Fails the attempt if the account read under the locks is not the one that was locked. */
+	private static void requireLocked(Optional<UUID> locked, UUID read) {
+		if (!locked.equals(Optional.of(read))) {
+			throw new IllegalStateException("The account named changed while it was being locked");
+		}
 	}
 
 	private static ProvisioningRefused provisionerRejected(String code) {

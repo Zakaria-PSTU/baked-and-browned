@@ -6,8 +6,14 @@ import java.time.OffsetDateTime;
 import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 class IdentityAndAuditSchemaTests extends AbstractSchemaTest {
+
+	@Autowired
+	private PlatformTransactionManager transactionManager;
 
 	@Test
 	void phoneMustBeNormalizedBangladeshiMobile() {
@@ -98,14 +104,16 @@ class IdentityAndAuditSchemaTests extends AbstractSchemaTest {
 	}
 
 	@Test
-	void theTokenVersionMovesOnlyWhenEnabledChanges() {
-		// V16 (ADR-0031): by any path, the command or a hand-written UPDATE, and never otherwise.
+	void theTokenVersionIsUnmovedByOtherChangesAndMovesWithEnabled() {
+		// V16 (ADR-0031): by any path, the command or a hand-written UPDATE.
 		UUID id = user();
 		assertThat(version(id)).isZero();
 
-		jdbc.update("UPDATE users SET full_name = 'Renamed', role = 'ADMIN' WHERE id = ?", id);
-		jdbc.update("UPDATE users SET enabled = true WHERE id = ?", id); // unchanged value
-		assertThat(version(id)).as("no enabled change").isZero();
+		jdbc.update("UPDATE users SET full_name = 'Renamed', email = 'renamed@example.test', phone = ? WHERE id = ?",
+				phone(), id);
+		// Unchanged values.
+		jdbc.update("UPDATE users SET enabled = true, role = 'CUSTOMER', password_hash = 'hash' WHERE id = ?", id);
+		assertThat(version(id)).as("nothing security relevant changed").isZero();
 
 		jdbc.update("UPDATE users SET enabled = false WHERE id = ?", id);
 		assertThat(version(id)).isEqualTo(1);
@@ -118,6 +126,59 @@ class IdentityAndAuditSchemaTests extends AbstractSchemaTest {
 		assertThat(version(id)).isEqualTo(3);
 		// Another account is untouched.
 		assertThat(version(user())).isZero();
+	}
+
+	@Test
+	void theTokenVersionMovesWithRolePasswordAndSecurityGeneration() {
+		// V22 (ADR-0037, D5).
+		UUID id = user();
+
+		jdbc.update("UPDATE users SET role = 'ADMIN' WHERE id = ?", id);
+		assertThat(version(id)).as("promotion").isEqualTo(1);
+		jdbc.update("UPDATE users SET role = 'CUSTOMER' WHERE id = ?", id);
+		assertThat(version(id)).as("demotion").isEqualTo(2);
+		jdbc.update("UPDATE users SET password_hash = 'another' WHERE id = ?", id);
+		assertThat(version(id)).as("password").isEqualTo(3);
+		jdbc.update("UPDATE users SET security_generation = security_generation + 1 WHERE id = ?", id);
+		assertThat(version(id)).as("security generation").isEqualTo(4);
+
+		// Everything at once, with a direct assignment among it, moves it exactly once.
+		jdbc.update("""
+				UPDATE users SET enabled = false, role = 'ADMIN', password_hash = 'third',
+				                 security_generation = security_generation + 1, token_version = 100 WHERE id = ?""", id);
+		assertThat(version(id)).as("one statement").isEqualTo(5);
+		assertThat(version(user())).as("another account").isZero();
+	}
+
+	@Test
+	void theSecurityGenerationOnlyMovesForward() {
+		UUID id = user();
+		jdbc.update("UPDATE users SET security_generation = 3 WHERE id = ?", id);
+		assertThat(version(id)).isEqualTo(1);
+
+		jdbc.update("UPDATE users SET security_generation = 2 WHERE id = ?", id);
+		jdbc.update("UPDATE users SET security_generation = NULL WHERE id = ?", id);
+		jdbc.update("UPDATE users SET security_generation = -1 WHERE id = ?", id);
+
+		assertThat(jdbc.queryForObject("SELECT security_generation FROM users WHERE id = ?", Integer.class, id))
+			.isEqualTo(3);
+		assertThat(version(id)).as("an ignored value invalidates nothing").isEqualTo(1);
+	}
+
+	@Test
+	void aRolledBackChangeLeavesTheVersionAndGenerationAsTheyWere() {
+		UUID id = user();
+
+		new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+			jdbc.update("""
+					UPDATE users SET role = 'ADMIN', password_hash = 'another',
+					                 security_generation = security_generation + 1 WHERE id = ?""", id);
+			assertThat(version(id)).isEqualTo(1);
+			status.setRollbackOnly();
+		});
+
+		assertThat(version(id)).isZero();
+		assertThat(jdbc.queryForObject("SELECT security_generation FROM users WHERE id = ?", Integer.class, id)).isZero();
 	}
 
 	@Test

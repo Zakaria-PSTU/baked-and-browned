@@ -10,6 +10,12 @@ public enum RevokeReason {
 	REUSE_DETECTED,
 
 	/** The account was disabled. */
-	ACCOUNT_DISABLED
+	ACCOUNT_DISABLED,
+
+	/**
+	 * A refresh found the account's token version moved on since the family signed in: whether it is
+	 * enabled, its role, its password or its MFA security generation changed (ADR-0037, D5).
+	 */
+	SECURITY_CHANGE
 
 }

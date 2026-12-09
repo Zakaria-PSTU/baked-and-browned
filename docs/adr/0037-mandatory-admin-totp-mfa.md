@@ -6,7 +6,7 @@
 - Related: ADR-0024 (operator command), ADR-0025, ADR-0031, ADR-0032, ADR-0015 (additive migrations)
 - This record does not authorize slices 8B or 8C, a real enrollment, or a deployment.
 
-**Administrator MFA is not enforced.** Only slice 8A, the foundation, is implemented: an administrator still signs in with a password alone. See "Slice 8A as implemented".
+**Administrator MFA is not enforced.** Slice 8A, the foundation, and checkpoint 8B.1, the groundwork for enforcement, are implemented: an administrator still signs in with a password alone. See "Slice 8A as implemented" and "Checkpoint 8B.1 as implemented".
 
 ## Context and evidence
 
@@ -96,7 +96,7 @@ CI-first: targeted changed-file checks locally; full backend, frontend, spec, ca
 
 Repository sources (at pinned baseline): [AuthService](https://github.com/Zakaria-PSTU/baked-and-browned/blob/ecb407ab83296daf1c447335d09ab85ccb553cbd/backend/src/main/java/com/bakedandbrowned/identity/service/AuthService.java), [JWT converter](https://github.com/Zakaria-PSTU/baked-and-browned/blob/ecb407ab83296daf1c447335d09ab85ccb553cbd/backend/src/main/java/com/bakedandbrowned/common/security/AccountStateJwtConverter.java), [V16 trigger](https://github.com/Zakaria-PSTU/baked-and-browned/blob/ecb407ab83296daf1c447335d09ab85ccb553cbd/backend/src/main/resources/db/migration/V16__account_token_version.sql), [ADR index](https://github.com/Zakaria-PSTU/baked-and-browned/blob/ecb407ab83296daf1c447335d09ab85ccb553cbd/docs/adr/README.md), [spec checker](https://github.com/Zakaria-PSTU/baked-and-browned/blob/ecb407ab83296daf1c447335d09ab85ccb553cbd/tools/spec/check_spec.py). Standards: [RFC 6238](https://www.rfc-editor.org/rfc/rfc6238.html), [NIST SP 800-63B-4](https://pages.nist.gov/800-63-4/sp800-63b.html), [NIST SP 800-38D](https://csrc.nist.gov/pubs/sp/800/38/d/final).
 
-The design above is not a formal security certification; only slice 8A has code and tests. Exact schema, lock protocol implementation, generated response handling, filesystem ACL behavior, full test-helper inventory and production recovery ceremony require implementation verification.
+The design above is not a formal security certification; only slice 8A and checkpoint 8B.1 have code and tests. Exact schema, lock protocol implementation, generated response handling, filesystem ACL behavior, full test-helper inventory and production recovery ceremony require implementation verification.
 
 ## Slice 8A as implemented
 
@@ -129,3 +129,29 @@ Approved by the owner on 2026-12-09, within D3 (a trusted Linux operator environ
 **What Linux gives, and does not.** No account other than root or the one running the command can change what an accepted path names: replacing any component needs ownership of, or write access to, a directory above it, and such a directory fails the ancestor check. What was checked is therefore what is opened or created, although Java does it by path in separate system calls. It does not defend against root or the account itself. The file-system type is what the kernel reports for the mount: it says nothing about the storage beneath an overlay or a virtual disk. Password and code input files (`*_FILE`) are not subject to these file checks.
 
 Not in 8A, still required before launch: enforcement and session assurance (8B), the web flow (8C), key validation in the production readiness check, a rotation command and staging drill, factor reset and recovery, TOTP for privileged operator commands, and host clock-drift alerting.
+
+## Checkpoint 8B.1 as implemented
+
+Authorized by the owner as the first part of 8B, under D4–D6 and D8. No endpoint, token claim, response or web page changed, no session is created from an MFA proof, and no existing session is revoked or marked as verified.
+
+Present:
+- **V22:** `users.security_generation`, `refresh_tokens.mfa_verified_at` and `mfa_factor_generation` (both null everywhere), `admin_mfa_challenges`, and the replaced token-version trigger (`docs/database.md`).
+- **One lock protocol** (`IdentityLocks`), in the order of D6, used by login, refresh, logout and reuse revocation, admin provisioning, disable and enable, and the 8A enrollment, verification and rewrap operations.
+- **Challenge primitives** (`AdminMfaChallenges`: issue and redeem; `AdminMfaChallengeCleanup`). Nothing calls issue or redeem.
+
+Behaviour that does change, by the trigger: a role or password change, however made, now ends the account's sessions. A demoted ADMIN is refused with 401 instead of 403, so the web app signs them out rather than only removing the admin menus (ADR-0028).
+
+Choices made where this record leaves detail open:
+- **Security generation** is an integer column that only moves forward; a lower or null value written to it is ignored, as a direct `token_version` is.
+- **Revocation reason** `SECURITY_CHANGE` records a refresh refused because the version moved on, a disable followed by a re-enable included. The disable command still records `ACCOUNT_DISABLED`.
+- **Login** checks the password before taking the account lock, then re-reads the account under it and requires it to be enabled, with the same password hash and the token version the password was verified under (a stale proof gets the generic invalid-credentials refusal). Wrong guesses therefore take no lock. Operator commands check passwords under the lock.
+- **Issue** takes the token version read in the same statement as the verified password hash (`AccountCredentials.tokenVersion`), never one read afterwards, and refuses if the account's has moved, which covers a password change between the two steps. 8B.2 must pass that version through from login.
+- **A challenge** is not marked when a disable, role, password or factor change happens: the version and generation binding makes it unusable, and it is invalidated when next presented or replaced.
+- **Refusals:** an unknown token writes nothing, not even an audit record. An ended, expired or stale challenge is audited and not counted. A throttled attempt is not charged to the challenge.
+- **Retention:** challenges are deleted 24 hours after expiry, at most 1,000 in each run, every 15 minutes.
+
+Left to the rest of 8B, none of it optional:
+- sign-in and `/auth/mfa/verify` using the challenge, with their response contract and IP rate limits;
+- writing session assurance, copying it unchanged on every rotation (`RefreshToken` does not map the columns yet, so a rotation today writes null), and requiring it in the JWT converter, with the ADMIN expiry checks of D5;
+- revoking existing admin families at the cutover;
+- factor reset (which moves `security_generation` and revokes families and challenges), TOTP for operator commands, and key validation in the readiness check.

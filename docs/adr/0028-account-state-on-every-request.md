@@ -51,3 +51,7 @@
   - **A tab that makes no admin request keeps showing the menus** until its next refresh or reload (at most 15 minutes for an open page). Removing the menus before the first admin request was considered and not done.
 - **What did not change:** the API refuses admin actions at once, from the account's next request. The menus are display only and give no access.
 - **Disabled accounts.** The 401 path is unchanged: the refresh is refused and the user is signed out.
+
+## Amendment (2026-12-09, ADR-0037 checkpoint 8B.1)
+- A role change now moves the token version (ADR-0031), so a demoted ADMIN's token is refused with 401 on any request instead of acting as a CUSTOMER with 403 on `/admin/**`, and a promoted customer must sign in again. The role still comes from `users.role`.
+- The web app's response to a 403 on an admin request (the 2026-11-22 amendment) is unchanged but is no longer the usual route for a demotion: the 401 leads to a refused refresh and a sign-out.

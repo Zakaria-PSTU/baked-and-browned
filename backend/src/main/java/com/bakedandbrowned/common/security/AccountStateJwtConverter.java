@@ -19,14 +19,14 @@ import org.springframework.security.oauth2.server.resource.authentication.JwtAut
  * A token whose account no longer exists or is disabled is refused as an invalid token (401
  * {@code INVALID_TOKEN}), so the web app tries to refresh, which is refused for a disabled account
  * as well, and signs the user out. The role comes from {@code users.role}, not from the token's
- * {@code roles} claim: a demoted ADMIN acts as a CUSTOMER from their next request, and is refused
- * {@code /admin/**} (403). One primary-key lookup per request that presents a token; requests
- * without one are not looked up.
+ * {@code roles} claim. One primary-key lookup per request that presents a token; requests without
+ * one are not looked up.
  * <p>
  * The token's {@code ver} must equal the account's {@code token_version} (ADR-0031), which moves on
- * whenever the account is disabled or re-enabled. So a token issued before a disable stays refused
- * after a re-enable. A token without {@code ver}, or with anything but a non-negative whole number,
- * is refused the same way (fail closed).
+ * whenever the account is disabled or re-enabled, or its role, password or MFA security generation
+ * changes (ADR-0037, D5). So a token issued before a disable stays refused after a re-enable, and a
+ * promoted or demoted account signs in again. A token without {@code ver}, or with anything but a
+ * non-negative whole number, is refused the same way (fail closed).
  * <p>
  * The token's {@code sid} names the session (refresh family) it was issued for, and the session must
  * still be live (ADR-0032): at least one of its refresh tokens is not revoked. Logout, reuse

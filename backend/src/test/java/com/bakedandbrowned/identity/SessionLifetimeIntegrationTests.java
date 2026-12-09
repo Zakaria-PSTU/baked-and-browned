@@ -123,16 +123,20 @@ class SessionLifetimeIntegrationTests extends IdentityIntegrationTest {
 	}
 
 	@Test
-	void refreshUsesTheCurrentRoleButKeepsTheSessionEnd() throws Exception {
+	void aRoleChangeEndsTheSessionAndTheNextSignInGetsTheNewRolesLifetime() throws Exception {
+		// ADR-0037, D5: a customer session is never carried into an ADMIN one.
 		String phone = register(phone(), null);
 		Session session = login(phone, PASSWORD);
 		jdbc.update("UPDATE users SET role = 'ADMIN' WHERE phone = ?", phone);
 
 		CLOCK.advance(Duration.ofHours(1));
-		MvcResult result = mockMvc.perform(refreshRequest(session)).andExpect(status().isOk()).andReturn();
+		mockMvc.perform(refreshRequest(session)).andExpect(status().isUnauthorized());
+		assertThat(jdbc.queryForList("SELECT revoke_reason FROM refresh_tokens", String.class))
+			.containsExactly("SECURITY_CHANGE");
 
-		assertMaxAge(result, Duration.ofHours(8));
-		assertThat(familyEnds()).containsOnly(START.plus(Duration.ofDays(30)));
+		login(phone, PASSWORD);
+		assertThat(familyEnds()).containsExactlyInAnyOrder(START.plus(Duration.ofDays(30)),
+				START.plus(Duration.ofHours(13)));
 	}
 
 	// ------------------------------------------------------------------ isolation

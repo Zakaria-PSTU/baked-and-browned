@@ -11,7 +11,6 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -28,7 +27,10 @@ import com.bakedandbrowned.identity.entity.RefreshToken;
 import com.bakedandbrowned.identity.entity.RevokeReason;
 import com.bakedandbrowned.identity.entity.Role;
 import com.bakedandbrowned.identity.entity.UserAccount;
+import com.bakedandbrowned.identity.lock.IdentityLocks;
+import com.bakedandbrowned.identity.repository.AccountCredentials;
 import com.bakedandbrowned.identity.repository.RefreshTokenRepository;
+import com.bakedandbrowned.identity.repository.SessionKeys;
 import com.bakedandbrowned.identity.repository.UserAccountRepository;
 
 /**
@@ -38,11 +40,12 @@ import com.bakedandbrowned.identity.repository.UserAccountRepository;
  * <li>Login failures are one indistinguishable 401 (unknown account, wrong password, disabled
  * account), and an unknown account still costs one Argon2 verification so timing does not reveal
  * which accounts exist.</li>
- * <li>Each login starts a new refresh family. Refresh takes the family lock, locks the presented
- * token, spends it and issues its successor in the same family. Presenting a spent token again
- * revokes the whole family.</li>
- * <li>Refresh, logout and reuse revocation all take the same per-family lock first, so a
- * revocation never misses a successor that a concurrent refresh is still issuing.</li>
+ * <li>Each login starts a new refresh family. Refresh locks the presented token, spends it and
+ * issues its successor in the same family. Presenting a spent token again revokes the whole
+ * family.</li>
+ * <li>Login, refresh, logout and reuse revocation take the account's lock, and all but login then
+ * the family's, in the order of {@link IdentityLocks}. So a revocation never misses a successor
+ * that a concurrent refresh is still issuing, nor a status change a session being signed in.</li>
  * <li>Each family ends a fixed time after its login (the role's absolute lifetime). A refresh
  * extends it by the role's idle lifetime, never past that end (ADR-0025).</li>
  * </ul>
@@ -57,9 +60,6 @@ public class AuthService {
 	public static final String INVALID_REFRESH_TOKEN = "INVALID_REFRESH_TOKEN";
 
 	static final int MAX_PASSWORD_LENGTH = 128;
-
-	/** First key of the two-int {@code pg_advisory_xact_lock} used for refresh families ("RF"). */
-	static final int FAMILY_LOCK_CLASS = 0x5246;
 
 	private static final Logger log = LoggerFactory.getLogger(AuthService.class);
 
@@ -78,14 +78,14 @@ public class AuthService {
 	/** Verified against when the account does not exist, to equalize timing. */
 	private final String timingDummyHash;
 
-	private final JdbcTemplate jdbc;
+	private final IdentityLocks locks;
 
 	public AuthService(UserAccountRepository users, RefreshTokenRepository refreshTokens,
 			PasswordEncoder passwordEncoder, AccessTokenIssuer accessTokens, Clock clock,
-			SecurityProperties properties, JdbcTemplate jdbc) {
+			SecurityProperties properties, IdentityLocks locks) {
 		this.users = users;
 		this.refreshTokens = refreshTokens;
-		this.jdbc = jdbc;
+		this.locks = locks;
 		this.passwordEncoder = passwordEncoder;
 		this.accessTokens = accessTokens;
 		this.clock = clock;
@@ -111,25 +111,37 @@ public class AuthService {
 		return UserResponse.from(user);
 	}
 
+	/**
+	 * The password is checked before the account is locked, so that wrong guesses neither queue
+	 * behind each other nor hold up the owner's refreshes. Under the lock the account is read afresh:
+	 * it must still be enabled, with the password hash that was verified and the token version it was
+	 * verified under. A change in between, even one undone (a disable and re-enable, a password
+	 * changed and restored), moves the version and refuses the proof.
+	 */
 	@Transactional
 	public AuthSession login(LoginRequest request) {
-		Optional<UserAccount> account = findByIdentifier(request.identifier().strip());
+		Optional<AccountCredentials> found = findCredentials(request.identifier().strip());
 		String password = request.password();
 		boolean verified;
 		if (password.length() > MAX_PASSWORD_LENGTH) {
 			verified = false; // never hash unbounded input
 		}
-		else if (account.isPresent()) {
-			verified = passwordEncoder.matches(password, account.get().getPasswordHash());
+		else if (found.isPresent()) {
+			verified = passwordEncoder.matches(password, found.get().passwordHash());
 		}
 		else {
 			passwordEncoder.matches(password, timingDummyHash);
 			verified = false;
 		}
-		if (!verified || !account.get().isEnabled()) {
-			throw ApiException.unauthorized(INVALID_CREDENTIALS, "The phone, email or password is incorrect.");
+		if (!verified) {
+			throw invalidCredentials();
 		}
-		UserAccount user = account.get();
+		AccountCredentials credentials = found.get();
+		locks.lockAccount(credentials.id());
+		UserAccount user = users.findById(credentials.id())
+			.filter(account -> account.isEnabled() && account.getTokenVersion() == credentials.tokenVersion()
+					&& account.getPasswordHash().equals(credentials.passwordHash()))
+			.orElseThrow(AuthService::invalidCredentials);
 		Instant now = clock.instant();
 		return startSession(user, UUID.randomUUID(), now.plus(lifetime(user).absolute()), user.getTokenVersion(), now)
 			.session();
@@ -145,8 +157,9 @@ public class AuthService {
 			throw invalidRefreshToken();
 		}
 		String hash = OpaqueTokens.sha256Hex(presentedToken);
-		UUID familyId = refreshTokens.findFamilyIdByTokenHash(hash).orElseThrow(AuthService::invalidRefreshToken);
-		lockFamily(jdbc, familyId);
+		SessionKeys keys = refreshTokens.findSessionKeysByTokenHash(hash)
+			.orElseThrow(AuthService::invalidRefreshToken);
+		lockSession(keys);
 		RefreshToken token = refreshTokens.findByTokenHashForUpdate(hash).orElseThrow(AuthService::invalidRefreshToken);
 		Instant now = clock.instant();
 		if (token.isRevoked() || token.isExpiredAt(now)) {
@@ -163,10 +176,11 @@ public class AuthService {
 			refreshTokens.revokeFamily(token.getFamilyId(), now, RevokeReason.ACCOUNT_DISABLED);
 			throw invalidRefreshToken();
 		}
-		// ADR-0031: the account was disabled (and perhaps re-enabled) since this family signed in,
-		// for example by hand in the database, where nothing revoked it. Never revive it.
+		// ADR-0031, ADR-0037 D5: since this family signed in, the account was disabled (and perhaps
+		// re-enabled), or its role, password or MFA state changed, for example by hand in the
+		// database, where nothing revoked it. Never revive it.
 		if (token.getTokenVersion() != user.getTokenVersion()) {
-			refreshTokens.revokeFamily(token.getFamilyId(), now, RevokeReason.ACCOUNT_DISABLED);
+			refreshTokens.revokeFamily(token.getFamilyId(), now, RevokeReason.SECURITY_CHANGE);
 			throw invalidRefreshToken();
 		}
 		Started successor = startSession(user, token.getFamilyId(), token.getFamilyExpiresAt(),
@@ -181,21 +195,19 @@ public class AuthService {
 		if (presentedToken == null || presentedToken.isEmpty()) {
 			return;
 		}
-		refreshTokens.findFamilyIdByTokenHash(OpaqueTokens.sha256Hex(presentedToken)).ifPresent(familyId -> {
-			lockFamily(jdbc, familyId);
-			refreshTokens.revokeFamily(familyId, clock.instant(), RevokeReason.LOGOUT);
+		refreshTokens.findSessionKeysByTokenHash(OpaqueTokens.sha256Hex(presentedToken)).ifPresent(keys -> {
+			lockSession(keys);
+			refreshTokens.revokeFamily(keys.familyId(), clock.instant(), RevokeReason.LOGOUT);
 		});
 	}
 
 	/**
-	 * Serializes every operation on one refresh family for the rest of the transaction (ADR-0025).
-	 * A revocation therefore waits for a concurrent rotation to commit and then also revokes its
-	 * successor, and the family lock, always taken first, gives every caller the same lock order.
-	 * The key is the two-int form, namespaced by {@link #FAMILY_LOCK_CLASS}; a hash collision
-	 * between two families only serializes them, it never skips a lock.
+	 * Serializes every operation on one session for the rest of the transaction (ADR-0025): a
+	 * revocation waits for a concurrent rotation to commit and then also revokes its successor.
 	 */
-	static void lockFamily(JdbcTemplate jdbc, UUID familyId) {
-		jdbc.queryForList("SELECT pg_advisory_xact_lock(?, ?)", FAMILY_LOCK_CLASS, familyId.hashCode());
+	private void lockSession(SessionKeys keys) {
+		locks.lockAccount(keys.userId());
+		locks.lockFamily(keys.familyId());
 	}
 
 	/** The authenticated user; 401 if the account no longer exists or was disabled. */
@@ -236,17 +248,17 @@ public class AuthService {
 	private record Started(AuthSession session, RefreshToken refreshToken) {
 	}
 
-	private Optional<UserAccount> findByIdentifier(String identifier) {
+	private Optional<AccountCredentials> findCredentials(String identifier) {
 		if (identifier.startsWith("+")) {
 			try {
-				return users.findByPhone(PhoneNumber.of(identifier).value());
+				return users.findCredentialsByPhone(PhoneNumber.of(identifier).value());
 			}
 			catch (InvalidValueException ex) {
 				return Optional.empty();
 			}
 		}
 		if (identifier.contains("@")) {
-			return users.findByEmailIgnoringCase(identifier);
+			return users.findCredentialsByEmailIgnoringCase(identifier);
 		}
 		return Optional.empty();
 	}
@@ -260,6 +272,10 @@ public class AuthService {
 
 	private static ApiException accountExists() {
 		return ApiException.conflict(ACCOUNT_EXISTS, "An account with this phone number or email already exists.");
+	}
+
+	private static ApiException invalidCredentials() {
+		return ApiException.unauthorized(INVALID_CREDENTIALS, "The phone, email or password is incorrect.");
 	}
 
 	private static ApiException invalidRefreshToken() {

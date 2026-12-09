@@ -25,4 +25,14 @@ public interface UserAccountRepository extends JpaRepository<UserAccount, UUID> 
 
 	boolean existsByRole(Role role);
 
+	@Query("""
+			select new com.bakedandbrowned.identity.repository.AccountCredentials(u.id, u.passwordHash, u.tokenVersion)
+			from UserAccount u where u.phone = :phone""")
+	Optional<AccountCredentials> findCredentialsByPhone(@Param("phone") String phone);
+
+	@Query("""
+			select new com.bakedandbrowned.identity.repository.AccountCredentials(u.id, u.passwordHash, u.tokenVersion)
+			from UserAccount u where lower(u.email) = lower(:email)""")
+	Optional<AccountCredentials> findCredentialsByEmailIgnoringCase(@Param("email") String email);
+
 }

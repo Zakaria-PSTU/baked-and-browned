@@ -25,7 +25,7 @@ Secrets come only from the platform's secret store, never from files in the repo
 ### Database and files
 | Setting | What it is | Supplied by | If wrong | How to verify |
 |---|---|---|---|---|
-| `SPRING_DATASOURCE_URL` / `_USERNAME` / `_PASSWORD` | PostgreSQL 17 | Operator, secret store | startup fails to connect | The Flyway migrations V1–V21 apply on first start |
+| `SPRING_DATASOURCE_URL` / `_USERNAME` / `_PASSWORD` | PostgreSQL 17 | Operator, secret store | startup fails to connect | The Flyway migrations V1–V22 apply on first start |
 | `APP_PAYMENTS_PROOF_STORAGE_DIRECTORY` | Private volume for manual-payment proof files, outside any web root | Operator | refused (absolute path required) | Upload a proof, and check that it is on the volume and in the backups |
 | Backups | Database and proof volume, together | Operator | not checked | Restore once, before launch |
 
@@ -50,7 +50,7 @@ Secrets come only from the platform's secret store, never from files in the repo
 - [ ] A **second** ADMIN provisioned: whoever requests a refund can never approve it (ADR-0017).
 - [ ] Operators know how to disable an account (`ADMIN_PROVISION_MODE=disable`, ADR-0029).
 - [ ] Alerts on the `admin.*` and `account.*` audit events, and a periodic review of the ADMIN list.
-- [ ] **Launch blocker:** administrator MFA enforced (ADR-0037). Only the foundation exists: sign-in still needs the password alone. Also required: two enrolled ADMINs with verified sign-in, a keyring backed up apart from the database and kept on a Linux host's ext4, XFS, Btrfs, tmpfs or overlay file system (MFA is refused on any other platform or file system, so the production backend and operator commands must run on Linux, and so must a local backend for administrator sign-in once enforced), a key-rotation drill, and a tested recovery from the loss of every admin factor.
+- [ ] **Launch blocker:** administrator MFA enforced (ADR-0037). Only the foundation and the groundwork for enforcement (checkpoint 8B.1) exist: sign-in still needs the password alone, and no session records MFA assurance. Also required: two enrolled ADMINs with verified sign-in, a keyring backed up apart from the database and kept on a Linux host's ext4, XFS, Btrfs, tmpfs or overlay file system (MFA is refused on any other platform or file system, so the production backend and operator commands must run on Linux, and so must a local backend for administrator sign-in once enforced), a key-rotation drill, and a tested recovery from the loss of every admin factor.
 
 ## 3. Decisions still open
 - [x] ADR-0023, 0024, 0025, 0028, 0029 and 0030 Accepted (2026-11-21).

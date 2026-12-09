@@ -16,6 +16,18 @@ final class MfaPolicy {
 	/** Wrong codes one pending enrollment survives. */
 	static final int PENDING_FAILURE_LIMIT = 5;
 
+	/** How long a login challenge can be answered. V22 refuses a longer one. */
+	static final Duration CHALLENGE_TTL = Duration.ofMinutes(5);
+
+	/** Wrong codes one login challenge survives. V22 refuses a live challenge with more. */
+	static final int CHALLENGE_FAILURE_LIMIT = 5;
+
+	/** How long a challenge is kept after it has expired. */
+	static final Duration CHALLENGE_RETENTION = Duration.ofHours(24);
+
+	/** The most challenges one cleanup run removes. */
+	static final int CHALLENGE_PURGE_BATCH = 1000;
+
 	private MfaPolicy() {
 	}
 

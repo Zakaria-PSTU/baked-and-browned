@@ -27,11 +27,13 @@ public interface RefreshTokenRepository extends JpaRepository<RefreshToken, UUID
 	Optional<RefreshToken> findByTokenHashForUpdate(@Param("hash") String hash);
 
 	/**
-	 * The family of the token with this hash, without loading or locking the token, so the caller
-	 * can take the family lock before it reads the token's state.
+	 * The account and family of the token with this hash, without loading or locking the token, so
+	 * the caller can take the account and family locks before it reads the token's state.
 	 */
-	@Query("select t.familyId from RefreshToken t where t.tokenHash = :hash")
-	Optional<UUID> findFamilyIdByTokenHash(@Param("hash") String hash);
+	@Query("""
+			select new com.bakedandbrowned.identity.repository.SessionKeys(t.user.id, t.familyId)
+			from RefreshToken t where t.tokenHash = :hash""")
+	Optional<SessionKeys> findSessionKeysByTokenHash(@Param("hash") String hash);
 
 	/** Revokes every still-active token of the family; returns how many were revoked. */
 	@Modifying(flushAutomatically = true, clearAutomatically = true)
@@ -44,7 +46,7 @@ public interface RefreshTokenRepository extends JpaRepository<RefreshToken, UUID
 	/** The families with a still-active token of this user, for taking their locks (ADR-0025). */
 	@Query("""
 			select distinct t.familyId from RefreshToken t
-			where t.user.id = :userId and t.revokedAt is null order by t.familyId""")
+			where t.user.id = :userId and t.revokedAt is null""")
 	List<UUID> findActiveFamilyIds(@Param("userId") UUID userId);
 
 	/** Revokes every still-active token of the user; returns how many were revoked. */

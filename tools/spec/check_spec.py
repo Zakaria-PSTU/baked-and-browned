@@ -184,7 +184,8 @@ def check_sql(db_md: str, blocks: dict[str, str]) -> None:
                 "V14__notice_outcomes.sql", "V15__refund_requester.sql",
                 "V16__account_token_version.sql", "V17__active_session_index.sql",
                 "V18__admin_write_versions.sql", "V19__skipped_notices.sql",
-                "V20__product_recipe_version.sql", "V21__admin_mfa_foundation.sql"]
+                "V20__product_recipe_version.sql", "V21__admin_mfa_foundation.sql",
+                "V22__admin_mfa_enforcement_foundation.sql"]
     check(list(blocks) == expected, f"documented migrations in order: {list(blocks)}")
     for name, sql in blocks.items():
         try:

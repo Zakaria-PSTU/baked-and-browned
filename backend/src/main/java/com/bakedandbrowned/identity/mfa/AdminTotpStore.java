@@ -15,20 +15,21 @@ import org.springframework.stereotype.Component;
 
 import com.bakedandbrowned.common.value.InvalidValueException;
 import com.bakedandbrowned.common.value.PhoneNumber;
+import com.bakedandbrowned.identity.lock.IdentityLocks;
 
 /**
  * SQL for {@code admin_totp_factors} and {@code admin_mfa_attempt_state}, used only inside a
- * transaction. Lock order for every change: {@link #lockAccount the account's advisory lock}, then
- * its {@code users} row (shared, so it cannot be disabled or changed until commit), then its factor
- * row. No refresh-token row or family lock is touched (ADR-0037, D6).
+ * transaction. Lock order for every change: {@link #lockAccount the account's advisory lock}
+ * ({@link IdentityLocks}), then its {@code users} row (shared, so it cannot be disabled or changed
+ * until commit), then its factor row. No refresh-token row or family lock is touched (ADR-0037,
+ * D6).
  */
 @Component
 class AdminTotpStore {
 
-	/** First key of the two-int {@code pg_advisory_xact_lock} for one account's MFA state ("MF"). */
-	static final int ACCOUNT_LOCK_CLASS = 0x4D46;
+	static final int ACCOUNT_LOCK_CLASS = IdentityLocks.ACCOUNT_LOCK_CLASS;
 
-	record Account(boolean admin, boolean enabled, String passwordHash) {
+	record Account(boolean admin, boolean enabled, int tokenVersion, String passwordHash) {
 
 		@Override
 		public String toString() {
@@ -43,8 +44,11 @@ class AdminTotpStore {
 
 	private final JdbcTemplate jdbc;
 
-	AdminTotpStore(JdbcTemplate jdbc) {
+	private final IdentityLocks locks;
+
+	AdminTotpStore(JdbcTemplate jdbc, IdentityLocks locks) {
 		this.jdbc = jdbc;
+		this.locks = locks;
 	}
 
 	/** The account named by phone (+880 form) or email; a lookup only, nothing is locked. */
@@ -69,14 +73,16 @@ class AdminTotpStore {
 	}
 
 	void lockAccount(UUID userId) {
-		jdbc.queryForList("SELECT pg_advisory_xact_lock(?, ?)", ACCOUNT_LOCK_CLASS, userId.hashCode());
+		locks.lockAccount(userId);
 	}
 
 	Optional<Account> readAccountForShare(UUID userId) {
 		return jdbc
-			.query("SELECT role = 'ADMIN' AS admin, enabled, password_hash FROM users WHERE id = ? FOR SHARE",
+			.query("""
+					SELECT role = 'ADMIN' AS admin, enabled, token_version, password_hash
+					FROM users WHERE id = ? FOR SHARE""",
 					(rs, row) -> new Account(rs.getBoolean("admin"), rs.getBoolean("enabled"),
-							rs.getString("password_hash")),
+							rs.getInt("token_version"), rs.getString("password_hash")),
 					userId)
 			.stream()
 			.findFirst();
