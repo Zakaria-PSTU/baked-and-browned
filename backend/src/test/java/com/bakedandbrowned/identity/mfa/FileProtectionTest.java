@@ -1,5 +1,4 @@
 package com.bakedandbrowned.identity.mfa;
-
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -89,15 +88,37 @@ class FileProtectionTest {
 	}
 
 	// ------------------------------------------------------------------ permissions and links
-
 	@Test
-	void acceptsAKeyringOnTmpfs() throws IOException {
+	void enforcesAncestorPolicyForTmpfs() throws IOException {
 		Path shared = Path.of("/dev/shm");
-		assumeTrue(Files.isDirectory(shared) && "tmpfs".equals(Files.getFileStore(shared).type()));
+		assumeTrue(Files.isDirectory(shared)
+            && "tmpfs".equals(Files.getFileStore(shared).type()));
+
 		Path directory = Files.createTempDirectory(shared, "bb-mfa");
 		try {
-			loads(keyringIn(directory));
-			delivers(directory.resolve("enrollment"));
+			Path keyring = keyringIn(directory);
+			Path target = directory.resolve("enrollment");
+
+			String unsupported = null;
+			for (Path current = directory; current != null;
+					current = current.getParent()) {
+				String type = Files.getFileStore(current).type();
+				if (!List.of("ext4", "xfs", "btrfs", "tmpfs", "overlay")
+						.contains(type)) {
+					unsupported = type;
+					break;
+				}
+			}
+
+			if (unsupported == null) {
+				loads(keyring);
+				delivers(target);
+			}
+			else {
+				String reason = "unsupported file system (" + unsupported + ")";
+				refused(keyring, reason);
+				deliveryRefused(target, reason);
+			}
 		}
 		finally {
 			Files.deleteIfExists(directory.resolve("keyring"));

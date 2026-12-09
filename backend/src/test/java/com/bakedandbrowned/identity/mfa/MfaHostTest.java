@@ -54,7 +54,7 @@ class MfaHostTest {
 
 	@ParameterizedTest
 	@ValueSource(strings = { "NTFS", "apfs", "hfs", "nfs", "nfs4", "cifs", "9p", "fuse.sshfs", "virtiofs", "vfat",
-			"exfat", "ext2", "ramfs", "proc", "EXT4", "" })
+			"exfat", "ext2", "ramfs", "proc", "devtmpfs", "EXT4", "" })
 	void refusesAnUnlistedFileSystem(String type) {
 		MfaHost host = new MfaHost("Linux", path -> type);
 
