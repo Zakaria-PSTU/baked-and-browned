@@ -126,7 +126,8 @@ class AdminProvisioningCommandIntegrationTests extends IdentityIntegrationTest {
 		assertThatThrownBy(() -> command(Map.of("ADMIN_PROVISION_MODE", "promote", "ADMIN_FULL_NAME", "Second Admin",
 				"ADMIN_PHONE", "+8801711000202", "ADMIN_PASSWORD", SECOND_PASSWORD)))
 			.isInstanceOf(IllegalStateException.class)
-			.hasMessage("ADMIN_PROVISION_MODE must be 'first', 'additional', 'disable' or 'enable'");
+			.hasMessage("ADMIN_PROVISION_MODE must be 'first', 'additional', 'disable', 'enable', "
+					+ "'mfa-enroll-begin', 'mfa-enroll-confirm' or 'mfa-enroll-cancel'");
 
 		assertThat(jdbc.queryForObject("SELECT count(*) FROM users WHERE role = 'ADMIN'", Integer.class)).isEqualTo(1);
 		assertThat(jdbc.queryForList("SELECT reason FROM audit_events WHERE action = ? ORDER BY created_at",
