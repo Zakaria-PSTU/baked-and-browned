@@ -77,8 +77,8 @@ class AdminProvisioningCommandIntegrationTests extends IdentityIntegrationTest {
 				String.class, AdminProvisioningService.PROVISIONED))
 			.containsExactly("SYSTEM", "ADMIN");
 		// The second admin signs in with the password read from the file (trailing newline removed).
-		assertThat(login("+8801711000202", SECOND_PASSWORD).body().get("user").get("role").asString())
-			.isEqualTo("ADMIN");
+		assertThat(loginWithoutSession("+8801711000202", SECOND_PASSWORD, 403).get("code").asString())
+			.isEqualTo("MFA_ENROLLMENT_REQUIRED");
 		assertThat(output.getAll()).contains("Provisioned an additional ADMIN account")
 			.doesNotContain(FIRST_PASSWORD, SECOND_PASSWORD);
 	}

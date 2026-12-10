@@ -33,6 +33,7 @@ public class MfaAudit {
 			VERIFICATION_SUCCEEDED = "admin.mfa_verification_succeeded",
 			VERIFICATION_REFUSED = "admin.mfa_verification_refused", FACTOR_REWRAPPED = "admin.mfa_factor_rewrapped",
 			CHALLENGE_ISSUED = "admin.mfa_challenge_issued", CHALLENGE_REFUSED = "admin.mfa_challenge_refused",
+			SESSION_STARTED = "admin.mfa_session_started",
 			OPERATION_FAILED = "admin.mfa_operation_failed";
 
 	private static final Logger log = LoggerFactory.getLogger(MfaAudit.class);
@@ -52,6 +53,15 @@ public class MfaAudit {
 		Map<String, Object> details = new LinkedHashMap<>(extra);
 		details.put("processAccount", System.getProperty("user.name", "unknown"));
 		audit.system(action, "USER", userId, reason, details);
+	}
+
+	/**
+	 * An administrator session opened by an accepted code, in the caller's transaction so it commits
+	 * or rolls back with the session itself.
+	 */
+	public void recordSessionStarted(UUID userId, UUID familyId, UUID factorGeneration) {
+		record(SESSION_STARTED, userId, null,
+				Map.of("family", familyId.toString(), "generation", factorGeneration.toString()));
 	}
 
 	/**

@@ -116,7 +116,8 @@ class AdminProvisioningIntegrationTests extends IdentityIntegrationTest {
 		assertThat(row).containsEntry("actor_type", "ADMIN").containsEntry("actor_user_id", first);
 		assertThat((String) row.get("details")).contains("\"mode\": \"ADDITIONAL\"", "\"outcome\": \"SUCCEEDED\"",
 				"\"provisionedBy\": \"" + first + "\"");
-		assertThat(login(phone, NEW_PASSWORD).body().get("user").get("role").asString()).isEqualTo("ADMIN");
+		// The new password works: it gets as far as asking for an authenticator, which an operator enrolls.
+		assertThat(loginWithoutSession(phone, NEW_PASSWORD, 403).get("code").asString()).isEqualTo("MFA_ENROLLMENT_REQUIRED");
 	}
 
 	@Test

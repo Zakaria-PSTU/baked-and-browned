@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Baked & Browned API
-  version: 1.11.0
+  version: 1.12.0
   description: |
     MVP contract for an online bakery in Dhaka. Prices are server-calculated.
     JWT bearer authentication protects customer/admin endpoints. Refresh token
@@ -58,6 +58,27 @@ info:
     skipped today. No existing operation, field or required request property
     changed.
 
+    v1.12 (ADR-0037, D8): additive in its schema, a deliberate behavior change
+    for administrator clients. Nothing a customer uses changed: a customer's
+    `login` is still 200 with the same AuthResponse and cookies. For an
+    administrator, a client written against 1.11 breaks: `login` no longer
+    opens a session. It answers 202 with an MfaChallengeResponse (no token, no
+    cookie) for an administrator with an active authenticator, and 403
+    MFA_ENROLLMENT_REQUIRED for one without. The new `verifyMfa` takes the
+    challenge and the six-digit code and, once, answers 200 with the same
+    AuthResponse and cookies as before; only that session carries MFA
+    assurance. An administrator's access token never outlives its session or
+    fifteen minutes, `expiresIn` states the lifetime it really has, and the
+    token is refused from the instant it expires (a customer's token keeps the
+    server's 60-second clock-skew tolerance). Every authenticated request from
+    an administrator also requires that the session was opened by a code, so a
+    token or session from before this version is refused. Administrator
+    clients must be upgraded with the server; no mixed old and new
+    deployment may serve administrators. Both new or changed operations take
+    only a JSON body and no query parameters, and refuse a browser `Origin`
+    that is not allowed (403 CSRF_REJECTED); a client with no `Origin` header,
+    such as a script, is accepted. Their responses are not cacheable.
+
     Conventions: money is BDT, serialized with exactly two decimals and
     computed only by the server. Dates (`format: date`) are Asia/Dhaka
     calendar dates. All `/admin/**` operations require the ADMIN role
@@ -109,8 +130,51 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/AuthResponse'}
+        '202':
+          description: An administrator's password was correct. No access token and no cookie yet; answer the challenge at verifyMfa.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MfaChallengeResponse'}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '403':
+          description: |
+            MFA_ENROLLMENT_REQUIRED, the administrator has no active authenticator and an operator must
+            enroll one; or CSRF_REJECTED, the request came from an origin that is not allowed.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
+  /auth/mfa/verify:
+    post:
+      tags: [Auth]
+      summary: Answer an administrator's challenge with a one-time code; response sets HttpOnly refresh cookie
+      operationId: verifyMfa
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/MfaVerifyRequest'}
+      responses:
+        '200':
+          description: Access token and user. Also sets the refresh cookie and a readable XSRF-TOKEN cookie. The challenge is spent.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AuthResponse'}
+        '401':
+          description: |
+            INVALID_MFA_PROOF for every refusal alike: unknown, wrong, replayed, expired, spent, exhausted
+            or stale. The response never says which.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '422': {$ref: '#/components/responses/Unprocessable'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503':
+          description: MFA_UNAVAILABLE, the server cannot check codes at the moment. Nothing was spent.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
   /auth/refresh:
     post:
       tags: [Auth]
@@ -1601,8 +1665,22 @@ components:
       properties:
         accessToken: {type: string}
         tokenType: {type: string, enum: [Bearer]}
-        expiresIn: {type: integer, description: Seconds}
+        expiresIn: {type: integer, description: 'Seconds the access token really lives (an administrator''s is at most 900 and never past the end of the session)'}
         user: {$ref: '#/components/schemas/User'}
+    MfaChallengeResponse:
+      type: object
+      description: HTTP 202 from login. Distinguished from AuthResponse by `mfaRequired`, which is always true.
+      required: [mfaRequired, challengeToken, expiresIn]
+      properties:
+        mfaRequired: {type: boolean, enum: [true]}
+        challengeToken: {type: string, description: 'Returned once; single use; send it to verifyMfa'}
+        expiresIn: {type: integer, description: Seconds the challenge can still be answered (at most 300)}
+    MfaVerifyRequest:
+      type: object
+      required: [challengeToken, code]
+      properties:
+        challengeToken: {type: string, minLength: 1, maxLength: 128}
+        code: {type: string, pattern: '^[0-9]{6}$', description: The authenticator's six-digit code}
     Category:
       type: object
       required: [id, name, slug]

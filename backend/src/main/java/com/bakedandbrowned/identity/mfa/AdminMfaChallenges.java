@@ -15,7 +15,7 @@ import com.bakedandbrowned.identity.service.OpaqueTokens;
 
 /**
  * The login challenge of ADR-0037, D4: proof that an ADMIN's password was verified, to be answered
- * once with a one-time code. Nothing calls this yet, and it creates no session.
+ * once with a one-time code. It creates no session itself: {@code AuthService} does, in the same transaction, for an accepted proof.
  * <ul>
  * <li>The token is returned once; only its SHA-256 hash is stored.</li>
  * <li>It lasts five minutes, survives at most five wrong codes, and an account has one live
@@ -94,7 +94,13 @@ public class AdminMfaChallenges {
 
 	}
 
-	/** What an accepted challenge proved, for the session that is to be opened with it. */
+	/**
+	 * What an accepted challenge proved, for the session that is to be opened with it.
+	 *
+	 * @param verifiedAt the instant the code was evaluated at, after the keyring was loaded and under the
+	 * account's lock: the challenge was unexpired then, and the time step, the replay counter, the
+	 * challenge's consumption and the session's assurance all carry this same instant
+	 */
 	public record Proof(UUID userId, UUID factorGeneration, int tokenVersion, Instant verifiedAt) {
 	}
 
@@ -208,6 +214,8 @@ public class AdminMfaChallenges {
 		if (challenge.ended()) {
 			return refused(userId, RedemptionStatus.ENDED);
 		}
+		// An early refusal only: it spares the keyring load for a challenge that is already over. It is
+		// not authoritative, because loading the keyring can take long; the verifier judges the end again.
 		Instant now = clock.instant();
 		if (!challenge.expiresAt().isAfter(now)) {
 			return refused(userId, RedemptionStatus.EXPIRED);
@@ -219,23 +227,28 @@ public class AdminMfaChallenges {
 			return refused(userId, RedemptionStatus.STALE);
 		}
 		// The verifier counts, audits and throttles; the account lock keeps what was just checked true.
-		AdminTotpVerifier.Verification verification = verifier.verify(userId, code);
+		// It also judges the challenge's end, at the one instant at which it evaluates the code: that
+		// instant is the proof's time, the time step's, the consumption's and the session's.
+		AdminTotpVerifier.Verification verification = verifier.verify(userId, code, challenge.expiresAt());
+		Instant evaluatedAt = verification.evaluatedAt();
 		return switch (verification.status()) {
 			case ACCEPTED -> {
-				requireOne(challenges.consume(challenge.id(), now));
+				Instant provenAt = Objects.requireNonNull(evaluatedAt);
+				requireOne(challenges.consume(challenge.id(), provenAt));
 				yield new Redemption(RedemptionStatus.ACCEPTED,
-						new Proof(userId, challenge.factorGeneration(), challenge.tokenVersion(), now), null);
+						new Proof(userId, challenge.factorGeneration(), challenge.tokenVersion(), provenAt), null);
 			}
-			case INVALID_CODE -> failed(challenge, now, RedemptionStatus.INVALID_CODE);
-			case REPLAYED -> failed(challenge, now, RedemptionStatus.REPLAYED);
+			case EXPIRED -> refused(userId, RedemptionStatus.EXPIRED);
+			case INVALID_CODE -> failed(challenge, Objects.requireNonNull(evaluatedAt), RedemptionStatus.INVALID_CODE);
+			case REPLAYED -> failed(challenge, Objects.requireNonNull(evaluatedAt), RedemptionStatus.REPLAYED);
 			case THROTTLED -> new Redemption(RedemptionStatus.THROTTLED, null, verification.retryAt());
 			case NOT_ENROLLED, NOT_ELIGIBLE ->
 				throw new IllegalStateException("The account changed while it was locked");
 		};
 	}
 
-	private Redemption failed(AdminMfaChallengeStore.Challenge challenge, Instant now, RedemptionStatus status) {
-		requireOne(challenges.countFailure(challenge.id(), now));
+	private Redemption failed(AdminMfaChallengeStore.Challenge challenge, Instant at, RedemptionStatus status) {
+		requireOne(challenges.countFailure(challenge.id(), at));
 		return Redemption.refused(status);
 	}
 

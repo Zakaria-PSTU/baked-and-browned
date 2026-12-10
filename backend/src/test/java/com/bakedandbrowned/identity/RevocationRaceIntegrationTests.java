@@ -19,6 +19,7 @@ import com.bakedandbrowned.common.value.PhoneNumber;
 import com.bakedandbrowned.common.web.ApiException;
 import com.bakedandbrowned.identity.service.AdminProvisioningService;
 import com.bakedandbrowned.identity.service.AuthService;
+import com.bakedandbrowned.identity.service.AuthSession;
 
 /**
  * Regression tests for NEW-1 (ADR-0025, part 1): a completed session revocation leaves no usable
@@ -162,7 +163,7 @@ class RevocationRaceIntegrationTests extends IdentityIntegrationTest {
 		delayInsertsOfRefreshTokens();
 
 		List<Future<String>> outcomes = race(() -> {
-			var signedIn = auth.login(new com.bakedandbrowned.identity.dto.LoginRequest(phone, PASSWORD));
+			var signedIn = (AuthSession) auth.login(new com.bakedandbrowned.identity.dto.LoginRequest(phone, PASSWORD));
 			return signedIn.refreshToken() + " " + signedIn.response().accessToken();
 		}, () -> {
 			provisioning.disableAccount("+8801711000302", ADMIN_PASSWORD, phone, "Phone reported stolen");
@@ -180,7 +181,7 @@ class RevocationRaceIntegrationTests extends IdentityIntegrationTest {
 		assertThat(attempt(() -> auth.refresh(racing[0]))).as("the racing session after re-enabling").isEqualTo("401");
 		assertThat(liveTokens()).as("live refresh tokens once the racing session was presented").isZero();
 		// A sign-in after the re-enable works.
-		assertThat(ordersStatus(auth.login(new com.bakedandbrowned.identity.dto.LoginRequest(phone, PASSWORD))
+		assertThat(ordersStatus(((AuthSession) auth.login(new com.bakedandbrowned.identity.dto.LoginRequest(phone, PASSWORD)))
 			.response()
 			.accessToken())).isEqualTo(200);
 	}

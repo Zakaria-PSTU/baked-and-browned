@@ -14,8 +14,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Checks a one-time code against an account's ACTIVE factor, with the replay counter and the
- * durable attempt limit every path shares (ADR-0037). Nothing calls this yet: sign-in and operator
- * commands start using it in slice 8B. The caller must already have verified the password.
+ * durable attempt limit every path shares (ADR-0037). Sign-in ({@code AdminMfaChallenges}) and the operator
+ * commands use it. The caller must already have verified the password.
  * <p>
  * A refusal is a returned {@link Verification}, not an exception, so the counted failure and its
  * audit record commit. An exception means nothing was accepted or counted.
@@ -51,18 +51,32 @@ public class AdminTotpVerifier {
 		NOT_ENROLLED,
 
 		/** Not an enabled ADMIN. */
-		NOT_ELIGIBLE
+		NOT_ELIGIBLE,
+
+		/**
+		 * Only when the caller named a deadline ({@link #verify(UUID, String, Instant)}): the proof was
+		 * evaluated at or after it. The code was not looked at and nothing was counted, consumed or audited.
+		 */
+		EXPIRED
 
 	}
 
 	/**
 	 * @param generation the factor that accepted the code, only when accepted
 	 * @param retryAt when the pause ends, only when throttled
+	 * @param evaluatedAt the one instant this verification judged the proof at: the pause, the deadline,
+	 * the time step and the replay counter all used it. Set when the account was evaluated at all,
+	 * that is for every status except {@code NOT_ELIGIBLE}.
 	 */
-	public record Verification(Status status, @Nullable UUID generation, @Nullable Instant retryAt) {
+	public record Verification(Status status, @Nullable UUID generation, @Nullable Instant retryAt,
+			@Nullable Instant evaluatedAt) {
 
 		private static Verification refused(Status status) {
-			return new Verification(status, null, null);
+			return new Verification(status, null, null, null);
+		}
+
+		private static Verification refused(Status status, Instant evaluatedAt) {
+			return new Verification(status, null, null, evaluatedAt);
 		}
 
 	}
@@ -90,8 +104,20 @@ public class AdminTotpVerifier {
 	}
 
 	public Verification verify(UUID userId, String code) {
+		return verify(userId, code, null);
+	}
+
+	/**
+	 * As {@link #verify(UUID, String)}, for a proof that is only good before {@code validUntil} (a
+	 * sign-in challenge's end). The deadline is judged at {@link Verification#evaluatedAt()}, which is
+	 * read once the keyring is loaded and the account locked, and right before the code is evaluated:
+	 * a keyring that took long to load cannot let an expired proof through. A proof evaluated at or
+	 * after the deadline is {@link Status#EXPIRED}: its code is not looked at, so no time step is
+	 * used up and no failure is counted. {@code null} means no deadline.
+	 */
+	public Verification verify(UUID userId, String code, @Nullable Instant validUntil) {
 		try {
-			return Objects.requireNonNull(transaction.execute(status -> check(userId, code)));
+			return Objects.requireNonNull(transaction.execute(status -> check(userId, code, validUntil)));
 		}
 		catch (RuntimeException ex) {
 			audit.recordFailure("verification", userId, ex);
@@ -99,7 +125,7 @@ public class AdminTotpVerifier {
 		}
 	}
 
-	private Verification check(UUID userId, String code) {
+	private Verification check(UUID userId, String code, @Nullable Instant validUntil) {
 		MfaKeyring keyring = keyrings.load();
 		store.lockAccount(userId);
 		boolean eligible = store.readAccountForShare(userId)
@@ -108,14 +134,18 @@ public class AdminTotpVerifier {
 		if (!eligible) {
 			return refused(userId, Verification.refused(Status.NOT_ELIGIBLE));
 		}
+		// The authoritative instant: after the (possibly slow) keyring load and under the account's lock.
 		Instant now = clock.instant();
+		if (validUntil != null && !now.isBefore(validUntil)) {
+			return Verification.refused(Status.EXPIRED, now); // the caller records why; nothing here was counted
+		}
 		var pausedUntil = store.pausedUntil(userId, now);
 		if (pausedUntil.isPresent()) {
-			return refused(userId, new Verification(Status.THROTTLED, null, pausedUntil.get()));
+			return refused(userId, new Verification(Status.THROTTLED, null, pausedUntil.get(), now));
 		}
 		var factor = store.readFactorForUpdate(userId).filter(AdminTotpStore.Factor::active).orElse(null);
 		if (factor == null) {
-			return refused(userId, Verification.refused(Status.NOT_ENROLLED));
+			return refused(userId, Verification.refused(Status.NOT_ENROLLED, now));
 		}
 		byte[] secret = cipher.open(keyring, userId, factor.generation(), factor.secret());
 		Totp.Match match;
@@ -130,11 +160,11 @@ public class AdminTotpVerifier {
 			store.clearFailures(userId);
 			audit.record(MfaAudit.VERIFICATION_SUCCEEDED, userId, null,
 					Map.of("generation", factor.generation().toString()));
-			return new Verification(Status.ACCEPTED, factor.generation(), null);
+			return new Verification(Status.ACCEPTED, factor.generation(), null, now);
 		}
 		store.countFailure(userId, now);
-		return refused(userId, Verification
-			.refused(match.outcome() == Totp.Outcome.INVALID ? Status.INVALID_CODE : Status.REPLAYED));
+		return refused(userId, Verification.refused(
+				match.outcome() == Totp.Outcome.INVALID ? Status.INVALID_CODE : Status.REPLAYED, now));
 	}
 
 	private Verification refused(UUID userId, Verification verification) {

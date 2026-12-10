@@ -97,6 +97,18 @@ class AdminTotpStore {
 			.findFirst();
 	}
 
+	/**
+	 * The generation of the account's ACTIVE factor, read without locking it: every change to a
+	 * factor holds the account's advisory lock, which the caller holds too.
+	 */
+	Optional<UUID> activeGeneration(UUID userId) {
+		return jdbc
+			.queryForList("SELECT generation FROM admin_totp_factors WHERE user_id = ? AND state = 'ACTIVE'",
+					UUID.class, userId)
+			.stream()
+			.findFirst();
+	}
+
 	List<UUID> userIdsWithFactor() {
 		return jdbc.queryForList("SELECT user_id FROM admin_totp_factors ORDER BY user_id", UUID.class);
 	}

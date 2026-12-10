@@ -20,6 +20,7 @@ import org.springframework.security.oauth2.jwt.JwtEncoder;
 import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
 import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
 
+import com.bakedandbrowned.AdminSessions;
 import com.bakedandbrowned.common.security.JwtSigningKey;
 import com.bakedandbrowned.common.value.PhoneNumber;
 import com.bakedandbrowned.identity.service.AdminProvisioningService;
@@ -64,7 +65,9 @@ class AccessControlIntegrationTests extends IdentityIntegrationTest {
 
 		String adminPhone = phone();
 		adminProvisioning.provisionFirstAdmin("Store Admin", PhoneNumber.of(adminPhone), null, PASSWORD);
-		Session admin = login(adminPhone, PASSWORD);
+		// A correct password opens no administrator session: only an accepted code does (ADR-0037).
+		loginWithoutSession(adminPhone, PASSWORD, 403);
+		Session admin = signedInAdmin(adminPhone);
 		mockMvc.perform(get("/api/v1/admin/orders").header(HttpHeaders.AUTHORIZATION, admin.bearer()))
 			.andExpect(status().isOk());
 	}
@@ -101,10 +104,11 @@ class AccessControlIntegrationTests extends IdentityIntegrationTest {
 		UUID adminId = jdbc.queryForObject("""
 				INSERT INTO users (full_name, phone, password_hash, role)
 				VALUES ('Token Admin', ?, 'unused', 'ADMIN') RETURNING id""", UUID.class, phone());
+		UUID generation = AdminSessions.activeFactor(jdbc, adminId);
 		mockMvc.perform(get("/api/v1/admin/orders")
 			.header(HttpHeaders.AUTHORIZATION, "Bearer " + encode(jwtEncoder,
-					valid(now).subject(adminId.toString()).claim("roles", List.of("ADMIN"))
-						.claim("sid", liveSession(adminId).toString()))))
+					AdminSessions.withAssurance(valid(now).subject(adminId.toString()).claim("roles", List.of("ADMIN"))
+						.claim("sid", AdminSessions.session(jdbc, adminId, 0, generation).toString()), generation))))
 			.andExpect(status().isOk());
 	}
 
@@ -115,10 +119,12 @@ class AccessControlIntegrationTests extends IdentityIntegrationTest {
 				INSERT INTO users (full_name, phone, password_hash, role)
 				VALUES ('Version Admin', ?, 'unused', 'ADMIN') RETURNING id""", UUID.class, phone());
 		Instant now = Instant.now();
-		UUID adminSession = liveSession(adminId);
+		UUID generation = AdminSessions.activeFactor(jdbc, adminId);
+		UUID adminSession = AdminSessions.session(jdbc, adminId, 0, generation);
 		java.util.function.Function<JwtClaimsSet.Builder, String> asAdmin = claims -> "Bearer "
-				+ encode(jwtEncoder, claims.subject(adminId.toString()).claim("roles", List.of("ADMIN"))
-					.claim("sid", adminSession.toString()));
+				+ encode(jwtEncoder, AdminSessions.withAssurance(claims.subject(adminId.toString())
+					.claim("roles", List.of("ADMIN"))
+					.claim("sid", adminSession.toString()), generation));
 
 		for (JwtClaimsSet.Builder bad : List.of(valid(now).claims(c -> c.remove("ver")), valid(now).claim("ver", "0"),
 				valid(now).claim("ver", -1), valid(now).claim("ver", 0.5), valid(now).claim("ver", true),
@@ -158,16 +164,6 @@ class AccessControlIntegrationTests extends IdentityIntegrationTest {
 		return result -> org.assertj.core.api.Assertions.assertThat(result.getResponse().getStatus())
 			.as("%s must not be blocked by security", result.getRequest().getRequestURI())
 			.isNotIn(401, 403);
-	}
-
-	/** A live session (refresh family) for the user, so that a hand-built token's "sid" is honoured (ADR-0032). */
-	private UUID liveSession(UUID userId) {
-		UUID family = UUID.randomUUID();
-		jdbc.update("""
-				INSERT INTO refresh_tokens (user_id, token_hash, expires_at, family_id, family_expires_at)
-				VALUES (?, ?, now() + interval '1 day', ?, now() + interval '1 day')""", userId,
-				(UUID.randomUUID().toString() + UUID.randomUUID()).replace("-", ""), family);
-		return family;
 	}
 
 	private static JwtClaimsSet.Builder valid(Instant now) {

@@ -2,6 +2,8 @@ package com.bakedandbrowned.common.security;
 
 import static org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher.pathPattern;
 
+import java.time.Clock;
+
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -17,6 +19,7 @@ import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.util.matcher.OrRequestMatcher;
 import org.springframework.security.web.util.matcher.RequestMatcher;
 
+
 /**
  * Default deny. Only the contract's public operations are {@code permitAll}; {@code /admin/**}
  * requires ADMIN here and again at method level ({@code @PreAuthorize} on admin controllers).
@@ -28,21 +31,27 @@ import org.springframework.security.web.util.matcher.RequestMatcher;
  * <p>
  * Each request with a valid access token is checked against the account as it is now
  * ({@link AccountStateJwtConverter}, ADR-0028): disabled or missing accounts get 401, and the role
- * comes from the database, not the token.
+ * comes from the database, not the token. For a current ADMIN the check also covers the MFA
+ * assurance of the session (ADR-0037, D5), on every endpoint, not just {@code /admin/**}.
  */
 @Configuration(proxyBeanMethods = false)
 @EnableMethodSecurity
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
 public class SecurityConfig {
 
-	/** Public auth operations. A stale bearer header sent to them is ignored, not rejected. */
+	/**
+	 * Public auth operations, matched exactly (Spring Framework 7 has no optional trailing slash, so
+	 * {@code /auth/login/} is neither public nor mapped). A stale bearer header sent to them is
+	 * ignored, not rejected.
+	 */
 	private static final RequestMatcher PUBLIC_AUTH = new OrRequestMatcher(
 			pathPattern(HttpMethod.POST, "/api/v1/auth/register"), pathPattern(HttpMethod.POST, "/api/v1/auth/login"),
+			pathPattern(HttpMethod.POST, "/api/v1/auth/mfa/verify"),
 			pathPattern(HttpMethod.POST, "/api/v1/auth/refresh"), pathPattern(HttpMethod.POST, "/api/v1/auth/logout"));
 
 	@Bean
-	SecurityFilterChain apiSecurity(HttpSecurity http, SecurityProblemHandler problems, JdbcTemplate jdbc)
-			throws Exception {
+	SecurityFilterChain apiSecurity(HttpSecurity http, SecurityProblemHandler problems, JdbcTemplate jdbc,
+			Clock clock) throws Exception {
 		http.csrf(AbstractHttpConfigurer::disable)
 			.httpBasic(AbstractHttpConfigurer::disable)
 			.formLogin(AbstractHttpConfigurer::disable)
@@ -74,7 +83,7 @@ public class SecurityConfig {
 				.anyRequest()
 				.authenticated())
 			.oauth2ResourceServer(resource -> resource
-				.jwt(jwt -> jwt.jwtAuthenticationConverter(new AccountStateJwtConverter(jdbc)))
+				.jwt(jwt -> jwt.jwtAuthenticationConverter(new AccountStateJwtConverter(jdbc, clock)))
 				.bearerTokenResolver(bearerTokenResolver())
 				.authenticationEntryPoint(problems)
 				.accessDeniedHandler(problems))

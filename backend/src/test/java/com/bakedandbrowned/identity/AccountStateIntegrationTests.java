@@ -121,7 +121,9 @@ class AccountStateIntegrationTests extends IdentityIntegrationTest {
 		jdbc.update("UPDATE users SET role = 'ADMIN' WHERE phone = ?", phone);
 		refusedEverywhere(session, "/api/v1/admin/orders", "/api/v1/orders");
 
-		as(login(phone, PASSWORD), "/api/v1/admin/orders").andExpect(status().isOk());
+		// The new role needs a new sign-in, and for an administrator that now takes a one-time code.
+		loginWithoutSession(phone, PASSWORD, 403);
+		as(signedInAdmin(phone), "/api/v1/admin/orders").andExpect(status().isOk());
 	}
 
 	@Test
@@ -150,7 +152,7 @@ class AccountStateIntegrationTests extends IdentityIntegrationTest {
 	/** A signed-in ADMIN: a registered customer promoted before logging in. */
 	private Session adminSession(String phone) throws Exception {
 		jdbc.update("UPDATE users SET role = 'ADMIN' WHERE phone = ?", phone);
-		return login(phone, PASSWORD);
+		return signedInAdmin(phone);
 	}
 
 	private ResultActions as(Session session, String path) throws Exception {

@@ -74,6 +74,10 @@ class IdentityLockOrderIntegrationTests extends IdentityIntegrationTest {
 				// The account really was disabled or its password replaced: a fresh sign-in is refused too.
 				assertThat(outcome(() -> auth.login(new LoginRequest(phone, PASSWORD)))).isEqualTo("401");
 			}
+			else if (change.get(0).contains("role = 'ADMIN'")) {
+				// The promoted account is an administrator with no authenticator: its password gets no session.
+				assertThat(outcome(() -> auth.login(new LoginRequest(phone, PASSWORD)))).isEqualTo("API 403");
+			}
 			else {
 				assertThat(auth.login(new LoginRequest(phone, PASSWORD))).as("%s: a fresh sign-in", change)
 					.isInstanceOf(AuthSession.class);

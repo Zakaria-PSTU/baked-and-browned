@@ -6,7 +6,7 @@ export interface AuthResponse {
   accessToken: string;
 
   /**
-   * Seconds
+   * Seconds the access token really lives (an administrator's is at most 900 and never past the end of the session)
    */
   expiresIn: number;
   tokenType: 'Bearer';

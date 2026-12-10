@@ -40,4 +40,4 @@ Format: Context / Decision / Consequences. An accepted ADR is never edited to ch
 | [0034](0034-cod-only-sms-disabled-operation.md) | Cash-on-delivery-only, SMS-disabled operation: SKIPPED notices | Proposed | 2026-12-06 |
 | [0035](0035-product-recipe-version.md) | Version the product recipe, carried in ETag and If-Match | Proposed | 2026-12-07 |
 | [0036](0036-cod-order-safeguards.md) | Cash-on-delivery limits and staff confirmation | Proposed | 2026-12-07 |
-| [0037](0037-mandatory-admin-totp-mfa.md) | Mandatory administrator TOTP MFA (the 8A foundation and the 8B.1 groundwork are implemented; not enforced) | Proposed | 2026-12-08 |
+| [0037](0037-mandatory-admin-totp-mfa.md) | Mandatory administrator TOTP MFA (8A, 8B.1 and the backend enforcement of 8B.2 are implemented; the web app, operator TOTP and recovery are not) | Proposed | 2026-12-08 |

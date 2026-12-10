@@ -46,6 +46,22 @@ public class JwtConfig {
 	 */
 	public static final String SESSION_CLAIM = "sid";
 
+	/**
+	 * Claim naming how an administrator authenticated (ADR-0037, D4), RFC 8176 values:
+	 * {@link #MFA_METHODS}. Present on every administrator token and checked on every request;
+	 * customer tokens do not carry it.
+	 */
+	public static final String AMR_CLAIM = "amr";
+
+	/** The only {@code amr} an administrator token carries: a password, then a one-time code. */
+	public static final List<String> MFA_METHODS = List.of("pwd", "otp");
+
+	/**
+	 * Claim holding the generation of the TOTP factor whose code opened the session, as a canonical
+	 * UUID. It must equal the session's stored assurance and the account's active factor.
+	 */
+	public static final String MFA_GENERATION_CLAIM = "mfa_gen";
+
 	private static final Logger log = LoggerFactory.getLogger(JwtConfig.class);
 
 	@Bean

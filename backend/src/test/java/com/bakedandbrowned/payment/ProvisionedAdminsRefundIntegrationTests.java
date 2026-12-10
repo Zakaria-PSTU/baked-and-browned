@@ -13,8 +13,10 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.security.oauth2.jwt.JwtEncoder;
 import org.springframework.test.web.servlet.ResultActions;
 
+import com.bakedandbrowned.AdminSessions;
 import com.bakedandbrowned.common.value.PhoneNumber;
 import com.bakedandbrowned.identity.service.AdminProvisioningService;
 import com.bakedandbrowned.payment.service.RefundWorkflow;
@@ -32,6 +34,9 @@ class ProvisionedAdminsRefundIntegrationTests extends ManualPaymentIntegrationTe
 
 	@Autowired
 	private AdminProvisioningService provisioning;
+
+	@Autowired
+	private JwtEncoder jwtEncoder;
 
 	@Test
 	void twoProvisionedAdminsCompleteTheRequestAndApprovalWorkflow() throws Exception {
@@ -81,19 +86,18 @@ class ProvisionedAdminsRefundIntegrationTests extends ManualPaymentIntegrationTe
 			.isEqualTo(managerId);
 	}
 
-	/** Signs in through the public login endpoint and returns the bearer header. */
+	/** The administrator's password alone opens no session (ADR-0037): it is refused until enrolled. */
 	private String signIn(String phone, String password, String ip) throws Exception {
-		String body = mockMvc.perform(post("/api/v1/auth/login").with(request -> {
+		mockMvc.perform(post("/api/v1/auth/login").with(request -> {
 			request.setRemoteAddr(ip);
 			return request;
-		})
-			.contentType(MediaType.APPLICATION_JSON)
+		}).contentType(MediaType.APPLICATION_JSON)
 			.content("{\"identifier\":\"" + phone + "\",\"password\":\"" + password + "\"}"))
-			.andExpect(status().isOk())
-			.andReturn()
-			.getResponse()
-			.getContentAsString();
-		return "Bearer " + json.readTree(body).get("accessToken").asString();
+			.andExpect(status().isForbidden())
+			.andExpect(jsonPath("$.code").value("MFA_ENROLLMENT_REQUIRED"));
+		UUID id = jdbc.queryForObject("SELECT id FROM users WHERE phone = ?", UUID.class, phone);
+		return AdminSessions.signedIn(jdbc, jwtEncoder, id, java.time.Instant.now(), java.time.Duration.ofHours(8),
+				java.time.Duration.ofHours(12)).bearer();
 	}
 
 	private ResultActions adminPost(String bearer, String path, UUID id, String body) throws Exception {

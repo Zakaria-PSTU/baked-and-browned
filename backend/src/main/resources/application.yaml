@@ -171,6 +171,10 @@ app:
       refresh:
         limit: 30
         window: 5m
+      # Administrator one-time codes (ADR-0037): a second layer next to the durable per-account pause.
+      mfa-verify:
+        limit: 20
+        window: 5m
       # Per user (order placement, including idempotent replays).
       checkout:
         limit: 20
@@ -187,6 +191,11 @@ app:
         window: 1m
 
 logging:
+  level:
+    # At DEBUG this logger prints "Resolved [<exception>]", and a validation exception's message
+    # includes the rejected value: a one-time code that fails its format (a real one typed with a
+    # space) or a password would reach the log. The response still names the field and the rule.
+    org.springframework.web.servlet.mvc.method.annotation.ExceptionHandlerExceptionResolver: INFO
   pattern:
     # Prefix each log line with the request's trace id (TraceIdFilter), matching problem+json traceId.
     correlation: "[%X{traceId:-}] "

@@ -25,7 +25,7 @@ class DatabaseMigrationTests extends AbstractSchemaTest {
 				"V14__notice_outcomes.sql", "V15__refund_requester.sql", "V16__account_token_version.sql",
 				"V17__active_session_index.sql", "V18__admin_write_versions.sql", "V19__skipped_notices.sql",
 				"V20__product_recipe_version.sql", "V21__admin_mfa_foundation.sql",
-				"V22__admin_mfa_enforcement_foundation.sql");
+				"V22__admin_mfa_enforcement_foundation.sql", "V23__admin_mfa_enforcement_cutover.sql");
 		assertThat(history).allSatisfy(row -> assertThat(row.get("success")).isEqualTo(true));
 	}
 
@@ -55,7 +55,7 @@ class DatabaseMigrationTests extends AbstractSchemaTest {
 		Integer seededBeforeTests = jdbc.queryForObject("""
 				SELECT count(*) FROM flyway_schema_history h
 				WHERE h.script LIKE 'V%' AND h.success""", Integer.class);
-		assertThat(seededBeforeTests).isEqualTo(22);
+		assertThat(seededBeforeTests).isEqualTo(23);
 		assertThat(jdbc.queryForObject("SELECT count(*) FROM users", Integer.class)).isZero();
 		assertThat(jdbc.queryForObject("SELECT count(*) FROM refresh_tokens", Integer.class)).isZero();
 		assertThat(jdbc.queryForObject("SELECT count(*) FROM admin_totp_factors", Integer.class)).isZero();

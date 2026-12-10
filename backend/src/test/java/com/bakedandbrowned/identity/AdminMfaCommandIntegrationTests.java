@@ -67,11 +67,12 @@ class AdminMfaCommandIntegrationTests extends IdentityIntegrationTest {
 
 	@Test
 	@EnabledOnOs(OS.LINUX)
-	void enrollsAnAdminAndLeavesSignInAsItWas(CapturedOutput output) throws Exception {
+	void enrollsAnAdminWhoseNextSignInAsksForACode(CapturedOutput output) throws Exception {
 		firstAdmin();
 		Path secretFile = MfaTestFiles.privateDirectory(temp, "private").resolve("enrollment");
 		String keyring = keyring();
-		Session before = login(ADMIN_PHONE, ADMIN_PASSWORD);
+		assertThat(loginWithoutSession(ADMIN_PHONE, ADMIN_PASSWORD, 403).get("code").asString())
+			.isEqualTo("MFA_ENROLLMENT_REQUIRED");
 
 		command(Map.of("ADMIN_PROVISION_MODE", "mfa-enroll-begin", "ACCOUNT_IDENTIFIER", ADMIN_PHONE,
 				"ACCOUNT_PASSWORD", ADMIN_PASSWORD, "MFA_SECRET_OUTPUT_FILE", secretFile.toString(),
@@ -122,9 +123,8 @@ class AdminMfaCommandIntegrationTests extends IdentityIntegrationTest {
 			assertThat(audited).doesNotContainPattern(word);
 		}
 
-		// 8A enforces nothing: the old session refreshes, and a password alone still signs in.
-		mockMvc.perform(refreshRequest(before)).andExpect(status().isOk());
-		assertThat(login(ADMIN_PHONE, ADMIN_PASSWORD).body().get("user").get("role").asString()).isEqualTo("ADMIN");
+		// Enrolled, the password alone opens no session: it gets a challenge (ADR-0037, 8B.2).
+		assertThat(loginWithoutSession(ADMIN_PHONE, ADMIN_PASSWORD, 202).get("mfaRequired").asBoolean()).isTrue();
 	}
 
 	@Test
@@ -183,7 +183,8 @@ class AdminMfaCommandIntegrationTests extends IdentityIntegrationTest {
 
 		assertThat(secretFile).doesNotExist();
 		assertThat(factors()).isZero();
-		assertThat(login(ADMIN_PHONE, ADMIN_PASSWORD).body().get("user").get("role").asString()).isEqualTo("ADMIN");
+		assertThat(loginWithoutSession(ADMIN_PHONE, ADMIN_PASSWORD, 403).get("code").asString())
+			.isEqualTo("MFA_ENROLLMENT_REQUIRED");
 	}
 
 	@Test
