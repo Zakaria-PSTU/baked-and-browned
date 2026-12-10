@@ -6,7 +6,7 @@
 - Related: ADR-0024 (operator command), ADR-0025, ADR-0031, ADR-0032, ADR-0015 (additive migrations)
 - This record does not authorize slices 8B or 8C, a real enrollment, or a deployment.
 
-**The backend enforces administrator MFA from checkpoint 8B.2 (not yet released).** Slice 8A (the foundation), checkpoint 8B.1 (the groundwork) and checkpoint 8B.2 (enforcement) are implemented: an administrator's password alone no longer opens a session, only an accepted one-time code does. Operator TOTP, factor reset, recovery and the readiness check (8B.3) and the Angular flow (8C) do not exist, so no administrator can sign in through the web app yet. See "Slice 8A as implemented", "Checkpoint 8B.1 as implemented" and "Checkpoint 8B.2 as implemented".
+**The backend enforces administrator MFA from checkpoint 8B.2 (not yet released), and from 8B.3 the privileged operator commands need it too.** Slice 8A (the foundation), checkpoints 8B.1 (the groundwork), 8B.2 (enforcement) and 8B.3 (operator MFA, factor reset, production readiness) are implemented: an administrator's password alone no longer opens a session, and no longer authorizes another administrator's provisioning, disabling, enabling or factor reset; only an accepted one-time code does. The Angular flow (8C), the key-rotation command, a password-replacement workflow for a suspected compromise and a break-glass for the loss of every administrator do not exist, so no administrator can sign in through the web app yet. See "Slice 8A as implemented", "Checkpoint 8B.1 as implemented", "Checkpoint 8B.2 as implemented" and "Checkpoint 8B.3 as implemented".
 
 ## Context and evidence
 
@@ -205,3 +205,106 @@ Residual risks and what is left:
 - The JWT decoder still accepts a token up to 60 seconds after its `exp` (clock skew). That tolerance now applies to customers only: an administrator's token is refused from the instant it expires, and an administrator's session expiry is enforced from the database on every request as well.
 - Spring logs `Resolved [<exception>]` at DEBUG, and the message of a validation exception includes the rejected value, so a malformed one-time code (or a real one typed with a stray space) reached the log. `ExceptionHandlerExceptionResolver` is held at INFO in `application.yaml`; the 422 response still names the field and the rule and never the value. The tests assert that accepted, rejected, replayed and malformed codes are in no log, audit row or response.
 - Until 8C, the Angular login treats a 202 as a failed sign-in.
+
+## Checkpoint 8B.3 as implemented
+
+Authorized by the owner as the third part of 8B, under D1 to D8, which are unchanged (D7 and D8 are what this checkpoint implements). No migration, dependency, endpoint, API contract or Angular change.
+
+### Privileged operator commands (D7)
+
+`additional`, `disable`, `enable` and the new `mfa-reset` mode authorize the provisioner by **all of**: an enabled ADMIN, the correct password, an ACTIVE factor and a fresh one-time code, judged by `AdminTotpVerifier`, so the replay counter (`admin_totp_factors.last_accepted_step`), the durable per-account attempt budget (10 wrong codes, then a 15-minute pause) and the audit are the web sign-in's own. A code accepted at the web is replayed here, and the other way round (tested). The password-only overloads were removed; the only caller without an authorizer is the first-ever bootstrap, which stays trusted non-web, needs no MFA and is refused once any ADMIN exists, enabled or not.
+
+- **The code is read from a protected file only**, `PROVISIONER_TOTP_CODE_FILE`: Linux, a direct absolute path outside a Git working tree, a listed local file system, owned by the account running the command, mode 0400 or 0600, below directories nobody else can swap, opened without following links, at most 16 bytes, refused if it changes while read, and exactly six digits with at most one trailing line break (`OneTimeCodeFile`, on the 8A primitives). `PROVISIONER_TOTP_CODE` is refused in **every** property source, the process environment included, and `-D`, arguments and `spring.application.json` with it; the message names the source and never a value. A refusal about the file names the rule, never its path or content. The `*_FILE` password inputs are not file-checked (unchanged, see above).
+- **Order of refusals.** Before the database or Flyway: the platform and the keyring setting (`OperatorModeReadiness`, a `BeanFactoryPostProcessor`, for every privileged and `mfa-*` mode, with or without `prod`, no way to turn it off). Then, in the runner and before any secret is read: the platform again and the code in any source. Inside the command, before any code is judged: the input rules (names, passwords, reason, the identity statement). Then, in one transaction: the provisioner's password, then the account's state, then the code.
+- **Audit.** An operator record names an administrator as its actor **only after the password and the code were both accepted**. Before that, and for unexpected failures, the actor is SYSTEM and the claimed account is `claimedProvisionerId`. Every record says `processAccountIsVerifiedIdentity: false`, `passwordVerified` and `totpVerified`. The operating-system account running the command is never an identity.
+
+### Transaction outcomes (D6)
+
+The service owns each command's transaction with a `TransactionTemplate`; there is no `noRollbackFor`. Inside it an **expected** refusal is a returned value, so the transaction commits what the refusal counted and audited, and the exception is thrown after the commit. **Anything thrown inside** (a database, encryption or audit error, whatever the type) rolls back the whole command, and a failure record is then written alone, in a new transaction, as SYSTEM (`rolledBack: true`, `proofConsumed: false`).
+
+| Situation | Counter and replay step | Mutation | Audit record |
+| --- | --- | --- | --- |
+| Success | committed (the step is used; the failure run is cleared) | committed | success, actor ADMIN, same transaction |
+| Wrong, replayed or expired code, or a pause | the failure counted (a pause is not counted); no step used | none | refusal, actor SYSTEM, claimed id |
+| Missing code, unenrolled, disabled or non-admin provisioner, wrong password | nothing counted | none | refusal, actor SYSTEM |
+| **Valid code, then an expected business refusal** (target missing, already in that state, last usable administrator, self-reset, target not enrolled, a name that was taken a moment ago) | the code **is consumed** and the failure run is cleared | none | refusal, actor ADMIN, `proofConsumed: true` |
+| Input refused on its face (name, password strength, reason, identity statement) | nothing: the code was not judged | none | none, or a SYSTEM refusal |
+| Unexpected error after a valid code | **rolled back: the same code still works** | rolled back | one failure record, actor SYSTEM |
+| Unexpected error writing the refusal's audit | rolled back, as above | none | failure record |
+| Failure record itself cannot be written | as above | none | a log line without secrets and a clear error to the operator |
+
+Why a consumed code on a business refusal: the proof was valid and the refusal depends on what it let the provisioner learn (that an account exists, is an ADMIN, or is the last usable one). Spending the step keeps that from being a free oracle and keeps the replay rule the single rule. New accounts are inserted with `ON CONFLICT DO NOTHING`, so a unique-key race is an ordinary committed refusal, not a failed transaction.
+
+### Lock order (D6) and row locks
+
+Global provisioning lock, then the account locks of every account named (the provisioner and the target), sorted and de-duplicated, then the family locks of the target's sessions, sorted and de-duplicated, then row locks. Ids are discovered with a plain read and **no entity is kept from it**: everything that decides the outcome (role, enabled, token version, factor, state) is read again under the locks. The `users` rows are locked one `FOR UPDATE` statement each in sorted order, never `FOR SHARE` first, so there is no lock upgrade (a self-targeting status change, or the provisioner's factor being verified). The verifier locks the factor row only after the account lock.
+
+| Path | Advisory locks, in order | Rows, in order |
+| --- | --- | --- |
+| additional, disable, enable, mfa-reset | provisioning, accounts (provisioner, target; sorted), families of the target's sessions (sorted) | `users` (each `FOR UPDATE`, sorted), provisioner's factor, then the target's factor on a reset |
+| first (bootstrap) | provisioning | `users` |
+| all web paths | as 8B.2 | as 8B.2 |
+
+Because the provisioning lock comes first, a command queued behind another is not yet at the account lock; the tests wait on the right lock (`OperatorMfaAuthorizationIntegrationTests`).
+
+### The last usable administrator
+
+A usable administrator is an **enabled ADMIN with an ACTIVE factor**. Disabling a usable administrator, or resetting its factor, is refused (`LAST_USABLE_ADMIN`, `SELF_RESET`, `TARGET_NOT_ENROLLED` as it applies) unless another usable administrator remains. The provisioning lock serializes everything that can reduce the count, so two administrators disabling or resetting each other at once leave exactly one usable (tested: reset against reset, and disable against reset). Enabling an ADMIN who has no ACTIVE factor is refused (`ADMIN_NOT_ENROLLED`), since it would add an account nobody can sign in with.
+
+Limits that remain:
+- The guard counts accounts and factors in the database. It cannot know that a factor's key is still in the keyring, that its device exists or that its holder can be reached.
+- Cryptographic availability: if the keyring file is lost, or every factor's key reference is, **every** administrator is locked out. That is the deliberate fail-closed design; there is no bypass.
+- Until a second administrator has signed in with a code from a real device, there is one usable administrator and the guard allows no change to it. Launch needs two verified administrator sign-ins (see `docs/launch-readiness.md`).
+- The transitional offline bootstrap (the first administrator, then the first enrollment with `mfa-enroll-*`) is trusted non-web and unauthenticated by MFA by design; it is possible only while no administrator is enrolled.
+
+### Normal factor reset
+
+`ADMIN_PROVISION_MODE=mfa-reset`, authorized by a **distinct** enabled, enrolled ADMIN with password and a fresh code. Required inputs: `ACCOUNT_IDENTIFIER`, `MFA_RESET_KIND` (`lost-device` or `suspected-compromise`), `ACCOUNT_CHANGE_REASON` and `TARGET_IDENTITY_VERIFICATION`, the operator's own statement of how the target's identity was verified **out of band** (for example a call back on a number held in the staff file with the ID card shown). The application does not and cannot verify that ceremony; the statement is recorded with `targetIdentityVerifiedByApplication: false`. The whole reset is one transaction: the factor row is removed, outstanding MFA challenges are invalidated, `users.security_generation` is incremented (the V22 trigger moves `token_version`), every refresh family of the target is revoked as `FACTOR_RESET`, and the audit names authorizer, target, kind, reason and statement. The revoke reason is a new value of an existing unconstrained column (no migration). The target must enroll afresh (`mfa-enroll-*`) before its next administrator sign-in, and its old access tokens, refresh tokens and challenges are refused at once. **The attempt budget is not reset**, so a paused account is still paused after the reset: the reset is no way around the limit.
+
+Not provided, on purpose: self-reset, export of a secret, backup codes, SMS or e-mail recovery, a public recovery route.
+
+### Suspected compromise: containment and recovery (superseded by R1, below)
+
+A lost device is recovered by the reset and a new enrollment. A **suspected compromise** needs more, because the password may be known too. `suspected-compromise` does everything a normal reset does **and also disables the account**, and no generic command enables an ADMIN without an ACTIVE factor. The 8B.3 review found that the first implementation left this open; "Corrections R1" below closes it with `mfa-recover-compromised`.
+
+### Production readiness (D8)
+
+- **Before the database or Flyway**, in `ProductionReadinessCheck` for the web application and `OperatorModeReadiness` for the operator command: Linux, the keyring setting present, a direct path, a supported file system, owner-only mode, a parseable file with an active key. The messages name the setting and the rule, never a value or an unreadable file's path.
+- **After the database is available**, for the production web application only (`MfaFactorKeyStartupCheck`, a `SmartInitializingSingleton`, so before the web server accepts a request): every stored factor, pending or active, is decrypted under the keyring and the seed is wiped. A missing key reference, a wrong key, damaged data or an unknown envelope version fails startup, naming the account ids and key ids (never a seed), so administrator sign-in is never accepted with unknown key material. A deployment that cannot open its administrators' factors does not start.
+- The operator command runs **no** all-factors check. A factor with a broken key must still be resettable, so an operator command is judged by its own authorizer's factor only (unreadable means 503-like `MfaUnavailable`, nothing spent).
+- No fallback key, no ephemeral production key, no reuse of the JWT key and no new bypass flag. Customer authentication and the Linux-only file-system policy are unchanged.
+- The retirement of a key must rewrap every row first (pending ones included), as D8 says; no rotation command exists yet.
+
+### Deviations from the plan, and what changed for existing behavior
+
+- `LAST_ENABLED_ADMIN` is replaced by `LAST_USABLE_ADMIN` (an unenrolled administrator no longer counts).
+- A refusal's audit record is now written **inside** the command's transaction (it commits with the counters), so a failure to audit a refusal is a failure of the command and rolls back what it counted. `ProvisioningAuditFailure` therefore needs both the refusal's and the failure record to fail.
+- The web application in `prod` now needs a usable keyring on Linux to start at all (before 8B.3 it started anywhere and answered 503 to a code).
+- `mfa-enroll-*` modes now fail on a missing keyring before the database, rather than after it, and the secret-source refusals for them are reached only on Linux.
+- A sign-in whose password was checked before it queued behind a reset gets the generic invalid-credentials answer (the token version moved on), not the enrollment message.
+
+### Verification
+
+`OperatorMfaAuthorizationIntegrationTests` (missing, wrong, expired, replayed and paused codes; unenrolled, pending, disabled and non-admin provisioners; shared replay with the web; last usable administrator including concurrent disable and reset; a reset ending sessions, challenges, tokens and generation without clearing the attempt budget; a suspected compromise; audit and transaction rollback including the proof-consumption table above; secret hygiene; deterministic barriers for a reset against verify, refresh, sign-in and disable), `AdminProvisioningCommandIntegrationTests` (the real command, a protected code file, durable counters across invocations, refusals before the database), `OneTimeCodeFileTest`, `MfaReadinessTest`, `MfaFactorKeyCheckIntegrationTests` and `ProductionStartupOrderIntegrationTests` (refusals before the database; an unknown stored key reference stopping startup after it). Tests that need Linux's ownership and mode checks run on Linux only and are reported as skipped elsewhere. The fixtures are in test sources only (`OperatorMfaTestConfig`: a test clock, a synthetic per-run keyring and genuine factors and codes); nothing in the application is switched off for tests.
+
+### Still required before launch
+
+Enrollment of real administrators and two verified sign-ins; the Angular flow (8C); a key-rotation command and drill; a staging drill of the suspected-compromise recovery (R1); an owner decision on a break-glass for the loss of every administrator (none exists; it needs owner approval); host clock-drift alerting; a staging drill of reset and enrollment.
+
+## Corrections R1 to checkpoint 8B.3 (focused security corrections)
+
+Owner-approved (F01 to F03). D1 to D8 are unchanged; no migration, dependency, API, Angular or lock-order change.
+
+**F01 — test clock.** `AdminMfaLoginIntegrationTests.anAdministratorTokenWithoutExactAssuranceIsRefusedOnEveryEndpoint` failed once because its fixture ended sessions with PostgreSQL's `now() - 1 second` while the converter judges by the injected application clock, which the test freezes at set-up. Once the test had run a second or more, the database's "one second ago" was later than the frozen clock, so the session was still live (200, expected 401). The fixture now ends the expired idle and absolute-family sessions relative to the injected clock; no assertion was relaxed and no production code changed. `aSessionIsJudgedByTheInjectedClockNotByTheDatabasesNow` pins the mismatch deterministically (clock set a minute behind the database: a session `now()` has already ended is live; one the injected clock has ended is refused).
+
+**F02 — the last cryptographically usable administrator.** "Usable" now means an enabled ADMIN whose ACTIVE factor **opens under the configured keyring** (`OperatorMfaAccess.hasOtherUsableAdmin`, using `MfaKeyringSource` and `TotpSecretCipher.open`, the primitives sign-in and the readiness check use; the seed is wiped at once). A factor naming an unknown key, or with damaged ciphertext, no longer counts as "another" administrator, so the only decryptable administrator cannot disable itself on the strength of another's unreadable row. It is a plain read under the global provisioning lock already held; no advisory lock was added and the D6 order is untouched. The operator path still runs no all-factors check: the administrator A can reset B's unreadable factor (tested). Cost: one decryption per candidate until the first that opens.
+
+**F03 — controlled suspected-compromise recovery.**
+- **Containment now works for any factor state.** A `suspected-compromise` reset no longer needs an ACTIVE factor: it removes an ACTIVE or PENDING factor row, or none, disables the account, ends its sessions and challenges and moves its generation. (`lost-device` still needs an ACTIVE factor.) The last-usable guard applies only to an enrolled target.
+- **Recovery command `ADMIN_PROVISION_MODE=mfa-recover-compromised`** (`AdminProvisioningService.recoverCompromised`; non-web, Linux, keyring as the other privileged modes). Authorized by a **distinct** enabled, enrolled ADMIN with password and a fresh protected code. Inputs: `ACCOUNT_IDENTIFIER`, `ACCOUNT_CHANGE_REASON`, `TARGET_IDENTITY_VERIFICATION` (the operator's out-of-band assertion, recorded as unverified by the application) and `REPLACEMENT_PASSWORD_FILE` (or the process environment; refused as an argument, `-D` or `spring.application.json` like every secret). The target must be a **disabled ADMIN** (`TARGET_NOT_DISABLED` otherwise, so an enabled account cannot be recovered or have its password replaced this way), must not be the authorizer, and the new password must satisfy the 12 to 128 character rule and **differ from the current one** (`PASSWORD_REUSED`).
+- **One transaction** (D6 lock order, same as reset): ends live challenges, removes any residual factor row, replaces the password hash, increments `security_generation` and enables the account in one statement (the V22 trigger moves `token_version`), revokes every session as the new `COMPROMISE_RECOVERY` reason (an existing unconstrained column), and writes `admin.mfa_compromise_recovered` with the authenticated authorizer as actor. Refusals and failures are `admin.mfa_compromise_recovery_refused` and `_failed`, with the same outcome table as reset (a valid code followed by an expected refusal is consumed; an unexpected error rolls everything back and the code stays usable; input-level refusals, including a weak password, spend no code). No password appears in any audit row, log or exception.
+- **The only way to enabled-but-unenrolled.** The generic `enable` is unchanged and still refuses an ADMIN with no ACTIVE factor (`ADMIN_NOT_ENROLLED`). A recovered account is enabled with no factor: with the new password it gets 403 `MFA_ENROLLMENT_REQUIRED` and no session or challenge, with the old password 401, and as a provisioner it is refused `PROVISIONER_NOT_ENROLLED`, until `mfa-enroll-begin` and `mfa-enroll-confirm` give it a factor and a valid code opens a session.
+- **Attempt budget** is not touched by containment or recovery, as for reset.
+- Out-of-scope and unchanged: no break-glass for the loss of every administrator, no key rotation, no self-recovery, no web route.
+
+**Verification of R1.** `OperatorMfaAuthorizationIntegrationTests` (F02 with an unknown key and with damaged ciphertext, a readable factor among unreadable ones; containment of active, pending and absent factors; recovery end to end including old password, old session and challenge, new password without enrollment, no authorization, fresh enrollment and a valid proof; refusals and unauthorized attempts; rollback), `AdminProvisioningCommandIntegrationTests` (the real command, Linux), `AdminMfaLoginIntegrationTests` (F01).

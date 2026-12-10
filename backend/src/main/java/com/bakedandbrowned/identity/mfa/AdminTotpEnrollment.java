@@ -377,8 +377,8 @@ public class AdminTotpEnrollment {
 						+ "account until it reports success or that nothing is pending. It expires at ")
 				.append(started.expiresAt())
 				.append('.');
-			case ACTIVE -> message.append(" The factor is already ACTIVE: treat its secret as exposed. No reset "
-					+ "command exists yet; escalate to the owner.");
+			case ACTIVE -> message.append(" The factor is already ACTIVE: treat its secret as exposed. Have "
+					+ "another administrator reset it as a suspected compromise (mfa-reset); see the README.");
 		}
 		return new MfaRefusedException("DELIVERY_CLEANUP_FAILED", message.toString());
 	}

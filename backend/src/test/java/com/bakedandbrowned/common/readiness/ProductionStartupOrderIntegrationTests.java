@@ -5,7 +5,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.IOException;
 import java.net.ServerSocket;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.KeyPairGenerator;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -18,6 +20,8 @@ import java.util.UUID;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -34,6 +38,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 import com.bakedandbrowned.BakedAndBrownedApplication;
 import com.bakedandbrowned.IntegrationTest;
+import com.bakedandbrowned.identity.mfa.MfaTestFiles;
+import com.bakedandbrowned.identity.mfa.OperatorMfaTestConfig;
 import com.bakedandbrowned.notification.sms.FakeSmsSender;
 import com.bakedandbrowned.notification.sms.SmsMode;
 import com.bakedandbrowned.notification.sms.SmsSender;
@@ -101,6 +107,7 @@ class ProductionStartupOrderIntegrationTests {
 	}
 
 	@Test
+	@EnabledOnOs(OS.LINUX)
 	void aSafeConfigurationStartsAndMigratesAsBefore() throws Exception {
 		String url = newProbeDatabase();
 		Map<String, Object> safe = safe();
@@ -118,6 +125,7 @@ class ProductionStartupOrderIntegrationTests {
 	}
 
 	@Test
+	@EnabledOnOs(OS.LINUX)
 	void anExplicitSslWirelessModeStartsExactlyLikeTheDefault() throws Exception {
 		String url = newProbeDatabase();
 		Map<String, Object> env = safe();
@@ -133,6 +141,7 @@ class ProductionStartupOrderIntegrationTests {
 	}
 
 	@Test
+	@EnabledOnOs(OS.LINUX)
 	void anExplicitlyDisabledProductionStartsWithoutSmsCredentialsAndSaysSo(CapturedOutput output) throws Exception {
 		String url = newProbeDatabase();
 		Map<String, Object> env = disabled();
@@ -225,6 +234,114 @@ class ProductionStartupOrderIntegrationTests {
 		assertThat(tables(url)).isZero();
 	}
 
+	/**
+	 * D8, before the database: production with no MFA keyring, or one that cannot be used, is refused
+	 * with the rest of the readiness problems, on every platform (off Linux the keyring cannot be held at
+	 * all). The closed port proves that no connection was tried.
+	 */
+	@Test
+	void aMissingOrUnusableMfaKeyringIsRefusedWithoutTryingTheDatabase() throws Exception {
+		int closedPort;
+		try (ServerSocket socket = new ServerSocket(0)) {
+			closedPort = socket.getLocalPort();
+		}
+		Map<String, Object> missing = safe();
+		missing.remove("app.security.mfa.keyring-file");
+		missing.put("spring.datasource.url", "jdbc:postgresql://localhost:" + closedPort + "/nothing_here");
+		assertThatThrownBy(() -> start(missing).close()).isInstanceOf(IllegalStateException.class)
+			.hasMessageContaining(NOT_READY)
+			.hasMessageContaining("app.security.mfa.keyring-file");
+
+		Map<String, Object> absent = new HashMap<>(missing);
+		absent.put("app.security.mfa.keyring-file", proofs.resolve("no-such-directory/keyring").toString());
+		assertThatThrownBy(() -> start(absent).close()).isInstanceOf(IllegalStateException.class)
+			.hasMessageContaining(NOT_READY)
+			.hasMessageContaining("app.security.mfa.keyring-file")
+			.message()
+			.doesNotContain("no-such-directory");
+	}
+
+	@Test
+	void aMissingMfaKeyringLeavesAFreshDatabaseUntouched() throws Exception {
+		String url = newProbeDatabase();
+		Map<String, Object> env = safe();
+		env.remove("app.security.mfa.keyring-file");
+		env.put("spring.datasource.url", url);
+
+		assertThatThrownBy(() -> start(env).close()).isInstanceOf(IllegalStateException.class)
+			.hasMessageContaining("app.security.mfa.keyring-file");
+
+		assertThat(tables(url)).isZero();
+	}
+
+	@Test
+	@EnabledOnOs(OS.LINUX)
+	void aKeyringOthersCanReadOrWithoutAKeyIsRefusedBeforeTheDatabase() throws Exception {
+		String url = newProbeDatabase();
+		Path readable = keyring();
+		Files.setPosixFilePermissions(readable, PosixFilePermissions.fromString("rw-r--r--"));
+		Path keyless = MfaTestFiles.keyring(MfaTestFiles.privateDirectory(proofs, "keyless").resolve("keyring"),
+				"active=missing", "key.other=" + MfaTestFiles.newKey());
+
+		for (Path bad : new Path[] { readable, keyless }) {
+			Map<String, Object> env = safe();
+			env.put("app.security.mfa.keyring-file", bad.toString());
+			env.put("spring.datasource.url", url);
+
+			assertThatThrownBy(() -> start(env).close()).isInstanceOf(IllegalStateException.class)
+				.hasMessageContaining(NOT_READY)
+				.hasMessageContaining("app.security.mfa.keyring-file")
+				.message()
+				.doesNotContain(bad.toString());
+		}
+		assertThat(tables(url)).isZero();
+	}
+
+	/**
+	 * D8, after the database: a stored factor whose key reference the keyring does not hold stops the
+	 * application before it serves a request, so administrator sign-in is never accepted with unknown key
+	 * material. Customer data is unaffected (the schema is migrated; nothing is deleted or rewritten).
+	 */
+	@Test
+	@EnabledOnOs(OS.LINUX)
+	void aStoredFactorWithAnUnknownKeyReferenceStopsStartupAfterTheDatabaseIsAvailable() throws Exception {
+		String url = newProbeDatabase();
+		Map<String, Object> env = safe();
+		env.put("spring.datasource.url", url);
+		try (ConfigurableApplicationContext context = start(env)) {
+			assertThat(context.isActive()).isTrue();
+		}
+		UUID account;
+		try (Connection connection = connect(url)) {
+			var statement = connection.prepareStatement("""
+					INSERT INTO users (full_name, phone, password_hash, role, enabled)
+					VALUES ('Store Admin', '+8801711000999', 'x', 'ADMIN'::user_role, TRUE) RETURNING id""");
+			ResultSet rs = statement.executeQuery();
+			rs.next();
+			account = rs.getObject(1, UUID.class);
+			var factor = connection.prepareStatement("""
+					INSERT INTO admin_totp_factors (user_id, generation, state, envelope_version, key_id, nonce,
+					                                ciphertext, delivery_finalized_at, confirmed_at, last_accepted_step)
+					VALUES (?, gen_random_uuid(), 'ACTIVE', 1, 'retired-key', decode('000000000000000000000000', 'hex'),
+					        decode(repeat('ab', 36), 'hex'), now(), now(), 0)""");
+			factor.setObject(1, account);
+			factor.executeUpdate();
+		}
+
+		assertThatThrownBy(() -> start(env).close())
+			.isInstanceOf(com.bakedandbrowned.identity.mfa.MfaUnavailableException.class)
+			.hasMessageContaining("1 of 1 stored MFA factors cannot be opened")
+			.hasMessageContaining(account.toString())
+			.hasMessageContaining("retired-key")
+			.hasMessageNotContaining("abab");
+		// The database is as it was: the check only reads.
+		try (Connection connection = connect(url); ResultSet rs = connection.createStatement()
+			.executeQuery("SELECT count(*) FROM admin_totp_factors")) {
+			rs.next();
+			assertThat(rs.getInt(1)).isEqualTo(1);
+		}
+	}
+
 	// ------------------------------------------------------------------ helpers
 	private static final String SECRET_TOKEN = "test-token-not-real";
 
@@ -286,7 +403,18 @@ class ProductionStartupOrderIntegrationTests {
 		env.put("app.payments.online.return-url", "https://shop.example.com/orders/{orderId}/payment");
 		env.put("app.payments.online.api-base-url", "https://api.example.com");
 		env.put("app.payments.proof-storage.directory", proofs.toAbsolutePath().toString());
+		if (OS.LINUX.isCurrentOs()) {
+			// The MFA keyring (ADR-0037, D8): production needs one, and only Linux can hold it.
+			env.put("app.security.mfa.keyring-file", keyring().toString());
+		}
 		return env;
+	}
+
+	private Path keyring() throws IOException {
+		Path file = MfaTestFiles.privateDirectory(proofs, "mfa-" + UUID.randomUUID()).resolve("keyring");
+		Files.write(file, OperatorMfaTestConfig.keyringBytes());
+		MfaTestFiles.ownerOnly(file);
+		return file;
 	}
 
 	/**

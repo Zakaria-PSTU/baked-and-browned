@@ -839,6 +839,33 @@ class AdminMfaLoginIntegrationTests {
 
 	// ------------------------------------------------------------------ every request from an administrator
 
+	/**
+	 * The cause of the F01 failure, made deterministic: the converter judges a session by the injected
+	 * clock. With the clock a minute behind the database, a session the database's now() already counts as
+	 * ended by a second is still live to the application, and one ended by the injected clock is refused.
+	 * (Production behaviour, unchanged; this only pins which clock decides.)
+	 */
+	@Test
+	void aSessionIsJudgedByTheInjectedClockNotByTheDatabasesNow() throws Exception {
+		clock.set(Instant.now().minusSeconds(60).truncatedTo(java.time.temporal.ChronoUnit.SECONDS));
+		int version = jdbc.queryForObject("SELECT token_version FROM users WHERE id = ?", Integer.class, admin);
+		UUID endedByDatabaseClock = AdminSessions.session(jdbc, admin, version, generation);
+		jdbc.update("UPDATE refresh_tokens SET expires_at = now() - interval '1 second' WHERE family_id = ?",
+				endedByDatabaseClock);
+		UUID endedByInjectedClock = AdminSessions.session(jdbc, admin, version, generation);
+		jdbc.update("UPDATE refresh_tokens SET expires_at = ?::timestamptz WHERE family_id = ?",
+				clock.instant().minusSeconds(1).toString(), endedByInjectedClock);
+
+		assertThat(statusOf(get("/api/v1/auth/me").header(HttpHeaders.AUTHORIZATION,
+				"Bearer " + tokenExpiring(endedByDatabaseClock, clock.instant().plus(Duration.ofMinutes(15))))))
+			.as("expired by now() but not by the injected clock")
+			.isEqualTo(200);
+		assertThat(statusOf(get("/api/v1/auth/me").header(HttpHeaders.AUTHORIZATION,
+				"Bearer " + tokenExpiring(endedByInjectedClock, clock.instant().plus(Duration.ofMinutes(15))))))
+			.as("expired by the injected clock")
+			.isEqualTo(401);
+	}
+
 	@Test
 	void anAdministratorTokenWithoutExactAssuranceIsRefusedOnEveryEndpoint() throws Exception {
 		int version = jdbc.queryForObject("SELECT token_version FROM users WHERE id = ?", Integer.class, admin);
@@ -848,12 +875,17 @@ class AdminMfaLoginIntegrationTests {
 		jdbc.update("UPDATE refresh_tokens SET revoked_at = now() WHERE family_id = ?", revoked);
 		UUID spent = AdminSessions.session(jdbc, admin, version, generation);
 		jdbc.update("UPDATE refresh_tokens SET used_at = now() WHERE family_id = ?", spent);
+		// Ends are relative to the injected clock the converter judges by, never the database's now(): the
+		// clock is frozen at setUp, so now() has moved on by however long the test has taken (F01, R1).
+		Instant clockNow = clock.instant();
 		UUID expired = AdminSessions.session(jdbc, admin, version, generation);
-		jdbc.update("UPDATE refresh_tokens SET expires_at = now() - interval '1 second' WHERE family_id = ?", expired);
+		jdbc.update("UPDATE refresh_tokens SET expires_at = ?::timestamptz WHERE family_id = ?",
+				clockNow.minusSeconds(1).toString(), expired);
 		UUID familyOver = AdminSessions.session(jdbc, admin, version, generation);
 		jdbc.update("""
-				UPDATE refresh_tokens SET family_expires_at = now() - interval '1 second',
-				       expires_at = now() - interval '2 seconds' WHERE family_id = ?""", familyOver);
+				UPDATE refresh_tokens SET family_expires_at = ?::timestamptz, expires_at = ?::timestamptz
+				WHERE family_id = ?""", clockNow.minusSeconds(1).toString(), clockNow.minusSeconds(2).toString(),
+				familyOver);
 		UUID otherVersion = AdminSessions.session(jdbc, admin, version + 1, generation);
 
 		Map<String, String> tokens = new LinkedHashMap<>();

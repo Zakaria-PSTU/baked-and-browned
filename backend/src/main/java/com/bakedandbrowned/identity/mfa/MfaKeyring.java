@@ -70,9 +70,10 @@ public final class MfaKeyring {
 			content = read(file, host);
 		}
 		catch (IOException ex) {
+			// A NoSuchFileException or AccessDeniedException would quote the path: only our own rules say more.
+			String detail = ex.getClass() == IOException.class ? ": " + ex.getMessage() : "";
 			throw new MfaUnavailableException(
-					"The MFA keyring file cannot be used (" + ex.getClass().getSimpleName() + ": " + ex.getMessage() + ")",
-					ex);
+					"The MFA keyring file cannot be used (" + ex.getClass().getSimpleName() + detail + ")", ex);
 		}
 		return parse(content);
 	}

@@ -22,12 +22,16 @@ import javax.sql.DataSource;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpHeaders;
 
 import com.bakedandbrowned.common.value.PhoneNumber;
 import com.bakedandbrowned.common.web.ApiException;
 import com.bakedandbrowned.identity.dto.LoginRequest;
 import com.bakedandbrowned.identity.lock.IdentityLocks;
+import com.bakedandbrowned.identity.mfa.OperatorMfaTestConfig;
+import com.bakedandbrowned.identity.mfa.OperatorMfaTestConfig.OperatorFactors;
+import com.bakedandbrowned.identity.service.PrivilegedOperator;
 import com.bakedandbrowned.identity.service.AdminProvisioningService;
 import com.bakedandbrowned.identity.service.AuthService;
 import com.bakedandbrowned.identity.service.AuthSession;
@@ -38,6 +42,7 @@ import com.bakedandbrowned.identity.service.OpaqueTokens;
  * holds one lock; the operation is then observed, in {@code pg_locks}, queued behind it, and only
  * then is anything else done, so no interleaving depends on timing.
  */
+@Import(OperatorMfaTestConfig.class)
 class IdentityLockOrderIntegrationTests extends IdentityIntegrationTest {
 
 	private static final long PROVISIONING_KEY = 0x4241_4b45_4144_4d4eL;
@@ -51,6 +56,11 @@ class IdentityLockOrderIntegrationTests extends IdentityIntegrationTest {
 
 	@Autowired
 	private AdminProvisioningService provisioning;
+
+	@Autowired
+	private OperatorFactors factors;
+
+	private UUID adminId;
 
 	@Autowired
 	private DataSource dataSource;
@@ -143,7 +153,7 @@ class IdentityLockOrderIntegrationTests extends IdentityIntegrationTest {
 			assertThat(provisioningIsFree()).isFalse();
 			assertThat(isFree(IdentityLocks.FAMILY_LOCK_CLASS, family)).isTrue();
 		});
-		provisioning.enableAccount(ADMIN_PHONE, ADMIN_PASSWORD, phone, "Phone recovered");
+		provisioning.enableAccount(op(), phone, "Phone recovered");
 
 		Session again = login(phone, PASSWORD);
 		whileHolding(IdentityLocks.FAMILY_LOCK_CLASS, familyOf(again.refreshToken()), () -> disable(phone), () -> {
@@ -159,8 +169,8 @@ class IdentityLockOrderIntegrationTests extends IdentityIntegrationTest {
 		UUID admin = admin();
 
 		whileHolding(IdentityLocks.ACCOUNT_LOCK_CLASS, admin,
-				() -> provisioning.provisionAdditionalAdmin(ADMIN_PHONE, ADMIN_PASSWORD, "Second Admin",
-						PhoneNumber.of("+8801711000402"), null, "second-admin-password"),
+				() -> provisioning.provisionAdditionalAdmin(op(), "Second Admin", PhoneNumber.of("+8801711000402"), null,
+						"second-admin-password"),
 				() -> assertThat(provisioningIsFree()).isFalse());
 
 		assertThat(jdbc.queryForObject("SELECT count(*) FROM users WHERE role = 'ADMIN'", Integer.class))
@@ -220,7 +230,7 @@ class IdentityLockOrderIntegrationTests extends IdentityIntegrationTest {
 				.allMatch(o -> o instanceof AuthSession || o.equals("401") || o.equals("LOGGED_OUT")
 						|| o.equals("DISABLED"));
 			assertThat(liveTokens()).as("round %d: live tokens after the disable", round).isZero();
-			provisioning.enableAccount(ADMIN_PHONE, ADMIN_PASSWORD, phone, "Next round");
+			provisioning.enableAccount(op(), phone, "Next round");
 		}
 	}
 
@@ -346,12 +356,20 @@ class IdentityLockOrderIntegrationTests extends IdentityIntegrationTest {
 		return jdbc.queryForObject("SELECT pg_try_advisory_xact_lock(?)", Boolean.class, PROVISIONING_KEY);
 	}
 
+	/** The bootstrap administrator, enrolled with a real factor so that it can authorize commands. */
 	private UUID admin() {
-		return provisioning.provisionFirstAdmin("Store Admin", PhoneNumber.of(ADMIN_PHONE), null, ADMIN_PASSWORD);
+		adminId = provisioning.provisionFirstAdmin("Store Admin", PhoneNumber.of(ADMIN_PHONE), null, ADMIN_PASSWORD);
+		factors.enroll(adminId);
+		return adminId;
+	}
+
+	/** The administrator as an authorizer, with the next unused one-time code. */
+	private PrivilegedOperator op() {
+		return factors.operator(ADMIN_PHONE, ADMIN_PASSWORD, adminId);
 	}
 
 	private String disable(String phone) {
-		provisioning.disableAccount(ADMIN_PHONE, ADMIN_PASSWORD, phone, "Phone reported stolen");
+		provisioning.disableAccount(op(), phone, "Phone reported stolen");
 		return "DISABLED";
 	}
 

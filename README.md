@@ -144,28 +144,55 @@ with passwords injected as secret files. Never type them inline.
 ADMIN_FULL_NAME='Store Admin' ADMIN_PHONE='+8801XXXXXXXXX' ADMIN_EMAIL='admin@example.com' ADMIN_PASSWORD_FILE=/run/secrets/admin_password java -jar backend/target/backend-0.0.1-SNAPSHOT.jar --spring.profiles.active=provision-admin
 ```
 
-**Additional admin**, authorized by an existing enabled ADMIN (needed because whoever requests a
+**Privileged commands need the authorizer's password and a fresh one-time code** (ADR-0037, D7, from
+checkpoint 8B.3). `additional`, `disable`, `enable` and `mfa-reset` run only when an **enabled ADMIN with an
+active TOTP factor** supplies its password **and** the current six-digit code of its authenticator. The code is
+read from a protected file named in `PROVISIONER_TOTP_CODE_FILE`, and from nowhere else: not an argument, not
+`-D`, not `spring.application.json`, not a config file, not the process environment (`PROVISIONER_TOTP_CODE` is
+refused in every source). The first-ever bootstrap above is the one exception: it needs no code and is refused
+once any ADMIN exists. These commands run only on Linux, with a usable `APP_SECURITY_MFA_KEYRING_FILE` (see
+"Administrator TOTP enrollment"), and refuse to start otherwise, before any database connection.
+
+The code file must be:
+- on Linux, with an absolute path that has no link or `..`, outside any Git checkout, on a listed file system;
+- owned by the account running the command, mode `0400` or `0600`, below directories nobody else can write;
+- exactly six digits and at most one trailing line break, and nothing else;
+- created fresh for this run and **removed after it**. A code works once: a replay, at the web or here, is
+  refused, and ten wrong codes pause the authorizer's code checks for 15 minutes, as at sign-in.
+
+Create it from the authenticator at the last moment, for example (the directory is owner-only, outside the
+checkout, and not shared):
+
+```sh
+umask 077 && printf '%s' "$CODE" > /run/private/provisioner_code   # type the code into $CODE; do not leave it in shell history
+```
+
+**Additional admin**, authorized by an existing enabled, enrolled ADMIN (needed because whoever requests a
 refund can never approve it):
 
 ```sh
-ADMIN_PROVISION_MODE=additional PROVISIONER_IDENTIFIER='+8801XXXXXXXXX' PROVISIONER_PASSWORD_FILE=/run/secrets/provisioner_password ADMIN_FULL_NAME='Shift Manager' ADMIN_PHONE='+8801YYYYYYYYY' ADMIN_PASSWORD_FILE=/run/secrets/admin_password java -jar backend/target/backend-0.0.1-SNAPSHOT.jar --spring.profiles.active=provision-admin
+ADMIN_PROVISION_MODE=additional PROVISIONER_IDENTIFIER='+8801XXXXXXXXX' PROVISIONER_PASSWORD_FILE=/run/secrets/provisioner_password PROVISIONER_TOTP_CODE_FILE=/run/private/provisioner_code APP_SECURITY_MFA_KEYRING_FILE=/run/secrets/mfa_keyring ADMIN_FULL_NAME='Shift Manager' ADMIN_PHONE='+8801YYYYYYYYY' ADMIN_PASSWORD_FILE=/run/secrets/admin_password java -jar backend/target/backend-0.0.1-SNAPSHOT.jar --spring.profiles.active=provision-admin
 ```
+
+The new administrator has no factor yet and cannot sign in until one is enrolled.
 
 **Disable or re-enable an account** (ADR-0029), authorized the same way. `ACCOUNT_IDENTIFIER` is the
 account's phone (`+880…`) or email; `ACCOUNT_CHANGE_REASON` (3–500 characters) is recorded in the audit:
 
 ```sh
-ADMIN_PROVISION_MODE=disable PROVISIONER_IDENTIFIER='+8801XXXXXXXXX' PROVISIONER_PASSWORD_FILE=/run/secrets/provisioner_password ACCOUNT_IDENTIFIER='+8801ZZZZZZZZZ' ACCOUNT_CHANGE_REASON='Phone reported stolen' java -jar backend/target/backend-0.0.1-SNAPSHOT.jar --spring.profiles.active=provision-admin
+ADMIN_PROVISION_MODE=disable PROVISIONER_IDENTIFIER='+8801XXXXXXXXX' PROVISIONER_PASSWORD_FILE=/run/secrets/provisioner_password PROVISIONER_TOTP_CODE_FILE=/run/private/provisioner_code APP_SECURITY_MFA_KEYRING_FILE=/run/secrets/mfa_keyring ACCOUNT_IDENTIFIER='+8801ZZZZZZZZZ' ACCOUNT_CHANGE_REASON='Phone reported stolen' java -jar backend/target/backend-0.0.1-SNAPSHOT.jar --spring.profiles.active=provision-admin
 # later, if appropriate:
-ADMIN_PROVISION_MODE=enable PROVISIONER_IDENTIFIER='+8801XXXXXXXXX' PROVISIONER_PASSWORD_FILE=/run/secrets/provisioner_password ACCOUNT_IDENTIFIER='+8801ZZZZZZZZZ' ACCOUNT_CHANGE_REASON='Phone recovered' java -jar backend/target/backend-0.0.1-SNAPSHOT.jar --spring.profiles.active=provision-admin
+ADMIN_PROVISION_MODE=enable PROVISIONER_IDENTIFIER='+8801XXXXXXXXX' PROVISIONER_PASSWORD_FILE=/run/secrets/provisioner_password PROVISIONER_TOTP_CODE_FILE=/run/private/provisioner_code APP_SECURITY_MFA_KEYRING_FILE=/run/secrets/mfa_keyring ACCOUNT_IDENTIFIER='+8801ZZZZZZZZZ' ACCOUNT_CHANGE_REASON='Phone recovered' java -jar backend/target/backend-0.0.1-SNAPSHOT.jar --spring.profiles.active=provision-admin
 ```
 
 - **Disabling** revokes every session of the account at once. Its access tokens are refused from its
   next request (ADR-0028).
 - **Re-enabling** never revives a session: the user signs in again, so a token stolen before the
   disable stays dead.
-- **Refusals:** the last enabled ADMIN cannot be disabled (provision another first), and neither can an
-  unknown or already disabled account.
+- **Refusals:** the last **usable** ADMIN (enabled, with an active factor) cannot be disabled (provision
+  and enroll another first), and neither can an unknown or already disabled account. An ADMIN with no active
+  factor is never enabled (it could not sign in). A refused command whose code was valid **has used that code**:
+  make a new one for the next try.
 - **Audit:** every attempt is recorded once (`account.disabled`, `account.enabled`,
   `account.status_change_refused` or `account.status_change_failed`).
 - **No demotion:** there is no command to demote an ADMIN; disable the account instead.
@@ -187,10 +214,53 @@ Notes:
 - Alert on and review provisioning audit events, and review the ADMIN list periodically (ADR-0024,
   "Operational access").
 
-### Administrator TOTP enrollment (foundation only)
+### Resetting an administrator's authenticator (ADR-0037, D7)
 
-**Not a security control yet:** sign-in still needs only the password (ADR-0037, slice 8A). Do not enroll
-real administrators until enforcement ships and a rollout is authorized.
+For an administrator who **lost or replaced the device**, another ADMIN resets the factor; there is no
+self-reset, no backup code, no SMS or e-mail recovery and no public route. The authorizer must be a
+**different** enabled, enrolled ADMIN and supplies its password and a fresh code, as above. The target's
+identity must first be verified **out of band** (a call back on a number in the staff file, an ID card,
+in person); `TARGET_IDENTITY_VERIFICATION` records, in your words, how you did it. The application cannot
+verify that and says so in the audit.
+
+```sh
+ADMIN_PROVISION_MODE=mfa-reset PROVISIONER_IDENTIFIER='+8801XXXXXXXXX' PROVISIONER_PASSWORD_FILE=/run/secrets/provisioner_password PROVISIONER_TOTP_CODE_FILE=/run/private/provisioner_code APP_SECURITY_MFA_KEYRING_FILE=/run/secrets/mfa_keyring ACCOUNT_IDENTIFIER='+8801ZZZZZZZZZ' MFA_RESET_KIND=lost-device ACCOUNT_CHANGE_REASON='Phone lost on a bus' TARGET_IDENTITY_VERIFICATION='Called back on the staff-file number; ID card checked in person' java -jar backend/target/backend-0.0.1-SNAPSHOT.jar --spring.profiles.active=provision-admin
+```
+
+In one transaction it removes the target's factor, ends every session and outstanding sign-in challenge of the
+account, and records who authorized it, for whom, why and the identity statement. The target must **enroll a
+new factor** (below) before it can sign in again. It does **not** clear a code-check pause: a paused account
+stays paused. It is refused for yourself, for a customer, an unknown, disabled or unenrolled account.
+
+**Suspected compromise** (`MFA_RESET_KIND=suspected-compromise`) does all of the above **and disables the
+account**, because its password may be known. It works whatever the account holds: an active factor, a
+pending enrollment or nothing (a pending enrollment is removed, since its secret may have been delivered).
+The generic `enable` will not bring such an account back; use the recovery below.
+
+**Recover a contained account** (`mfa-recover-compromised`, ADR-0037 R1), only after the owner has approved
+the return of the person to service and the person has been identified out of band. A *different* enabled,
+enrolled ADMIN authorizes it with password and a fresh code, as above. The target must be a **disabled
+ADMIN**; the replacement password (12-128 characters, **not the current one**) comes from a secret file:
+
+```sh
+ADMIN_PROVISION_MODE=mfa-recover-compromised PROVISIONER_IDENTIFIER='+8801XXXXXXXXX' PROVISIONER_PASSWORD_FILE=/run/secrets/provisioner_password PROVISIONER_TOTP_CODE_FILE=/run/private/provisioner_code APP_SECURITY_MFA_KEYRING_FILE=/run/secrets/mfa_keyring ACCOUNT_IDENTIFIER='+8801ZZZZZZZZZ' ACCOUNT_CHANGE_REASON='Owner approved after a new device' TARGET_IDENTITY_VERIFICATION='Called back on the staff-file number; ID card checked in person' REPLACEMENT_PASSWORD_FILE=/run/secrets/replacement_password java -jar backend/target/backend-0.0.1-SNAPSHOT.jar --spring.profiles.active=provision-admin
+```
+
+In one transaction it replaces the password, removes any residual factor, ends every session and challenge,
+moves the account's security generation and enables the account **without a factor**. Hand the new password
+to the person by a separate trusted channel. Until they run `mfa-enroll-begin` and `mfa-enroll-confirm` and
+sign in with a valid code, they can obtain no session and authorize no command (their sign-in answers
+`MFA_ENROLLMENT_REQUIRED`). Delete the replacement-password file afterwards. It does not clear a pause.
+
+**There is no break-glass** for the loss of every administrator or of the keyring (that is deliberate and
+needs an owner decision); keep the keyring backed up apart from the database and at least two administrators
+enrolled.
+
+### Administrator TOTP enrollment
+
+Administrator sign-in needs a code from ADR-0037 checkpoint 8B.2 on. These **offline operator commands**
+create the first factor of an account that has none (a factor that exists is replaced only by the reset above).
+Do not enroll real administrators until a rollout is authorized.
 
 These are **offline operator commands**. Whoever can run them already controls the host, the database and
 the keyring. Password attempts made through them are audited but not rate limited; protection against remote
@@ -248,7 +318,7 @@ ADMIN_PROVISION_MODE=mfa-enroll-confirm ACCOUNT_IDENTIFIER='+8801XXXXXXXXX' ACCO
   confirmed removed: follow the message (delete the named file by hand; run `mfa-enroll-cancel` and do not
   confirm that enrollment). This is audited as `admin.mfa_enrollment_cleanup_failed` if the database allows.
 - `mfa-enroll-cancel` (same identifier and password) removes a pending enrollment. An active factor cannot
-  be replaced or removed by these modes; there is no reset command yet.
+  be replaced or removed by these modes; use `mfa-reset` (above).
 - A pending enrollment allows 5 wrong codes. Ten wrong codes in a row pause the account's code checks for
   15 minutes.
 - Passwords and codes are accepted only from `*_FILE` secret files or the process environment.

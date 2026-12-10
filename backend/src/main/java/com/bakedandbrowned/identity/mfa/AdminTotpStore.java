@@ -113,6 +113,52 @@ class AdminTotpStore {
 		return jdbc.queryForList("SELECT user_id FROM admin_totp_factors ORDER BY user_id", UUID.class);
 	}
 
+	/**
+	 * The ACTIVE factors, with the key each names, of the enabled ADMINs other than {@code excluded}: the
+	 * candidates for "another usable administrator", which the caller must still open (R1, F02). A plain
+	 * read under the global provisioning lock; nothing is locked or changed.
+	 */
+	List<StoredFactor> activeFactorsOfEnabledAdminsOtherThan(UUID excluded) {
+		return jdbc.query("""
+				SELECT f.user_id, f.generation, f.envelope_version, f.key_id, f.nonce, f.ciphertext
+				FROM admin_totp_factors f JOIN users u ON u.id = f.user_id
+				WHERE u.role = 'ADMIN' AND u.enabled AND u.id <> ? AND f.state = 'ACTIVE'
+				ORDER BY f.user_id""",
+				(rs, row) -> new StoredFactor(rs.getObject("user_id", UUID.class), rs.getObject("generation", UUID.class),
+						new SealedSecret(rs.getInt("envelope_version"), rs.getString("key_id"), rs.getBytes("nonce"),
+								rs.getBytes("ciphertext"))),
+				excluded);
+	}
+
+	/** Removes the account's factor in any state; the generation removed, or empty if it had none. */
+	Optional<UUID> deleteAny(UUID userId) {
+		return jdbc.queryForList("DELETE FROM admin_totp_factors WHERE user_id = ? RETURNING generation", UUID.class,
+				userId)
+			.stream()
+			.findFirst();
+	}
+
+	/** Removes the account's ACTIVE factor; the generation removed, or empty if it had none. */
+	Optional<UUID> deleteActive(UUID userId) {
+		return jdbc.queryForList("DELETE FROM admin_totp_factors WHERE user_id = ? AND state = 'ACTIVE' RETURNING generation",
+				UUID.class, userId)
+			.stream()
+			.findFirst();
+	}
+
+	/** Every stored factor with the key it names, for the readiness check. No lock; nothing is changed. */
+	List<StoredFactor> allFactors() {
+		return jdbc.query("""
+				SELECT user_id, generation, envelope_version, key_id, nonce, ciphertext
+				FROM admin_totp_factors ORDER BY user_id""",
+				(rs, row) -> new StoredFactor(rs.getObject("user_id", UUID.class), rs.getObject("generation", UUID.class),
+						new SealedSecret(rs.getInt("envelope_version"), rs.getString("key_id"), rs.getBytes("nonce"),
+								rs.getBytes("ciphertext"))));
+	}
+
+	record StoredFactor(UUID userId, UUID generation, SealedSecret secret) {
+	}
+
 	void insertPending(UUID userId, UUID generation, SealedSecret secret, Instant expiresAt) {
 		jdbc.update("""
 				INSERT INTO admin_totp_factors (user_id, generation, state, envelope_version, key_id, nonce, ciphertext,

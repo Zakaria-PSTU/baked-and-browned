@@ -18,17 +18,22 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.context.annotation.Import;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 
 import com.bakedandbrowned.common.value.PhoneNumber;
+import com.bakedandbrowned.identity.mfa.OperatorMfaTestConfig;
+import com.bakedandbrowned.identity.mfa.OperatorMfaTestConfig.OperatorFactors;
 import com.bakedandbrowned.identity.service.AdminProvisioningService;
 import com.bakedandbrowned.identity.service.AdminProvisioningService.ProvisioningRefused;
+import com.bakedandbrowned.identity.service.PrivilegedOperator;
 
 /**
  * The provision-admin command's service (ADR-0013, ADR-0024): the bootstrap ADMIN, additional
  * ADMINs authorized by an existing enabled ADMIN, no conversion of existing accounts, and an audit
  * record for every attempt without secrets.
  */
+@Import(OperatorMfaTestConfig.class)
 class AdminProvisioningIntegrationTests extends IdentityIntegrationTest {
 
 	private static final String FIRST_PHONE = "+8801711000101";
@@ -39,6 +44,14 @@ class AdminProvisioningIntegrationTests extends IdentityIntegrationTest {
 
 	@Autowired
 	private AdminProvisioningService provisioning;
+
+	@Autowired
+	private OperatorFactors factors;
+
+	private UUID firstId;
+
+	/** A proof of a code no administrator holds: for refusals that are decided before any code is judged. */
+	private static final String NO_PROOF = "000000";
 
 	@Autowired
 	@Qualifier("requestMappingHandlerMapping")
@@ -103,7 +116,7 @@ class AdminProvisioningIntegrationTests extends IdentityIntegrationTest {
 		UUID first = firstAdmin();
 		String phone = phone();
 
-		UUID second = provisioning.provisionAdditionalAdmin(FIRST_PHONE, ADMIN_PASSWORD, " Second Admin ",
+		UUID second = provisioning.provisionAdditionalAdmin(op(), " Second Admin ",
 				PhoneNumber.of(phone), "Second@Example.com", NEW_PASSWORD);
 
 		assertThat(jdbc.queryForMap("SELECT full_name, email, role::text AS role FROM users WHERE id = ?", second))
@@ -122,10 +135,13 @@ class AdminProvisioningIntegrationTests extends IdentityIntegrationTest {
 
 	@Test
 	void theProvisionerMayBeIdentifiedByEmail() {
-		provisioning.provisionFirstAdmin("Store Admin", PhoneNumber.of(FIRST_PHONE), "owner@example.com", ADMIN_PASSWORD);
+		UUID id = provisioning.provisionFirstAdmin("Store Admin", PhoneNumber.of(FIRST_PHONE), "owner@example.com",
+				ADMIN_PASSWORD);
+		factors.enroll(id);
 
-		UUID second = provisioning.provisionAdditionalAdmin("Owner@Example.com", ADMIN_PASSWORD, "Second Admin",
-				PhoneNumber.of(phone()), null, NEW_PASSWORD);
+		UUID second = provisioning.provisionAdditionalAdmin(
+				factors.operator("Owner@Example.com", ADMIN_PASSWORD, id), "Second Admin", PhoneNumber.of(phone()), null,
+				NEW_PASSWORD);
 		assertThat(role(second)).isEqualTo("ADMIN");
 	}
 
@@ -141,6 +157,8 @@ class AdminProvisioningIntegrationTests extends IdentityIntegrationTest {
 		expectRefused(AdminProvisioningService.PROVISIONER_NOT_ADMIN, customerPhone, PASSWORD);
 		jdbc.update("UPDATE users SET enabled = false WHERE id = ?", first);
 		expectRefused(AdminProvisioningService.PROVISIONER_DISABLED, FIRST_PHONE, ADMIN_PASSWORD);
+		// None of these reached the code, so none of them touched the factor's counter or the attempt state.
+		assertThat(jdbc.queryForObject("SELECT count(*) FROM admin_mfa_attempt_state", Integer.class)).isZero();
 
 		assertThat(jdbc.queryForObject("SELECT count(*) FROM users WHERE role = 'ADMIN'", Integer.class)).isEqualTo(1);
 		assertThat(role(customer)).isEqualTo("CUSTOMER");
@@ -175,12 +193,12 @@ class AdminProvisioningIntegrationTests extends IdentityIntegrationTest {
 		register(customerPhone, "nusrat@example.com");
 
 		assertThatIllegalStateException()
-			.isThrownBy(() -> provisioning.provisionAdditionalAdmin(FIRST_PHONE, ADMIN_PASSWORD, "Nusrat Jahan",
-					PhoneNumber.of(customerPhone), null, NEW_PASSWORD))
+			.isThrownBy(() -> provisioning.provisionAdditionalAdmin(op(), "Nusrat Jahan", PhoneNumber.of(customerPhone),
+					null, NEW_PASSWORD))
 			.withMessageContaining("never made ADMIN");
 		assertThatIllegalStateException()
-			.isThrownBy(() -> provisioning.provisionAdditionalAdmin(FIRST_PHONE, ADMIN_PASSWORD, "Nusrat Jahan",
-					PhoneNumber.of(phone()), "NUSRAT@example.com", NEW_PASSWORD));
+			.isThrownBy(() -> provisioning.provisionAdditionalAdmin(op(), "Nusrat Jahan", PhoneNumber.of(phone()),
+					"NUSRAT@example.com", NEW_PASSWORD));
 
 		assertThat(jdbc.queryForObject("SELECT role::text FROM users WHERE phone = ?", String.class, customerPhone))
 			.isEqualTo("CUSTOMER");
@@ -195,8 +213,11 @@ class AdminProvisioningIntegrationTests extends IdentityIntegrationTest {
 	void aWeakPasswordForTheNewAdminIsRefusedAndAudited() {
 		firstAdmin();
 
-		assertThatIllegalArgumentException().isThrownBy(() -> provisioning.provisionAdditionalAdmin(FIRST_PHONE,
-				ADMIN_PASSWORD, "Second Admin", PhoneNumber.of(phone()), null, "too-short"));
+		long before = factors.lastAcceptedStep(firstId);
+		assertThatIllegalArgumentException().isThrownBy(() -> provisioning.provisionAdditionalAdmin(op(),
+				"Second Admin", PhoneNumber.of(phone()), null, "too-short"));
+		// Refused on its face, before any code was judged: the code is not consumed.
+		assertThat(factors.lastAcceptedStep(firstId)).isEqualTo(before);
 		assertThat(jdbc.queryForList("SELECT reason FROM audit_events WHERE action = ?", String.class,
 				AdminProvisioningService.REFUSED))
 			.containsExactly(AdminProvisioningService.WEAK_PASSWORD);
@@ -205,17 +226,28 @@ class AdminProvisioningIntegrationTests extends IdentityIntegrationTest {
 	@Test
 	void concurrentRunsForOneTargetCreateExactlyOneAdmin() throws Exception {
 		firstAdmin();
+		// Three enrolled administrators authorize at once, each with a proof of their own: a proof is spent
+		// by the first run to use it, so concurrent runs by one administrator would only race for replays.
+		String secondPhone = phone();
+		String thirdPhone = phone();
+		UUID second = provisioning.provisionAdditionalAdmin(op(), "Second Admin", PhoneNumber.of(secondPhone), null,
+				NEW_PASSWORD);
+		UUID third = provisioning.provisionAdditionalAdmin(op(), "Third Admin", PhoneNumber.of(thirdPhone), null,
+				NEW_PASSWORD);
+		factors.enroll(second);
+		factors.enroll(third);
+		List<PrivilegedOperator> authorizers = List.of(op(), factors.operator(secondPhone, NEW_PASSWORD, second),
+				factors.operator(thirdPhone, NEW_PASSWORD, third));
 		PhoneNumber target = PhoneNumber.of(phone());
-		int threads = 4;
+		int threads = authorizers.size();
 		CountDownLatch start = new CountDownLatch(1);
 		List<Future<String>> outcomes = new ArrayList<>();
 		try (ExecutorService pool = Executors.newFixedThreadPool(threads)) {
-			for (int i = 0; i < threads; i++) {
+			for (PrivilegedOperator authorizer : authorizers) {
 				outcomes.add(pool.submit(() -> {
 					start.await();
 					try {
-						provisioning.provisionAdditionalAdmin(FIRST_PHONE, ADMIN_PASSWORD, "Second Admin", target, null,
-								NEW_PASSWORD);
+						provisioning.provisionAdditionalAdmin(authorizer, "Fourth Admin", target, null, NEW_PASSWORD);
 						return "CREATED";
 					}
 					catch (ProvisioningRefused ex) {
@@ -237,10 +269,10 @@ class AdminProvisioningIntegrationTests extends IdentityIntegrationTest {
 		assertThat(jdbc.queryForObject("SELECT count(*) FROM audit_events WHERE action = ?", Integer.class,
 				AdminProvisioningService.REFUSED))
 			.isEqualTo(threads - 1);
-		// The bootstrap plus exactly one success for the target, naming the admin that exists.
+		// The bootstrap, the two administrators who then authorized, and exactly one success for the target.
 		assertThat(jdbc.queryForList("SELECT entity_id FROM audit_events WHERE action = ? ORDER BY created_at",
 				UUID.class, AdminProvisioningService.PROVISIONED))
-			.hasSize(2)
+			.hasSize(4)
 			.last()
 			.isEqualTo(jdbc.queryForObject("SELECT id FROM users WHERE phone = ?", UUID.class, target.value()));
 	}
@@ -249,14 +281,15 @@ class AdminProvisioningIntegrationTests extends IdentityIntegrationTest {
 	void auditRecordsNeverContainPasswordsOrFullContactDetails() {
 		firstAdmin();
 		String phone = phone();
-		provisioning.provisionAdditionalAdmin(FIRST_PHONE, ADMIN_PASSWORD, "Second Admin", PhoneNumber.of(phone),
-				"second@example.com", NEW_PASSWORD);
+		PrivilegedOperator authorizer = op();
+		provisioning.provisionAdditionalAdmin(authorizer, "Second Admin", PhoneNumber.of(phone), "second@example.com",
+				NEW_PASSWORD);
 		expectRefused(AdminProvisioningService.PROVISIONER_BAD_PASSWORD, FIRST_PHONE, "a-guessed-password-9");
 
 		String everything = String.join("\n",
 				jdbc.queryForList("SELECT coalesce(reason, '') || ' ' || details::text FROM audit_events", String.class));
 		assertThat(everything).doesNotContain(ADMIN_PASSWORD, NEW_PASSWORD, "a-guessed-password-9", phone,
-				"second@example.com", FIRST_PHONE, "argon2");
+				"second@example.com", FIRST_PHONE, "argon2", authorizer.totpCode());
 	}
 
 	// ------------------------------------------------------------------ audit integrity
@@ -264,50 +297,97 @@ class AdminProvisioningIntegrationTests extends IdentityIntegrationTest {
 	@Test
 	void aSuccessfulProvisioningWritesExactlyOneMatchingSuccessRecord() {
 		UUID first = firstAdmin();
-		UUID second = provisioning.provisionAdditionalAdmin(FIRST_PHONE, ADMIN_PASSWORD, "Second Admin",
-				PhoneNumber.of(phone()), null, NEW_PASSWORD);
+		UUID second = provisioning.provisionAdditionalAdmin(op(), "Second Admin", PhoneNumber.of(phone()), null,
+				NEW_PASSWORD);
 
-		assertThat(jdbc.queryForList("SELECT action, entity_id FROM audit_events ORDER BY created_at"))
+		assertThat(jdbc.queryForList("SELECT action, entity_id FROM audit_events WHERE action = ? ORDER BY created_at",
+				AdminProvisioningService.PROVISIONED))
 			.extracting(r -> r.get("action") + " " + r.get("entity_id"))
 			.containsExactly(AdminProvisioningService.PROVISIONED + " " + first,
 					AdminProvisioningService.PROVISIONED + " " + second);
 		assertThat(jdbc.queryForObject("SELECT details->>'processAccount' FROM audit_events WHERE entity_id = ?",
 				String.class, second))
 			.isEqualTo(System.getProperty("user.name"));
+		// The OS account is a fact about the process, and the record says it is not an identity; the
+		// authorizer is named because both its password and its code were accepted.
+		assertThat(jdbc.queryForMap("SELECT details->>'processAccountIsVerifiedIdentity' AS os, "
+				+ "details->>'passwordVerified' AS password, details->>'totpVerified' AS totp "
+				+ "FROM audit_events WHERE entity_id = ?", second))
+			.containsEntry("os", "false")
+			.containsEntry("password", "true")
+			.containsEntry("totp", "true");
 	}
 
 	@Test
-	void aFailedSuccessAuditRollsBackTheNewAdmin() {
+	void aFailedSuccessAuditRollsBackTheNewAdminAndTheProof() {
 		UUID first = firstAdmin();
 		String phone = phone();
+		long stepBefore = factors.lastAcceptedStep(first);
+		PrivilegedOperator authorizer = op();
 
-		withAuditOutage(AdminProvisioningService.PROVISIONED,
+		withAuditOutage(List.of(AdminProvisioningService.PROVISIONED),
 				() -> assertThatIllegalStateException()
-					.isThrownBy(() -> provisioning.provisionAdditionalAdmin(FIRST_PHONE, ADMIN_PASSWORD, "Second Admin",
+					.isThrownBy(() -> provisioning.provisionAdditionalAdmin(authorizer, "Second Admin",
 							PhoneNumber.of(phone), null, NEW_PASSWORD))
 					.isInstanceOf(AdminProvisioningService.ProvisioningFailed.class)
 					.withMessageContaining("no administrator was created"));
 
 		assertThat(jdbc.queryForObject("SELECT count(*) FROM users WHERE phone = ?", Integer.class, phone)).isZero();
-		assertThat(jdbc.queryForList("SELECT action FROM audit_events ORDER BY created_at", String.class))
+		assertThat(jdbc.queryForList("SELECT action FROM audit_events WHERE action IN (?, ?) ORDER BY created_at",
+				String.class, AdminProvisioningService.PROVISIONED, AdminProvisioningService.FAILED))
 			.containsExactly(AdminProvisioningService.PROVISIONED, AdminProvisioningService.FAILED);
-		assertThat(jdbc.queryForMap("SELECT actor_user_id, reason FROM audit_events WHERE action = ?",
-				AdminProvisioningService.FAILED))
-			.containsEntry("actor_user_id", first)
-			.containsEntry("reason", AdminProvisioningService.PROVISIONING_FAILED);
+		// Rolled back with everything else: the accepted code's step is not used up, and nothing of its
+		// verification (success record, attempt counters) survived.
+		assertThat(factors.lastAcceptedStep(first)).isEqualTo(stepBefore);
+		assertThat(jdbc.queryForObject("SELECT count(*) FROM audit_events WHERE action = ?", Integer.class,
+				"admin.mfa_verification_succeeded"))
+			.isZero();
+		// The failure record is SYSTEM's: whatever was proven inside the rolled-back transaction is not claimed.
+		assertThat(jdbc.queryForMap("""
+				SELECT actor_type::text AS actor_type, actor_user_id, reason, details->>'claimedProvisionerId' AS claimed,
+				       details->>'proofConsumed' AS consumed
+				FROM audit_events WHERE action = ?""", AdminProvisioningService.FAILED))
+			.containsEntry("actor_type", "SYSTEM")
+			.containsEntry("actor_user_id", null)
+			.containsEntry("reason", AdminProvisioningService.PROVISIONING_FAILED)
+			.containsEntry("claimed", first.toString())
+			.containsEntry("consumed", "false");
+		// The same proof still works once the outage is over.
+		provisioning.provisionAdditionalAdmin(authorizer, "Second Admin", PhoneNumber.of(phone), null, NEW_PASSWORD);
+		assertThat(jdbc.queryForObject("SELECT count(*) FROM users WHERE phone = ?", Integer.class, phone)).isEqualTo(1);
 	}
 
 	@Test
-	void aFailedRefusalAuditIsAClearOperationalError() {
+	void aRefusalWhoseAuditFailsIsAFailureThatRollsBackWhatItCounted() {
 		firstAdmin();
 
-		withAuditOutage(AdminProvisioningService.REFUSED,
+		withAuditOutage(List.of(AdminProvisioningService.REFUSED),
 				() -> assertThatIllegalStateException()
-					.isThrownBy(() -> provisioning.provisionAdditionalAdmin(FIRST_PHONE, "wrong-password-123",
-							"Second Admin", PhoneNumber.of(phone()), null, NEW_PASSWORD))
+					.isThrownBy(() -> provisioning.provisionAdditionalAdmin(
+							new PrivilegedOperator(FIRST_PHONE, "wrong-password-123", NO_PROOF), "Second Admin",
+							PhoneNumber.of(phone()), null, NEW_PASSWORD))
+					.isInstanceOf(AdminProvisioningService.ProvisioningFailed.class)
+					.withMessageContaining("rolled back")
+					.withMessageNotContaining("wrong-password-123"));
+
+		assertThat(jdbc.queryForObject("SELECT count(*) FROM users WHERE role = 'ADMIN'", Integer.class)).isEqualTo(1);
+		assertThat(jdbc.queryForList("SELECT action FROM audit_events WHERE action <> ? ORDER BY created_at", String.class,
+				AdminProvisioningService.PROVISIONED))
+			.containsExactly(AdminProvisioningService.FAILED);
+	}
+
+	@Test
+	void ifTheFailureCannotBeAuditedEitherTheOperatorGetsAClearError() {
+		firstAdmin();
+
+		withAuditOutage(List.of(AdminProvisioningService.REFUSED, AdminProvisioningService.FAILED),
+				() -> assertThatIllegalStateException()
+					.isThrownBy(() -> provisioning.provisionAdditionalAdmin(
+							new PrivilegedOperator(FIRST_PHONE, "wrong-password-123", NO_PROOF), "Second Admin",
+							PhoneNumber.of(phone()), null, NEW_PASSWORD))
 					.isInstanceOf(AdminProvisioningService.ProvisioningAuditFailure.class)
 					.withMessageContaining("could not be recorded in audit_events")
-					.withMessageContaining(AdminProvisioningService.PROVISIONER_BAD_PASSWORD)
+					.withMessageContaining(AdminProvisioningService.PROVISIONING_FAILED)
 					.withMessageNotContaining("wrong-password-123"));
 
 		assertThat(jdbc.queryForObject("SELECT count(*) FROM users WHERE role = 'ADMIN'", Integer.class)).isEqualTo(1);
@@ -321,11 +401,10 @@ class AdminProvisioningIntegrationTests extends IdentityIntegrationTest {
 		UUID first = firstAdmin();
 		PhoneNumber target = PhoneNumber.of(phone());
 
-		UUID second = provisioning.provisionAdditionalAdmin(FIRST_PHONE, ADMIN_PASSWORD, "Second Admin", target, null,
-				NEW_PASSWORD);
+		UUID second = provisioning.provisionAdditionalAdmin(op(), "Second Admin", target, null, NEW_PASSWORD);
 		for (int i = 0; i < 2; i++) {
-			assertThatIllegalStateException().isThrownBy(() -> provisioning.provisionAdditionalAdmin(FIRST_PHONE,
-					ADMIN_PASSWORD, "Second Admin", target, null, NEW_PASSWORD));
+			assertThatIllegalStateException().isThrownBy(
+					() -> provisioning.provisionAdditionalAdmin(op(), "Second Admin", target, null, NEW_PASSWORD));
 		}
 
 		assertThat(jdbc.queryForObject("SELECT count(*) FROM users WHERE phone = ?", Integer.class, target.value()))
@@ -365,13 +444,14 @@ class AdminProvisioningIntegrationTests extends IdentityIntegrationTest {
 
 	// ------------------------------------------------------------------ helpers
 
-	/** Makes the database reject audit inserts for {@code action} while {@code body} runs. */
-	private void withAuditOutage(String action, Runnable body) {
+	/** Makes the database reject audit inserts for these actions while {@code body} runs. */
+	private void withAuditOutage(List<String> actions, Runnable body) {
 		jdbc.execute("""
 				CREATE FUNCTION qa_simulated_audit_outage() RETURNS trigger LANGUAGE plpgsql AS $$
 				BEGIN RAISE EXCEPTION 'simulated audit outage'; END $$""");
-		jdbc.execute("CREATE TRIGGER qa_simulated_audit_outage BEFORE INSERT ON audit_events FOR EACH ROW WHEN (NEW.action = '"
-				+ action + "') EXECUTE FUNCTION qa_simulated_audit_outage()");
+		jdbc.execute("CREATE TRIGGER qa_simulated_audit_outage BEFORE INSERT ON audit_events FOR EACH ROW WHEN (NEW.action IN ("
+				+ String.join(", ", actions.stream().map(a -> "'" + a + "'").toList())
+				+ ")) EXECUTE FUNCTION qa_simulated_audit_outage()");
 		try {
 			body.run();
 		}
@@ -383,7 +463,8 @@ class AdminProvisioningIntegrationTests extends IdentityIntegrationTest {
 
 	private String refusalMessage(String provisionerIdentifier, String provisionerPassword) {
 		try {
-			provisioning.provisionAdditionalAdmin(provisionerIdentifier, provisionerPassword, "Second Admin",
+			provisioning.provisionAdditionalAdmin(
+					new PrivilegedOperator(provisionerIdentifier, provisionerPassword, NO_PROOF), "Second Admin",
 					PhoneNumber.of(phone()), null, NEW_PASSWORD);
 		}
 		catch (ProvisioningRefused ex) {
@@ -392,14 +473,24 @@ class AdminProvisioningIntegrationTests extends IdentityIntegrationTest {
 		throw new AssertionError("expected a refusal");
 	}
 
+	/** The bootstrap administrator, enrolled with a real factor so that it can authorize commands. */
 	private UUID firstAdmin() {
-		return provisioning.provisionFirstAdmin("Store Admin", PhoneNumber.of(FIRST_PHONE), null, ADMIN_PASSWORD);
+		firstId = provisioning.provisionFirstAdmin("Store Admin", PhoneNumber.of(FIRST_PHONE), null, ADMIN_PASSWORD);
+		factors.enroll(firstId);
+		return firstId;
 	}
 
+	/** The first administrator as an authorizer, with a fresh one-time code. */
+	private PrivilegedOperator op() {
+		return factors.operator(FIRST_PHONE, ADMIN_PASSWORD, firstId);
+	}
+
+	/** For refusals decided before the code is judged, which therefore carry none that matters. */
 	private void expectRefused(String code, String provisionerIdentifier, String provisionerPassword) {
 		assertThatIllegalStateException()
-			.isThrownBy(() -> provisioning.provisionAdditionalAdmin(provisionerIdentifier, provisionerPassword,
-					"Second Admin", PhoneNumber.of(phone()), null, NEW_PASSWORD))
+			.isThrownBy(() -> provisioning.provisionAdditionalAdmin(
+					new PrivilegedOperator(provisionerIdentifier, provisionerPassword, NO_PROOF), "Second Admin",
+					PhoneNumber.of(phone()), null, NEW_PASSWORD))
 			.isInstanceOfSatisfying(ProvisioningRefused.class, ex -> assertThat(ex.code()).isEqualTo(code))
 			.withMessageNotContaining(provisionerPassword);
 	}

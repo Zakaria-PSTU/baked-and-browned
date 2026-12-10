@@ -187,10 +187,15 @@ class AdminMfaCommandIntegrationTests extends IdentityIntegrationTest {
 			.isEqualTo("MFA_ENROLLMENT_REQUIRED");
 	}
 
+	/**
+	 * Linux only: off Linux the platform is refused first, before the runner looks at any source (the
+	 * test above); on Linux the keyring is judged first, so one is supplied.
+	 */
 	@Test
+	@EnabledOnOs(OS.LINUX)
 	void refusesPasswordsAndCodesOutsideTheProcessEnvironment(CapturedOutput output) {
 		Map<String, String> variables = Map.of("ADMIN_PROVISION_MODE", "mfa-enroll-confirm", "ACCOUNT_IDENTIFIER",
-				ADMIN_PHONE);
+				ADMIN_PHONE, "APP_SECURITY_MFA_KEYRING_FILE", keyring());
 
 		assertThatThrownBy(() -> command(variables, "--TOTP_CODE=123456")).isInstanceOf(IllegalStateException.class)
 			.hasMessageStartingWith("TOTP_CODE must not be set in a command-line argument");

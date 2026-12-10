@@ -9,6 +9,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.Function;
 
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -23,6 +24,7 @@ import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
 
 import com.bakedandbrowned.common.security.JwtSigningKey;
+import com.bakedandbrowned.identity.mfa.MfaReadiness;
 import com.bakedandbrowned.notification.sms.SmsMode;
 
 /**
@@ -48,6 +50,13 @@ import com.bakedandbrowned.notification.sms.SmsMode;
  * {@code dev} or {@code test}, the only way the fake adapters could load. The rules only look at
  * settings; the adapters still validate their own
  * details (for example the SMS address scheme) when they are created.
+ * <p>
+ * Since ADR-0037 (8B.3) it also refuses a production that cannot open the administrator MFA keyring:
+ * an unsupported platform (only Linux is), no keyring path, or a keyring file that is missing, not owned
+ * by the account running the application, readable by others, in a Git working tree or malformed. That
+ * is judged by reading the file, still before any database access. Whether the stored factors open
+ * under the keyring needs the database, and is checked right after it, before the web server starts
+ * ({@code MfaFactorKeyStartupCheck}).
  */
 @Component
 @Profile("prod & !provision-admin")
@@ -81,6 +90,15 @@ public class ProductionReadinessCheck implements BeanFactoryPostProcessor, Envir
 
 	/** What must be fixed before production starts; empty when ready. Names settings, never values. */
 	public static List<String> problems(Environment environment) {
+		return problems(environment, MfaReadiness::keyringProblems);
+	}
+
+	/**
+	 * As {@link #problems(Environment)}, with the judgement of the MFA keyring supplied: tests of the
+	 * other rules use it, so that they do not depend on the platform they run on. Production always
+	 * passes {@link MfaReadiness#keyringProblems}.
+	 */
+	static List<String> problems(Environment environment, Function<@Nullable String, List<String>> keyring) {
 		Binder binder = Binder.get(environment);
 		List<String> problems = new ArrayList<>();
 
@@ -120,6 +138,9 @@ public class ProductionReadinessCheck implements BeanFactoryPostProcessor, Envir
 					+ "RSA key of 2048 bits or more, from the secret store");
 		}
 		smsProblems(binder, environment, problems);
+		// ADR-0037, D8: the keyring that protects administrators' TOTP secrets: platform, path, permissions
+		// and format, judged before the database is touched. There is no fallback key and no way to skip it.
+		problems.addAll(keyring.apply(environment.getProperty("app.security.mfa.keyring-file")));
 		List<String> profiles = Arrays.asList(environment.getActiveProfiles());
 		if (profiles.contains("dev") || profiles.contains("test")) {
 			problems.add("spring.profiles.active (SPRING_PROFILES_ACTIVE) must not combine prod with dev or test: "

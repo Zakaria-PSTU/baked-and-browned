@@ -47,11 +47,12 @@ app:
       private-key:
       allow-ephemeral-key: false
     mfa:
-      # Administrator TOTP foundation (ADR-0037, slice 8A: not enforced at sign-in). Absolute path of the
-      # keyring that encrypts TOTP secrets, an owner-only file outside the repository (rules in README):
-      # APP_SECURITY_MFA_KEYRING_FILE.
+      # Administrator TOTP (ADR-0037). Absolute path of the keyring that encrypts TOTP secrets, an
+      # owner-only file outside the repository (rules in README): APP_SECURITY_MFA_KEYRING_FILE.
       # Usable only on Linux (ext4, XFS, Btrfs, tmpfs or overlay); refused elsewhere, with no override.
-      # Read only by the MFA operator commands, so the web application starts without it on any platform.
+      # Mandatory under the prod profile (checked before the database, then every stored factor after it),
+      # and for the privileged and mfa-* modes of the provision-admin command. Optional for local
+      # development, where only administrator sign-in and those commands need it.
       keyring-file:
     # Refresh sessions (ADR-0025). Each refresh extends a session by `idle`, never past `absolute`
     # after its login. V13 backfilled pre-existing sessions with the absolute values below (30d, 12h).

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -14,9 +15,13 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Import;
 
 import com.bakedandbrowned.common.value.PhoneNumber;
 import com.bakedandbrowned.common.web.ApiException;
+import com.bakedandbrowned.identity.mfa.OperatorMfaTestConfig;
+import com.bakedandbrowned.identity.mfa.OperatorMfaTestConfig.OperatorFactors;
+import com.bakedandbrowned.identity.service.PrivilegedOperator;
 import com.bakedandbrowned.identity.service.AdminProvisioningService;
 import com.bakedandbrowned.identity.service.AuthService;
 import com.bakedandbrowned.identity.service.AuthSession;
@@ -33,6 +38,7 @@ import com.bakedandbrowned.identity.service.AuthSession;
  * reuse-detection and concurrent-reuse tests failed (a live successor survived, or PostgreSQL
  * reported deadlock 40P01).
  */
+@Import(OperatorMfaTestConfig.class)
 class RevocationRaceIntegrationTests extends IdentityIntegrationTest {
 
 	private static final long HOLD_MS = 1500;
@@ -46,6 +52,20 @@ class RevocationRaceIntegrationTests extends IdentityIntegrationTest {
 
 	@Autowired
 	private AdminProvisioningService provisioning;
+
+	@Autowired
+	private OperatorFactors factors;
+
+	/** The bootstrap administrator, enrolled with a real factor so that it can authorize commands. */
+	private UUID admin(String phone) {
+		UUID id = provisioning.provisionFirstAdmin("Store Admin", PhoneNumber.of(phone), null, ADMIN_PASSWORD);
+		factors.enroll(id);
+		return id;
+	}
+
+	private PrivilegedOperator op(String phone, UUID id) {
+		return factors.operator(phone, ADMIN_PASSWORD, id);
+	}
 
 	@AfterEach
 	void dropDelays() {
@@ -125,7 +145,7 @@ class RevocationRaceIntegrationTests extends IdentityIntegrationTest {
 	@Test
 	void theDisableCommandRacingARefreshLeavesNoTokenEvenAfterReEnabling() throws Exception {
 		// ADR-0029: unlike a bare database update, the command revokes at once, under the family lock.
-		provisioning.provisionFirstAdmin("Store Admin", PhoneNumber.of("+8801711000301"), null, ADMIN_PASSWORD);
+		UUID admin = admin("+8801711000301");
 		String phone = register(phone(), null);
 		Session session = login(phone, PASSWORD);
 		delayInsertsOfRefreshTokens();
@@ -134,7 +154,7 @@ class RevocationRaceIntegrationTests extends IdentityIntegrationTest {
 			var rotated = auth.refresh(session.refreshToken());
 			return rotated.refreshToken() + " " + rotated.response().accessToken();
 		}, () -> {
-			provisioning.disableAccount("+8801711000301", ADMIN_PASSWORD, phone, "Phone reported stolen");
+			provisioning.disableAccount(op("+8801711000301", admin), phone, "Phone reported stolen");
 			return "DISABLED";
 		});
 
@@ -145,7 +165,7 @@ class RevocationRaceIntegrationTests extends IdentityIntegrationTest {
 		report("disable command vs refresh", successor);
 		assertThat(liveTokens()).as("live refresh tokens right after the disable, before any refresh").isZero();
 
-		provisioning.enableAccount("+8801711000301", ADMIN_PASSWORD, phone, "Phone recovered");
+		provisioning.enableAccount(op("+8801711000301", admin), phone, "Phone recovered");
 		assertThat(attempt(() -> auth.refresh(successor))).as("the racing successor after re-enabling").isEqualTo("401");
 		assertThat(attempt(() -> auth.refresh(session.refreshToken()))).isEqualTo("401");
 		// ADR-0031: neither access token, the original nor the racing one, is accepted again.
@@ -158,7 +178,7 @@ class RevocationRaceIntegrationTests extends IdentityIntegrationTest {
 	void aSignInRacingADisableGetsNothingThatOutlivesTheDisable() throws Exception {
 		// ADR-0031: the sign-in reads the account (enabled, version N) before the disable commits and
 		// saves its session after; its tokens carry N, which the disable has already moved on.
-		provisioning.provisionFirstAdmin("Store Admin", PhoneNumber.of("+8801711000302"), null, ADMIN_PASSWORD);
+		UUID admin = admin("+8801711000302");
 		String phone = register(phone(), null);
 		delayInsertsOfRefreshTokens();
 
@@ -166,7 +186,7 @@ class RevocationRaceIntegrationTests extends IdentityIntegrationTest {
 			var signedIn = (AuthSession) auth.login(new com.bakedandbrowned.identity.dto.LoginRequest(phone, PASSWORD));
 			return signedIn.refreshToken() + " " + signedIn.response().accessToken();
 		}, () -> {
-			provisioning.disableAccount("+8801711000302", ADMIN_PASSWORD, phone, "Phone reported stolen");
+			provisioning.disableAccount(op("+8801711000302", admin), phone, "Phone reported stolen");
 			return "DISABLED";
 		});
 
@@ -176,7 +196,7 @@ class RevocationRaceIntegrationTests extends IdentityIntegrationTest {
 		report("sign-in vs disable command", racing[0]);
 		assertThat(ordersStatus(racing[1])).as("the racing access token while disabled").isEqualTo(401);
 
-		provisioning.enableAccount("+8801711000302", ADMIN_PASSWORD, phone, "Phone recovered");
+		provisioning.enableAccount(op("+8801711000302", admin), phone, "Phone recovered");
 		assertThat(ordersStatus(racing[1])).as("the racing access token after re-enabling").isEqualTo(401);
 		assertThat(attempt(() -> auth.refresh(racing[0]))).as("the racing session after re-enabling").isEqualTo("401");
 		assertThat(liveTokens()).as("live refresh tokens once the racing session was presented").isZero();

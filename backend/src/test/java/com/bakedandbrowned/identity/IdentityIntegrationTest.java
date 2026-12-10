@@ -26,6 +26,7 @@ import org.springframework.test.web.servlet.request.RequestPostProcessor;
 
 import com.bakedandbrowned.AdminSessions;
 import com.bakedandbrowned.IntegrationTest;
+import com.bakedandbrowned.identity.mfa.OperatorMfaTestConfig;
 
 import jakarta.servlet.http.Cookie;
 import tools.jackson.databind.JsonNode;
@@ -57,10 +58,17 @@ abstract class IdentityIntegrationTest {
 	@Autowired
 	private org.springframework.security.oauth2.jwt.JwtEncoder fixtureEncoder;
 
+	/** Present only in tests that import the operator MFA fixtures: back to real time between tests. */
+	@Autowired(required = false)
+	private OperatorMfaTestConfig.TestClock operatorClock;
+
 	@BeforeEach
 	@AfterEach
 	void resetUsers() {
 		jdbc.execute("TRUNCATE users CASCADE");
+		if (operatorClock != null) {
+			operatorClock.reset();
+		}
 	}
 
 	/** A unique valid Bangladeshi mobile number. */
