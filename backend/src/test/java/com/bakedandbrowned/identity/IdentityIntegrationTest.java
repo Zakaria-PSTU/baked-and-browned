@@ -4,9 +4,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -21,7 +24,9 @@ import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
 
+import com.bakedandbrowned.AdminSessions;
 import com.bakedandbrowned.IntegrationTest;
+import com.bakedandbrowned.identity.mfa.OperatorMfaTestConfig;
 
 import jakarta.servlet.http.Cookie;
 import tools.jackson.databind.JsonNode;
@@ -50,10 +55,20 @@ abstract class IdentityIntegrationTest {
 	@Autowired
 	protected JsonMapper json;
 
+	@Autowired
+	private org.springframework.security.oauth2.jwt.JwtEncoder fixtureEncoder;
+
+	/** Present only in tests that import the operator MFA fixtures: back to real time between tests. */
+	@Autowired(required = false)
+	private OperatorMfaTestConfig.TestClock operatorClock;
+
 	@BeforeEach
 	@AfterEach
 	void resetUsers() {
 		jdbc.execute("TRUNCATE users CASCADE");
+		if (operatorClock != null) {
+			operatorClock.reset();
+		}
 	}
 
 	/** A unique valid Bangladeshi mobile number. */
@@ -97,6 +112,32 @@ abstract class IdentityIntegrationTest {
 			.andExpect(status().isOk())
 			.andReturn();
 		return Session.from(result, json);
+	}
+
+	/** A password sign-in that is not expected to open a session, with the response it got. */
+	JsonNode loginWithoutSession(String identifier, String password, int status) throws Exception {
+		String body = json.writeValueAsString(Map.of("identifier", identifier, "password", password));
+		MvcResult result = mockMvc
+			.perform(post("/api/v1/auth/login").with(fromNewIp()).contentType(MediaType.APPLICATION_JSON).content(body))
+			.andExpect(status().is(status))
+			.andReturn();
+		assertThat(result.getResponse().getHeaders(HttpHeaders.SET_COOKIE)).isEmpty();
+		return json.readTree(result.getResponse().getContentAsString());
+	}
+
+	/**
+	 * An ADMIN that an accepted one-time code signed in (ADR-0037): its password alone opens no session
+	 * any more, so tests that need one use the rows such a sign-in leaves ({@link AdminSessions}).
+	 */
+	Session signedInAdmin(String phone) {
+		return signedInAdmin(phone, Instant.now());
+	}
+
+	Session signedInAdmin(String phone, Instant now) {
+		UUID id = jdbc.queryForObject("SELECT id FROM users WHERE phone = ?", UUID.class, phone);
+		AdminSessions.SignedIn signedIn = AdminSessions.signedIn(jdbc, fixtureEncoder, id, now, Duration.ofHours(8),
+				Duration.ofHours(12));
+		return new Session(signedIn.accessToken(), signedIn.refreshToken(), "xsrf-" + UUID.randomUUID(), null);
 	}
 
 	/** {@code POST /auth/refresh} as a browser would send it, with a valid CSRF pair. */

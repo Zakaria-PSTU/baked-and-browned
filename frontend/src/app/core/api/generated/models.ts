@@ -40,6 +40,8 @@ export type { ManualPaymentAccount } from './models/manual-payment-account';
 export type { ManualPaymentProvider } from './models/manual-payment-provider';
 export type { ManualPaymentSubmission } from './models/manual-payment-submission';
 export type { ManualSubmissionStatus } from './models/manual-submission-status';
+export type { MfaChallengeResponse } from './models/mfa-challenge-response';
+export type { MfaVerifyRequest } from './models/mfa-verify-request';
 export type { Money } from './models/money';
 export type { NoticeChannel } from './models/notice-channel';
 export type { NoticeKind } from './models/notice-kind';

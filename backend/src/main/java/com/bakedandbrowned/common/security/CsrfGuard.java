@@ -51,6 +51,21 @@ public class CsrfGuard {
 		}
 	}
 
+	/**
+	 * For the requests that carry a password or a code ({@code /auth/login}, {@code /auth/mfa/verify}),
+	 * which have no CSRF cookie yet: a browser always sends {@code Origin} with a cross-site POST, so
+	 * if there is one it must be exactly one of the allowed origins, else 403 with the same detail
+	 * as above (a login forged from another site would sign the victim in as someone else). A
+	 * request without {@code Origin} is a non-browser client: it is accepted, since it has no cookie
+	 * jar to abuse, and everything it sends is JSON ({@code consumes}).
+	 */
+	public void verifyOriginIfPresent(HttpServletRequest request) {
+		List<String> origins = java.util.Collections.list(request.getHeaders("Origin"));
+		if (!origins.isEmpty() && !(origins.size() == 1 && allowedOrigins.contains(origins.get(0)))) {
+			throw ApiException.forbidden(CSRF_REJECTED, "The request failed cross-site request forgery checks.");
+		}
+	}
+
 	/** The first cookie with this name, or {@code null}. */
 	public static @Nullable String cookie(HttpServletRequest request, String name) {
 		Cookie[] cookies = request.getCookies();

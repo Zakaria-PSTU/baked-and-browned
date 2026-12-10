@@ -67,3 +67,8 @@ The decision above is unchanged. Accepted with these three points stated explici
 - **`ver` stays.** It still covers a hand-written `UPDATE` of `enabled`, which revokes no session. The two checks are independent and both fail closed.
 - The decision text above and the Rollout notes are unchanged. Until ADR-0032 is accepted, treat the logout limitation as fixed in the code but not yet as an accepted decision.
 - ADR-0032 was accepted on 2026-11-22. The logout limitation described above is resolved as a decision as well as in the code.
+
+## Amendment (2026-12-09, ADR-0037 checkpoint 8B.1)
+- **The version now also moves** when `role`, `password_hash` or `security_generation` changes (migration V22). It still cannot be set directly, and one statement moves it at most once. This supersedes "A role change doesn't move the version" under Remaining limitations: a role or password change now ends the account's sessions.
+- A refresh refused for a moved version is recorded as `SECURITY_CHANGE`, not `ACCOUNT_DISABLED`.
+- **A sign-in now takes the account's lock**, which a status change also holds, so a sign-in racing a disable waits for it and is refused. The version binding described under Concurrency still protects against SQL run by hand.

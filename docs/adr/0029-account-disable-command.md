@@ -61,3 +61,6 @@
 ## Amendment (2026-11-22, ADR-0032)
 - **The logout limit in the previous amendment is resolved by ADR-0032 (Proposed).** A logout now stops its session's access tokens on the next request. The disable and enable command is unchanged: it revokes every session, which now also ends every access token those sessions issued.
 - ADR-0032 was accepted on 2026-11-22.
+
+## Amendment (2026-12-09, ADR-0037 checkpoint 8B.1)
+- **Lock order:** the provisioning lock, then the advisory locks of the provisioner's and the target's accounts, then the target's family locks, then rows. Several locks of one kind are taken in the order of the keys locked. No session of the target can be started or rotated while the command runs.

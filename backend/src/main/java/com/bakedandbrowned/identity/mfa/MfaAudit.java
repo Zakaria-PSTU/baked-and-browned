@@ -15,9 +15,10 @@ import org.springframework.transaction.support.TransactionTemplate;
 import com.bakedandbrowned.audit.service.AuditLog;
 
 /**
- * MFA security events in {@code audit_events}. The actor is SYSTEM: an operator command has no
- * authenticated application user behind it, and the OS account it runs as is recorded only as such.
- * Details never hold a password, code, secret, nonce or ciphertext.
+ * MFA security events in {@code audit_events}. The actor is SYSTEM: neither an operator command nor
+ * an unfinished sign-in has an authenticated application user behind it, and the OS account the
+ * process runs as is recorded only as such. Details never hold a password, code, secret, nonce,
+ * ciphertext, challenge token or its hash.
  */
 @Component
 public class MfaAudit {
@@ -31,6 +32,8 @@ public class MfaAudit {
 			ENROLLMENT_REFUSED = "admin.mfa_enrollment_refused",
 			VERIFICATION_SUCCEEDED = "admin.mfa_verification_succeeded",
 			VERIFICATION_REFUSED = "admin.mfa_verification_refused", FACTOR_REWRAPPED = "admin.mfa_factor_rewrapped",
+			CHALLENGE_ISSUED = "admin.mfa_challenge_issued", CHALLENGE_REFUSED = "admin.mfa_challenge_refused",
+			SESSION_STARTED = "admin.mfa_session_started",
 			OPERATION_FAILED = "admin.mfa_operation_failed";
 
 	private static final Logger log = LoggerFactory.getLogger(MfaAudit.class);
@@ -50,6 +53,15 @@ public class MfaAudit {
 		Map<String, Object> details = new LinkedHashMap<>(extra);
 		details.put("processAccount", System.getProperty("user.name", "unknown"));
 		audit.system(action, "USER", userId, reason, details);
+	}
+
+	/**
+	 * An administrator session opened by an accepted code, in the caller's transaction so it commits
+	 * or rolls back with the session itself.
+	 */
+	public void recordSessionStarted(UUID userId, UUID familyId, UUID factorGeneration) {
+		record(SESSION_STARTED, userId, null,
+				Map.of("family", familyId.toString(), "generation", factorGeneration.toString()));
 	}
 
 	/**

@@ -9,7 +9,7 @@ import org.springframework.stereotype.Component;
 /**
  * Loads the keyring named by {@code app.security.mfa.keyring-file}
  * ({@code APP_SECURITY_MFA_KEYRING_FILE}) when an operation needs it. Nothing is read at startup,
- * so the web application, which does no MFA yet, starts without one. There is no built-in key and
+ * so the web application starts without one and refuses an MFA code (503) until one is configured. There is no built-in key and
  * no fallback to the JWT key.
  */
 @Component

@@ -94,7 +94,7 @@ class SessionLifetimeIntegrationTests extends IdentityIntegrationTest {
 
 	@Test
 	void adminSessionEndsTwelveHoursAfterLoginHoweverActive() throws Exception {
-		Session session = login(admin(), PASSWORD);
+		Session session = signedInAdmin(admin(), CLOCK.instant());
 
 		CLOCK.advance(Duration.ofHours(7));
 		MvcResult first = mockMvc.perform(refreshRequest(session)).andExpect(status().isOk()).andReturn();
@@ -114,7 +114,7 @@ class SessionLifetimeIntegrationTests extends IdentityIntegrationTest {
 
 	@Test
 	void adminSessionEndsAfterEightIdleHours() throws Exception {
-		Session session = login(admin(), PASSWORD);
+		Session session = signedInAdmin(admin(), CLOCK.instant());
 		assertThat(jdbc.queryForObject("SELECT expires_at FROM refresh_tokens", Instant.class))
 			.isEqualTo(START.plus(Duration.ofHours(8)));
 
@@ -123,16 +123,22 @@ class SessionLifetimeIntegrationTests extends IdentityIntegrationTest {
 	}
 
 	@Test
-	void refreshUsesTheCurrentRoleButKeepsTheSessionEnd() throws Exception {
+	void aRoleChangeEndsTheSessionAndTheNextSignInGetsTheNewRolesLifetime() throws Exception {
+		// ADR-0037, D5: a customer session is never carried into an ADMIN one.
 		String phone = register(phone(), null);
 		Session session = login(phone, PASSWORD);
 		jdbc.update("UPDATE users SET role = 'ADMIN' WHERE phone = ?", phone);
 
 		CLOCK.advance(Duration.ofHours(1));
-		MvcResult result = mockMvc.perform(refreshRequest(session)).andExpect(status().isOk()).andReturn();
+		mockMvc.perform(refreshRequest(session)).andExpect(status().isUnauthorized());
+		assertThat(jdbc.queryForList("SELECT revoke_reason FROM refresh_tokens", String.class))
+			.containsExactly("SECURITY_CHANGE");
 
-		assertMaxAge(result, Duration.ofHours(8));
-		assertThat(familyEnds()).containsOnly(START.plus(Duration.ofDays(30)));
+		// A password alone no longer signs an administrator in; the session an accepted code opens has the new lifetime.
+		loginWithoutSession(phone, PASSWORD, 403);
+		signedInAdmin(phone, CLOCK.instant());
+		assertThat(familyEnds()).containsExactlyInAnyOrder(START.plus(Duration.ofDays(30)),
+				START.plus(Duration.ofHours(13)));
 	}
 
 	// ------------------------------------------------------------------ isolation

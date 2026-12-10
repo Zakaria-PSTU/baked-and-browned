@@ -73,11 +73,24 @@ public class RefreshToken {
 	@Column(name = "token_version", nullable = false, updatable = false)
 	private int tokenVersion;
 
+	/**
+	 * When this family's one-time code was accepted (ADR-0037, D4): set only for the session an
+	 * accepted MFA proof opened, copied unchanged to every successor and never set later. Both
+	 * assurance columns are null for a customer's and for any password-only family.
+	 */
+	@Column(name = "mfa_verified_at", updatable = false)
+	private @Nullable Instant mfaVerifiedAt;
+
+	/** The factor generation whose code was accepted; null exactly when {@code mfaVerifiedAt} is. */
+	@Column(name = "mfa_factor_generation", updatable = false)
+	private @Nullable UUID mfaFactorGeneration;
+
 	protected RefreshToken() {
 	}
 
 	private RefreshToken(UserAccount user, String tokenHash, UUID familyId, Instant expiresAt,
-			Instant familyExpiresAt, int tokenVersion) {
+			Instant familyExpiresAt, int tokenVersion, @Nullable Instant mfaVerifiedAt,
+			@Nullable UUID mfaFactorGeneration) {
 		if (expiresAt.isAfter(familyExpiresAt)) {
 			throw new IllegalArgumentException("a refresh token must not outlive its family");
 		}
@@ -89,13 +102,40 @@ public class RefreshToken {
 		this.familyId = familyId;
 		this.expiresAt = expiresAt;
 		this.familyExpiresAt = familyExpiresAt;
+		if ((mfaVerifiedAt == null) != (mfaFactorGeneration == null)) {
+			throw new IllegalArgumentException("MFA assurance is both a time and a factor generation, or neither");
+		}
 		this.tokenVersion = tokenVersion;
+		this.mfaVerifiedAt = mfaVerifiedAt;
+		this.mfaFactorGeneration = mfaFactorGeneration;
 	}
 
-	/** @param tokenVersion the family's version: the account's at sign-in, then the presented token's */
+	/**
+	 * A token without MFA assurance: a customer's, or any password-only family.
+	 *
+	 * @param tokenVersion the family's version: the account's at sign-in, then the presented token's
+	 */
 	public static RefreshToken issue(UserAccount user, String tokenHash, UUID familyId, Instant expiresAt,
 			Instant familyExpiresAt, int tokenVersion) {
-		return new RefreshToken(user, tokenHash, familyId, expiresAt, familyExpiresAt, tokenVersion);
+		return new RefreshToken(user, tokenHash, familyId, expiresAt, familyExpiresAt, tokenVersion, null, null);
+	}
+
+	/**
+	 * A token of a family that an accepted one-time code opened, or a successor of one: the
+	 * assurance of the presented token, copied unchanged. A refresh never adds assurance.
+	 */
+	public static RefreshToken issueAssured(UserAccount user, String tokenHash, UUID familyId, Instant expiresAt,
+			Instant familyExpiresAt, int tokenVersion, Instant mfaVerifiedAt, UUID mfaFactorGeneration) {
+		return new RefreshToken(user, tokenHash, familyId, expiresAt, familyExpiresAt, tokenVersion, mfaVerifiedAt,
+				mfaFactorGeneration);
+	}
+
+	public @Nullable Instant getMfaVerifiedAt() {
+		return mfaVerifiedAt;
+	}
+
+	public @Nullable UUID getMfaFactorGeneration() {
+		return mfaFactorGeneration;
 	}
 
 	public int getTokenVersion() {

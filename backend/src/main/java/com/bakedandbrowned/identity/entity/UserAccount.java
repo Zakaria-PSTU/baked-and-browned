@@ -58,7 +58,8 @@ public class UserAccount {
 
 	/**
 	 * ADR-0031: moves on (by a database trigger, never by the application) whenever
-	 * {@code enabled} changes. Starts at 0, the column default, for a new account.
+	 * {@code enabled}, {@code role}, {@code password_hash} or {@code security_generation} changes
+	 * (ADR-0037, D5). Starts at 0, the column default, for a new account.
 	 */
 	@Column(name = "token_version", nullable = false, insertable = false, updatable = false)
 	private int tokenVersion;

@@ -361,10 +361,12 @@ class RefundWorkflowIntegrationTests extends ManualPaymentIntegrationTest {
 
 		// Customers are refused by role.
 		decideRefund(customer, refundId, "APPROVE", "I approve").andExpect(status().isForbidden());
-		// A demoted ADMIN still holding an unexpired ADMIN token is refused.
+		// A demoted ADMIN's unexpired ADMIN token is refused at the door (ADR-0037, D5), and the
+		// service refuses them as a second layer.
 		jdbc.update("UPDATE users SET role = 'CUSTOMER' WHERE id = ?", reviewerId);
-		decideRefund(reviewer, refundId, "APPROVE", "Approve").andExpect(status().isForbidden())
-			.andExpect(jsonPath("$.code").value("FORBIDDEN"));
+		decideRefund(reviewer, refundId, "APPROVE", "Approve").andExpect(status().isUnauthorized());
+		assertThatThrownBy(() -> workflow.decide(refundId, reviewerId, Decision.APPROVE, "Approve"))
+			.isInstanceOfSatisfying(ApiException.class, ex -> assertThat(ex.code()).isEqualTo("FORBIDDEN"));
 		// A disabled one is refused at the door (ADR-0028), and by the service as a second layer.
 		jdbc.update("UPDATE users SET role = 'ADMIN', enabled = FALSE WHERE id = ?", reviewerId);
 		decideRefund(reviewer, refundId, "APPROVE", "Approve").andExpect(status().isUnauthorized());

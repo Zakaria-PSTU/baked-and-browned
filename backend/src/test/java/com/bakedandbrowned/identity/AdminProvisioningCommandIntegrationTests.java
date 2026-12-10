@@ -5,11 +5,19 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.NoSuchBeanDefinitionException;
@@ -21,6 +29,8 @@ import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.web.server.context.WebServerApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.context.annotation.Import;
+import org.springframework.context.support.GenericApplicationContext;
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.core.env.StandardEnvironment;
 import org.springframework.core.env.SystemEnvironmentPropertySource;
@@ -28,6 +38,10 @@ import org.springframework.scheduling.annotation.ScheduledAnnotationBeanPostProc
 
 import com.bakedandbrowned.BakedAndBrownedApplication;
 import com.bakedandbrowned.common.outbox.OutboxDispatcher;
+import com.bakedandbrowned.identity.mfa.MfaTestFiles;
+import com.bakedandbrowned.identity.mfa.MfaUnavailableException;
+import com.bakedandbrowned.identity.mfa.OperatorMfaTestConfig;
+import com.bakedandbrowned.identity.mfa.OperatorMfaTestConfig.OperatorFactors;
 import com.bakedandbrowned.identity.service.AdminProvisioningService;
 import com.bakedandbrowned.identity.service.AdminProvisioningService.ProvisioningRefused;
 import com.bakedandbrowned.notification.service.OrderNotificationDelivery;
@@ -41,6 +55,7 @@ import com.bakedandbrowned.notification.sms.SmsSender;
  * source, which is where production supplies them. The only non-production setting is the
  * ephemeral JWT key.
  */
+@Import(OperatorMfaTestConfig.class)
 @ExtendWith(OutputCaptureExtension.class)
 class AdminProvisioningCommandIntegrationTests extends IdentityIntegrationTest {
 
@@ -50,22 +65,42 @@ class AdminProvisioningCommandIntegrationTests extends IdentityIntegrationTest {
 
 	private static final String SECOND_PASSWORD = "second-admin-password-2";
 
+	private static final String SECOND_PHONE = "+8801711000202";
+
+	@Autowired
+	private org.springframework.security.crypto.password.PasswordEncoder passwordEncoder;
+
 	@Autowired
 	private JdbcConnectionDetails database;
+
+	@Autowired
+	private OperatorFactors factors;
 
 	@TempDir
 	Path secrets;
 
+	private int files;
+
 	@Test
-	void bothModesRunWithoutSmsWebServerSchedulingOrNotificationDelivery(CapturedOutput output) throws Exception {
+	void theFirstModeRunsWithoutSmsWebServerSchedulingOrNotificationDelivery(CapturedOutput output) {
 		try (ConfigurableApplicationContext first = command(firstAdminVariables())) {
 			assertCommandModeOnly(first);
 		}
-		// Additional mode with the passwords in secret files, as a mounted container secret would be.
-		Path provisionerSecret = Files.writeString(secrets.resolve("provisioner"), FIRST_PASSWORD + "\n");
+
+		assertThat(jdbc.queryForList("SELECT actor_type::text FROM audit_events WHERE action = ?", String.class,
+				AdminProvisioningService.PROVISIONED))
+			.containsExactly("SYSTEM");
+		assertThat(output.getAll()).contains("Provisioned the first ADMIN account").doesNotContain(FIRST_PASSWORD);
+	}
+
+	@Test
+	@EnabledOnOs(OS.LINUX)
+	void additionalModeNeedsTheProvisionersPasswordAndAFreshCodeFromAProtectedFile(CapturedOutput output)
+			throws Exception {
+		UUID first = firstAdminEnrolled();
 		Path adminSecret = Files.writeString(secrets.resolve("admin"), SECOND_PASSWORD + "\n");
-		try (ConfigurableApplicationContext additional = command(Map.of("ADMIN_PROVISION_MODE", "additional",
-				"PROVISIONER_IDENTIFIER", FIRST_PHONE, "PROVISIONER_PASSWORD_FILE", provisionerSecret.toString(),
+
+		try (ConfigurableApplicationContext additional = privileged(first, Map.of("ADMIN_PROVISION_MODE", "additional",
 				"ADMIN_FULL_NAME", "Second Admin", "ADMIN_PHONE", "+8801711000202", "ADMIN_PASSWORD_FILE",
 				adminSecret.toString()))) {
 			assertCommandModeOnly(additional);
@@ -73,25 +108,24 @@ class AdminProvisioningCommandIntegrationTests extends IdentityIntegrationTest {
 
 		assertThat(jdbc.queryForList("SELECT phone FROM users WHERE role = 'ADMIN' ORDER BY created_at", String.class))
 			.containsExactly(FIRST_PHONE, "+8801711000202");
+		// The second record is the authorizer's, authenticated by password and code.
 		assertThat(jdbc.queryForList("SELECT actor_type::text FROM audit_events WHERE action = ? ORDER BY created_at",
 				String.class, AdminProvisioningService.PROVISIONED))
 			.containsExactly("SYSTEM", "ADMIN");
-		// The second admin signs in with the password read from the file (trailing newline removed).
-		assertThat(login("+8801711000202", SECOND_PASSWORD).body().get("user").get("role").asString())
-			.isEqualTo("ADMIN");
+		assertThat(loginWithoutSession("+8801711000202", SECOND_PASSWORD, 403).get("code").asString())
+			.isEqualTo("MFA_ENROLLMENT_REQUIRED");
 		assertThat(output.getAll()).contains("Provisioned an additional ADMIN account")
 			.doesNotContain(FIRST_PASSWORD, SECOND_PASSWORD);
 	}
 
 	@Test
+	@EnabledOnOs(OS.LINUX)
 	void theDisableAndEnableModesRunAsCommands(CapturedOutput output) throws Exception {
-		command(firstAdminVariables()).close();
+		UUID first = firstAdminEnrolled();
 		String phone = register(phone(), null);
 		Session session = login(phone, PASSWORD);
-		Path provisionerSecret = Files.writeString(secrets.resolve("provisioner"), FIRST_PASSWORD + "\n");
 
-		try (ConfigurableApplicationContext disable = command(Map.of("ADMIN_PROVISION_MODE", "disable",
-				"PROVISIONER_IDENTIFIER", FIRST_PHONE, "PROVISIONER_PASSWORD_FILE", provisionerSecret.toString(),
+		try (ConfigurableApplicationContext disable = privileged(first, Map.of("ADMIN_PROVISION_MODE", "disable",
 				"ACCOUNT_IDENTIFIER", phone, "ACCOUNT_CHANGE_REASON", "Phone reported stolen"))) {
 			assertCommandModeOnly(disable);
 		}
@@ -99,14 +133,11 @@ class AdminProvisioningCommandIntegrationTests extends IdentityIntegrationTest {
 		mockMvc.perform(refreshRequest(session))
 			.andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isUnauthorized());
 
-		command(Map.of("ADMIN_PROVISION_MODE", "enable", "PROVISIONER_IDENTIFIER", FIRST_PHONE,
-				"PROVISIONER_PASSWORD_FILE", provisionerSecret.toString(), "ACCOUNT_IDENTIFIER", phone,
-				"ACCOUNT_CHANGE_REASON", "Phone recovered"))
-			.close();
+		privileged(first, Map.of("ADMIN_PROVISION_MODE", "enable", "ACCOUNT_IDENTIFIER", phone,
+				"ACCOUNT_CHANGE_REASON", "Phone recovered")).close();
 		assertThat(jdbc.queryForObject("SELECT enabled FROM users WHERE phone = ?", Boolean.class, phone)).isTrue();
-		// A reason is required.
-		assertThatThrownBy(() -> command(Map.of("ADMIN_PROVISION_MODE", "disable", "PROVISIONER_IDENTIFIER",
-				FIRST_PHONE, "PROVISIONER_PASSWORD_FILE", provisionerSecret.toString(), "ACCOUNT_IDENTIFIER", phone)))
+		// A reason is required, and is checked before the code is read, so it costs no code.
+		assertThatThrownBy(() -> privileged(first, Map.of("ADMIN_PROVISION_MODE", "disable", "ACCOUNT_IDENTIFIER", phone)))
 			.isInstanceOf(IllegalStateException.class)
 			.hasMessageContaining("ACCOUNT_CHANGE_REASON must be set");
 
@@ -115,26 +146,221 @@ class AdminProvisioningCommandIntegrationTests extends IdentityIntegrationTest {
 	}
 
 	@Test
-	void refusalsFailTheCommandWithoutRevealingAccountsOrCredentials(CapturedOutput output) {
-		command(firstAdminVariables()).close();
+	@EnabledOnOs(OS.LINUX)
+	void theResetModeRemovesTheTargetsFactorForADistinctAuthorizer(CapturedOutput output) throws Exception {
+		UUID authorizer = firstAdminEnrolled();
+		UUID target = secondAdminEnrolled();
+		Session session = adminSession(target);
+
+		privileged(authorizer, Map.of("ADMIN_PROVISION_MODE", "mfa-reset", "ACCOUNT_IDENTIFIER", SECOND_PHONE,
+				"MFA_RESET_KIND", "lost-device", "ACCOUNT_CHANGE_REASON", "Phone lost on a bus",
+				"TARGET_IDENTITY_VERIFICATION", "Called back on the staff-file number")).close();
+
+		assertThat(jdbc.queryForObject("SELECT count(*) FROM admin_totp_factors WHERE user_id = ?", Integer.class,
+				target)).isZero();
+		assertThat(jdbc.queryForObject("SELECT security_generation FROM users WHERE id = ?", Integer.class, target))
+			.isEqualTo(1);
+		mockMvc.perform(refreshRequest(session))
+			.andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isUnauthorized());
+		assertThat(loginWithoutSession(SECOND_PHONE, SECOND_PASSWORD, 403).get("code").asString())
+			.isEqualTo("MFA_ENROLLMENT_REQUIRED");
+		assertThat(output.getAll()).contains("Reset the MFA factor of ADMIN account")
+			.doesNotContain(FIRST_PASSWORD, SECOND_PASSWORD, SECOND_PHONE);
+
+		// Not even a second one by the same person against themselves, or with a bad kind.
+		assertThatThrownBy(() -> privileged(authorizer, Map.of("ADMIN_PROVISION_MODE", "mfa-reset",
+				"ACCOUNT_IDENTIFIER", FIRST_PHONE, "MFA_RESET_KIND", "lost-device", "ACCOUNT_CHANGE_REASON",
+				"Phone lost on a bus", "TARGET_IDENTITY_VERIFICATION", "Called back on the staff-file number")))
+			.isInstanceOf(ProvisioningRefused.class)
+			.extracting(ex -> ((ProvisioningRefused) ex).code())
+			.isEqualTo(AdminProvisioningService.SELF_RESET);
+		assertThatThrownBy(() -> privileged(authorizer, Map.of("ADMIN_PROVISION_MODE", "mfa-reset",
+				"ACCOUNT_IDENTIFIER", SECOND_PHONE, "MFA_RESET_KIND", "whenever", "ACCOUNT_CHANGE_REASON", "Because",
+				"TARGET_IDENTITY_VERIFICATION", "Called back on the staff-file number")))
+			.isInstanceOf(IllegalStateException.class)
+			.hasMessage("MFA_RESET_KIND must be 'lost-device' or 'suspected-compromise'");
+	}
+
+	@Test
+	@EnabledOnOs(OS.LINUX)
+	void aContainedAdminIsRecoveredByTheCommandWithAReplacementPasswordFromAFile(CapturedOutput output) throws Exception {
+		UUID authorizer = firstAdminEnrolled();
+		secondAdminEnrolled();
+		String replacement = "a-replacement-password-9";
+		Path replacementFile = Files.writeString(secrets.resolve("replacement"), replacement + "\n");
+		Map<String, String> recover = Map.of("ADMIN_PROVISION_MODE", "mfa-recover-compromised", "ACCOUNT_IDENTIFIER",
+				SECOND_PHONE, "ACCOUNT_CHANGE_REASON", "Owner approved after a new device", "TARGET_IDENTITY_VERIFICATION",
+				"Called back on the staff-file number; ID card checked in person", "REPLACEMENT_PASSWORD_FILE",
+				replacementFile.toString());
+
+		// Not contained yet: an enabled account is not a recovery target, and the refusal changes nothing.
+		assertThatThrownBy(() -> privileged(authorizer, recover)).isInstanceOf(ProvisioningRefused.class)
+			.extracting(ex -> ((ProvisioningRefused) ex).code())
+			.isEqualTo(AdminProvisioningService.TARGET_NOT_DISABLED);
+		privileged(authorizer, Map.of("ADMIN_PROVISION_MODE", "mfa-reset", "ACCOUNT_IDENTIFIER", SECOND_PHONE,
+				"MFA_RESET_KIND", "suspected-compromise", "ACCOUNT_CHANGE_REASON", "Phone and notes stolen",
+				"TARGET_IDENTITY_VERIFICATION", "Called back on the staff-file number")).close();
+		assertThat(jdbc.queryForObject("SELECT enabled FROM users WHERE phone = ?", Boolean.class, SECOND_PHONE)).isFalse();
+
+		privileged(authorizer, recover).close();
+
+		assertThat(jdbc.queryForObject("SELECT enabled FROM users WHERE phone = ?", Boolean.class, SECOND_PHONE)).isTrue();
+		loginWithoutSession(SECOND_PHONE, SECOND_PASSWORD, 401);
+		assertThat(loginWithoutSession(SECOND_PHONE, replacement, 403).get("code").asString())
+			.isEqualTo("MFA_ENROLLMENT_REQUIRED");
+		assertThat(output.getAll()).contains("Recovered ADMIN account").doesNotContain(replacement, SECOND_PASSWORD,
+				FIRST_PASSWORD, SECOND_PHONE);
+
+		// The replacement password is a secret like the others: never an argument or a -D property.
+		Map<String, String> noPassword = new HashMap<>(recover);
+		noPassword.remove("REPLACEMENT_PASSWORD_FILE");
+		assertThatThrownBy(() -> run(noPassword, Map.of("REPLACEMENT_PASSWORD", replacement)))
+			.isInstanceOf(IllegalStateException.class)
+			.hasMessageStartingWith("REPLACEMENT_PASSWORD must not be set in a JVM system property (-D)");
+		assertThatThrownBy(() -> run(noPassword, Map.of(), "--REPLACEMENT_PASSWORD=" + replacement))
+			.isInstanceOf(IllegalStateException.class)
+			.hasMessageStartingWith("REPLACEMENT_PASSWORD must not be set in a command-line argument");
+	}
+
+	@Test
+	@EnabledOnOs(OS.LINUX)
+	void wrongAndReplayedCodesFailTheCommandAndTheirCountSurvivesAcrossInvocations(CapturedOutput output)
+			throws Exception {
+		UUID first = firstAdminEnrolled();
+		String phone = register(phone(), null);
+		String wrong = factors.wrongCode(first);
+
+		for (int attempt = 1; attempt <= 2; attempt++) {
+			assertThatThrownBy(() -> run(Map.of("ADMIN_PROVISION_MODE", "disable", "PROVISIONER_IDENTIFIER", FIRST_PHONE,
+					"PROVISIONER_PASSWORD", FIRST_PASSWORD, "PROVISIONER_TOTP_CODE_FILE", otpFile(wrong).toString(),
+					"ACCOUNT_IDENTIFIER", phone, "ACCOUNT_CHANGE_REASON", "Phone reported stolen")))
+				.isInstanceOf(ProvisioningRefused.class)
+				.extracting(ex -> ((ProvisioningRefused) ex).code())
+				.isEqualTo(AdminProvisioningService.PROVISIONER_CODE_INVALID);
+			// Each invocation is its own process: the count is in the database, not in memory.
+			assertThat(jdbc.queryForObject("SELECT consecutive_failures FROM admin_mfa_attempt_state WHERE user_id = ?",
+					Integer.class, first)).isEqualTo(attempt);
+		}
+		assertThat(jdbc.queryForObject("SELECT enabled FROM users WHERE phone = ?", Boolean.class, phone)).isTrue();
+
+		String good = factors.currentCode(first);
+		Path goodFile = otpFile(good);
+		Map<String, String> disable = Map.of("ADMIN_PROVISION_MODE", "disable", "PROVISIONER_IDENTIFIER", FIRST_PHONE,
+				"PROVISIONER_PASSWORD", FIRST_PASSWORD, "PROVISIONER_TOTP_CODE_FILE", goodFile.toString(),
+				"ACCOUNT_IDENTIFIER", phone, "ACCOUNT_CHANGE_REASON", "Phone reported stolen");
+		run(disable);
+		// The very same code again, from another invocation, is a replay.
+		assertThatThrownBy(() -> run(Map.of("ADMIN_PROVISION_MODE", "enable", "PROVISIONER_IDENTIFIER", FIRST_PHONE,
+				"PROVISIONER_PASSWORD", FIRST_PASSWORD, "PROVISIONER_TOTP_CODE_FILE", goodFile.toString(),
+				"ACCOUNT_IDENTIFIER", phone, "ACCOUNT_CHANGE_REASON", "Phone recovered")))
+			.isInstanceOf(ProvisioningRefused.class)
+			.extracting(ex -> ((ProvisioningRefused) ex).code())
+			.isEqualTo(AdminProvisioningService.PROVISIONER_CODE_REPLAYED);
+		assertThat(jdbc.queryForObject("SELECT enabled FROM users WHERE phone = ?", Boolean.class, phone)).isFalse();
+		assertThat(output.getAll()).doesNotContain(wrong, good, FIRST_PASSWORD);
+	}
+
+	@Test
+	@EnabledOnOs(OS.LINUX)
+	void refusalsFailTheCommandWithoutRevealingAccountsOrCredentials(CapturedOutput output) throws Exception {
+		firstAdminEnrolled();
 
 		Throwable wrongPassword = refusal(FIRST_PHONE, "not-the-password-1");
 		Throwable unknownAccount = refusal("+8801799999999", "not-the-password-1");
 		// The same error for an unknown account and a wrong password: existence is not revealed.
 		assertThat(wrongPassword).isInstanceOf(ProvisioningRefused.class);
 		assertThat(unknownAccount).isInstanceOf(ProvisioningRefused.class).hasMessage(wrongPassword.getMessage());
-		assertThatThrownBy(() -> command(Map.of("ADMIN_PROVISION_MODE", "promote", "ADMIN_FULL_NAME", "Second Admin",
-				"ADMIN_PHONE", "+8801711000202", "ADMIN_PASSWORD", SECOND_PASSWORD)))
-			.isInstanceOf(IllegalStateException.class)
-			.hasMessage("ADMIN_PROVISION_MODE must be 'first', 'additional', 'disable', 'enable', "
-					+ "'mfa-enroll-begin', 'mfa-enroll-confirm' or 'mfa-enroll-cancel'");
-
 		assertThat(jdbc.queryForObject("SELECT count(*) FROM users WHERE role = 'ADMIN'", Integer.class)).isEqualTo(1);
 		assertThat(jdbc.queryForList("SELECT reason FROM audit_events WHERE action = ? ORDER BY created_at",
 				String.class, AdminProvisioningService.REFUSED))
 			.containsExactly(AdminProvisioningService.PROVISIONER_BAD_PASSWORD,
 					AdminProvisioningService.PROVISIONER_NOT_FOUND);
+		// Neither password was a reason to look at the code.
+		assertThat(jdbc.queryForObject("SELECT count(*) FROM admin_mfa_attempt_state", Integer.class)).isZero();
 		assertThat(output.getAll()).doesNotContain("not-the-password-1", SECOND_PASSWORD, FIRST_PASSWORD);
+	}
+
+	@Test
+	void anUnknownModeIsRefusedAndNamesTheValidOnes() {
+		command(firstAdminVariables()).close();
+
+		assertThatThrownBy(() -> command(Map.of("ADMIN_PROVISION_MODE", "promote", "ADMIN_FULL_NAME", "Second Admin",
+				"ADMIN_PHONE", "+8801711000202", "ADMIN_PASSWORD", SECOND_PASSWORD)))
+			.isInstanceOf(IllegalStateException.class)
+			.hasMessage("ADMIN_PROVISION_MODE must be 'first', 'additional', 'disable', 'enable', 'mfa-reset', "
+					+ "'mfa-recover-compromised', 'mfa-enroll-begin', 'mfa-enroll-confirm' or 'mfa-enroll-cancel'");
+		assertThat(jdbc.queryForObject("SELECT count(*) FROM users WHERE role = 'ADMIN'", Integer.class)).isEqualTo(1);
+	}
+
+	@Test
+	@DisabledOnOs(OS.LINUX)
+	void everyPrivilegedModeIsRefusedOffLinuxBeforeTheDatabaseOrAnySecret() {
+		command(firstAdminVariables()).close();
+		String unreachable = "jdbc:postgresql://127.0.0.1:1/none";
+
+		for (String mode : List.of("additional", "disable", "enable", "mfa-reset", "mfa-recover-compromised")) {
+			// A database that cannot be reached, and secret files that do not exist: neither is touched.
+			assertThatThrownBy(() -> command(Map.of("ADMIN_PROVISION_MODE", mode, "spring.datasource.url", unreachable,
+					"PROVISIONER_IDENTIFIER", FIRST_PHONE, "PROVISIONER_PASSWORD_FILE",
+					secrets.resolve("absent-password").toString(), "PROVISIONER_TOTP_CODE_FILE",
+					secrets.resolve("absent-code").toString(), "APP_SECURITY_MFA_KEYRING_FILE",
+					secrets.resolve("absent-keyring").toString())))
+				.as(mode)
+				.isInstanceOf(MfaUnavailableException.class)
+				.hasMessageContaining("only on Linux");
+		}
+		assertThat(jdbc.queryForObject("SELECT count(*) FROM users", Integer.class)).isEqualTo(1);
+	}
+
+	@Test
+	@EnabledOnOs(OS.LINUX)
+	void aPrivilegedModeWithoutAUsableKeyringFailsBeforeTheDatabase() {
+		String unreachable = "jdbc:postgresql://127.0.0.1:1/none";
+
+		for (String mode : List.of("additional", "disable", "enable", "mfa-reset", "mfa-recover-compromised")) {
+			assertThatThrownBy(() -> command(Map.of("ADMIN_PROVISION_MODE", mode, "spring.datasource.url", unreachable)))
+				.as(mode)
+				.isInstanceOf(MfaUnavailableException.class)
+				.hasMessageContaining("app.security.mfa.keyring-file");
+		}
+	}
+
+	@Test
+	@EnabledOnOs(OS.LINUX)
+	void theOneTimeCodeIsAcceptedFromAProtectedFileOnly(CapturedOutput output) throws Exception {
+		UUID first = firstAdminEnrolled();
+		Map<String, String> base = Map.of("ADMIN_PROVISION_MODE", "disable", "PROVISIONER_IDENTIFIER", FIRST_PHONE,
+				"PROVISIONER_PASSWORD", FIRST_PASSWORD, "ACCOUNT_IDENTIFIER", FIRST_PHONE, "ACCOUNT_CHANGE_REASON",
+				"Phone reported stolen", "APP_SECURITY_MFA_KEYRING_FILE", keyringFile().toString());
+		Map<String, String> inEnvironment = new HashMap<>(base);
+		inEnvironment.put("PROVISIONER_TOTP_CODE", "654321");
+
+		// In the process environment, as an argument, as a -D property, in spring.application.json.
+		assertThatThrownBy(() -> run(inEnvironment)).isInstanceOf(IllegalStateException.class)
+			.hasMessageStartingWith("PROVISIONER_TOTP_CODE is not accepted from ");
+		assertThatThrownBy(() -> run(base, Map.of(), "--PROVISIONER_TOTP_CODE=654321"))
+			.isInstanceOf(IllegalStateException.class)
+			.hasMessageStartingWith("PROVISIONER_TOTP_CODE is not accepted from ");
+		assertThatThrownBy(() -> run(base, Map.of("PROVISIONER_TOTP_CODE", "654321")))
+			.isInstanceOf(IllegalStateException.class)
+			.hasMessageStartingWith("PROVISIONER_TOTP_CODE is not accepted from ");
+		assertThatThrownBy(() -> run(base, Map.of(), "--spring.application.json={\"PROVISIONER_TOTP_CODE\":\"654321\"}"))
+			.isInstanceOf(IllegalStateException.class)
+			.hasMessageStartingWith("PROVISIONER_TOTP_CODE is not accepted from ");
+
+		// A file that is not protected, one that is not six digits, and one that is absent.
+		Path open = Files.writeString(MfaTestFiles.privateDirectory(secrets, "open").resolve("code"), "123456\n");
+		Files.setPosixFilePermissions(open, java.nio.file.attribute.PosixFilePermissions.fromString("rw-r--r--"));
+		for (Path bad : List.of(open, otpFile("12345"), otpFile("12345a"), otpFile("1234567"), secrets.resolve("absent"))) {
+			Map<String, String> variables = new HashMap<>(base);
+			variables.put("PROVISIONER_TOTP_CODE_FILE", bad.toString());
+			assertThatThrownBy(() -> run(variables)).isInstanceOf(MfaUnavailableException.class)
+				.satisfies(ex -> assertThat(ex.getMessage()).doesNotContain("123456", "12345", "1234567", bad.toString()));
+		}
+
+		assertThat(jdbc.queryForObject("SELECT count(*) FROM admin_mfa_attempt_state", Integer.class)).isZero();
+		assertThat(jdbc.queryForObject("SELECT enabled FROM users WHERE id = ?", Boolean.class, first)).isTrue();
+		assertThat(output.getAll()).doesNotContain("654321", FIRST_PASSWORD);
 	}
 
 	@Test
@@ -207,12 +433,84 @@ class AdminProvisioningCommandIntegrationTests extends IdentityIntegrationTest {
 		return Map.of("ADMIN_FULL_NAME", "Store Admin", "ADMIN_PHONE", FIRST_PHONE, "ADMIN_PASSWORD", FIRST_PASSWORD);
 	}
 
-	private Throwable refusal(String provisionerIdentifier, String provisionerPassword) {
+	/** The first administrator, provisioned by the command as in production, then given a real active factor. */
+	private UUID firstAdminEnrolled() {
+		command(firstAdminVariables()).close();
+		UUID id = jdbc.queryForObject("SELECT id FROM users WHERE phone = ?", UUID.class, FIRST_PHONE);
+		factors.enroll(id);
+		return id;
+	}
+
+	private UUID secondAdminEnrolled() {
+		UUID id = jdbc.queryForObject("""
+				INSERT INTO users (full_name, phone, password_hash, role, enabled)
+				VALUES ('Second Admin', ?, ?, 'ADMIN'::user_role, TRUE) RETURNING id""", UUID.class, SECOND_PHONE,
+				passwordEncoder.encode(SECOND_PASSWORD));
+		factors.enroll(id);
+		return id;
+	}
+
+	private Session adminSession(UUID id) throws Exception {
+		String challenge = loginWithoutSession(SECOND_PHONE, SECOND_PASSWORD, 202).get("challengeToken").asString();
+		org.springframework.test.web.servlet.MvcResult result = mockMvc.perform(
+				org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/v1/auth/mfa/verify")
+					.with(fromNewIp())
+					.contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+					.content(json.writeValueAsString(Map.of("challengeToken", challenge, "code", factors.code(id)))))
+			.andReturn();
+		assertThat(result.getResponse().getStatus()).isEqualTo(200);
+		return Session.from(result, json);
+	}
+
+	/** A protected, private directory per call, holding a file with this content. */
+	private Path otpFile(String content) throws java.io.IOException {
+		Path file = MfaTestFiles.privateDirectory(secrets, "otp" + files++).resolve("code");
+		Files.writeString(file, content + "\n");
+		MfaTestFiles.ownerOnly(file);
+		return file;
+	}
+
+	private Path keyringFile() throws java.io.IOException {
+		Path file = MfaTestFiles.privateDirectory(secrets, "keyring" + files++).resolve("keyring");
+		Files.write(file, OperatorMfaTestConfig.keyringBytes());
+		MfaTestFiles.ownerOnly(file);
+		return file;
+	}
+
+	/**
+	 * Runs a privileged command as {@code authorizer}: its password and a genuine current code, in a
+	 * protected file, with the test keyring and a clock fixed at the instant the code was made.
+	 */
+	private ConfigurableApplicationContext privileged(UUID authorizer, Map<String, String> command) throws Exception {
+		Map<String, String> variables = new HashMap<>(command);
+		variables.put("PROVISIONER_IDENTIFIER", FIRST_PHONE);
+		variables.put("PROVISIONER_PASSWORD", FIRST_PASSWORD);
+		variables.put("PROVISIONER_TOTP_CODE_FILE", otpFile(factors.currentCode(authorizer)).toString());
+		return run(variables);
+	}
+
+	private ConfigurableApplicationContext run(Map<String, String> variables, String... args) throws Exception {
+		return run(variables, Map.of(), args);
+	}
+
+	private ConfigurableApplicationContext run(Map<String, String> variables, Map<String, String> systemProperties,
+			String... args) throws Exception {
+		Map<String, String> all = new HashMap<>(variables);
+		all.putIfAbsent("APP_SECURITY_MFA_KEYRING_FILE", keyringFile().toString());
+		Instant now = factors.clock().instant();
+		return application(all, systemProperties, null).profiles("provision-admin")
+			.initializers(context -> ((GenericApplicationContext) context).registerBean("commandTestClock", Clock.class,
+					() -> Clock.fixed(now, ZoneOffset.UTC), definition -> definition.setPrimary(true)))
+			.run(args);
+	}
+
+	private Throwable refusal(String provisionerIdentifier, String provisionerPassword) throws Exception {
 		Map<String, String> variables = Map.of("ADMIN_PROVISION_MODE", "additional", "PROVISIONER_IDENTIFIER",
-				provisionerIdentifier, "PROVISIONER_PASSWORD", provisionerPassword, "ADMIN_FULL_NAME", "Second Admin",
-				"ADMIN_PHONE", "+8801711000202", "ADMIN_PASSWORD", SECOND_PASSWORD);
+				provisionerIdentifier, "PROVISIONER_PASSWORD", provisionerPassword, "PROVISIONER_TOTP_CODE_FILE",
+				otpFile("123456").toString(), "ADMIN_FULL_NAME", "Second Admin", "ADMIN_PHONE", "+8801711000202",
+				"ADMIN_PASSWORD", SECOND_PASSWORD);
 		try {
-			command(variables).close();
+			run(variables).close();
 		}
 		catch (RuntimeException ex) {
 			return ex;

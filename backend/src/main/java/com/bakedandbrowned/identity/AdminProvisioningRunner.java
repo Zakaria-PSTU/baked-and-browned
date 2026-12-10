@@ -7,6 +7,7 @@ import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
 
 import org.jspecify.annotations.Nullable;
@@ -25,31 +26,44 @@ import org.springframework.stereotype.Component;
 import com.bakedandbrowned.common.value.PhoneNumber;
 import com.bakedandbrowned.identity.mfa.AdminTotpEnrollment;
 import com.bakedandbrowned.identity.mfa.MfaHost;
+import com.bakedandbrowned.identity.mfa.OneTimeCodeFile;
 import com.bakedandbrowned.identity.mfa.PrivateSecretFile;
 import com.bakedandbrowned.identity.service.AdminProvisioningService;
+import com.bakedandbrowned.identity.service.PrivilegedOperator;
 
 /**
- * Operator-run one-off command that creates an ADMIN, changes whether an account is enabled or
- * enrolls an ADMIN's TOTP factor, active only under the {@code provision-admin}
+ * Operator-run one-off command that creates an ADMIN, changes whether an account is enabled,
+ * resets or enrolls an ADMIN's TOTP factor, active only under the {@code provision-admin}
  * profile. That profile starts no web server and no scheduled jobs, and the notification and
  * outbox delivery beans are left out (ADR-0024). The command refuses to run if a web server was
  * started anyway, so the profile can never serve traffic without notification delivery.
  * <ul>
  * <li>{@code ADMIN_PROVISION_MODE=first} (the default): the first ADMIN, from {@code ADMIN_FULL_NAME},
  * {@code ADMIN_PHONE}, optional {@code ADMIN_EMAIL} and {@code ADMIN_PASSWORD}.</li>
- * <li>{@code ADMIN_PROVISION_MODE=additional}: the same for the new ADMIN, plus
- * {@code PROVISIONER_IDENTIFIER} and {@code PROVISIONER_PASSWORD} of an existing enabled ADMIN who
- * authorizes it.</li>
+ * <li>{@code ADMIN_PROVISION_MODE=additional}: the same for the new ADMIN, plus the provisioner who
+ * authorizes it (below).</li>
  * <li>{@code ADMIN_PROVISION_MODE=disable} or {@code enable} (ADR-0029): the account named by
  * {@code ACCOUNT_IDENTIFIER} (phone in +880 form, or email), with {@code ACCOUNT_CHANGE_REASON}
- * (3–500 characters), authorized by {@code PROVISIONER_IDENTIFIER} and
- * {@code PROVISIONER_PASSWORD}. Either revokes all the account's sessions.</li>
+ * (3–500 characters), authorized by the provisioner. Either revokes all the account's sessions.</li>
+ * <li>{@code ADMIN_PROVISION_MODE=mfa-reset} (ADR-0037, D7): resets the factor of the ADMIN named by
+ * {@code ACCOUNT_IDENTIFIER}, authorized by a <i>different</i> provisioner. {@code MFA_RESET_KIND} is
+ * {@code lost-device} or {@code suspected-compromise}, {@code ACCOUNT_CHANGE_REASON} says why and
+ * {@code TARGET_IDENTITY_VERIFICATION} states how the target was identified out of band, which the
+ * application records and cannot check. The target must then enroll afresh.</li>
  * <li>{@code ADMIN_PROVISION_MODE=mfa-enroll-begin}, {@code mfa-enroll-confirm} or
  * {@code mfa-enroll-cancel} (ADR-0037): the ADMIN named by {@code ACCOUNT_IDENTIFIER}, with their
  * {@code ACCOUNT_PASSWORD}. Begin writes the new secret to {@code MFA_SECRET_OUTPUT_FILE}; confirm
- * takes the authenticator's {@code TOTP_CODE}. Sign-in does not ask for a code yet. These three
- * modes run only on Linux and are refused elsewhere before any password or code is read.</li>
+ * takes the authenticator's {@code TOTP_CODE}.</li>
  * </ul>
+ * <b>The provisioner</b> of every mode except {@code first} (the bootstrap, which needs no
+ * administrator and is refused once any ADMIN exists) is {@code PROVISIONER_IDENTIFIER},
+ * {@code PROVISIONER_PASSWORD} and the current one-time code in the file named by
+ * {@code PROVISIONER_TOTP_CODE_FILE}, which must be protected as the keyring is (Linux, mode 0400 or
+ * 0600, owned by the running account). The code is accepted from nowhere else: {@code
+ * PROVISIONER_TOTP_CODE} is refused in every source, the environment included. All modes but
+ * {@code first} run only on Linux and are refused elsewhere before any password or code is read;
+ * a missing or unusable keyring refuses them before the database is opened
+ * ({@link OperatorModeReadiness}).
  * Passwords and codes are read <b>only</b> from a secret file named by the variable plus
  * {@code _FILE} (preferred, for example a mounted container secret) or from the process
  * environment. One found in any other configuration source (command-line arguments, {@code -D}
@@ -63,7 +77,13 @@ import com.bakedandbrowned.identity.service.AdminProvisioningService;
 class AdminProvisioningRunner implements ApplicationRunner {
 
 	static final List<String> SECRETS = List.of("ADMIN_PASSWORD", "PROVISIONER_PASSWORD", "ACCOUNT_PASSWORD",
-			"TOTP_CODE");
+			"TOTP_CODE", "REPLACEMENT_PASSWORD");
+
+	/** The provisioner's one-time code has no variable of its own: only the protected file. */
+	static final String PROVISIONER_TOTP_CODE = "PROVISIONER_TOTP_CODE";
+
+	/** The modes that need the MFA host: every one but the bootstrap. */
+	static final Set<String> PRIVILEGED_MODES = Set.of("additional", "disable", "enable", "mfa-reset", "mfa-recover-compromised");
 
 	/** Spring Boot's attached view over all property sources (ConfigurationPropertySources). */
 	private static final String ATTACHED_VIEW = "configurationProperties";
@@ -94,8 +114,10 @@ class AdminProvisioningRunner implements ApplicationRunner {
 		}
 		refuseSecretsOutsideTheProcessEnvironment();
 		String mode = environment.getProperty("ADMIN_PROVISION_MODE", "first").strip().toLowerCase(Locale.ROOT);
-		if (mode.startsWith("mfa-")) {
+		if (mode.startsWith("mfa-") || PRIVILEGED_MODES.contains(mode)) {
+			// Before any password or code is read, and with no override of any kind.
 			MfaHost.requireSupportedPlatform();
+			refuseTotpCodeInAnySource();
 		}
 		switch (mode) {
 			case "first" -> {
@@ -105,25 +127,50 @@ class AdminProvisioningRunner implements ApplicationRunner {
 				log.info("Provisioned the first ADMIN account {}", id);
 			}
 			case "additional" -> {
-				UUID id = provisioning.provisionAdditionalAdmin(required("PROVISIONER_IDENTIFIER"),
-						secret("PROVISIONER_PASSWORD"), required("ADMIN_FULL_NAME"),
-						PhoneNumber.of(required("ADMIN_PHONE")), environment.getProperty("ADMIN_EMAIL"),
-						secret("ADMIN_PASSWORD"));
+				String fullName = required("ADMIN_FULL_NAME");
+				PhoneNumber phone = PhoneNumber.of(required("ADMIN_PHONE"));
+				String newPassword = secret("ADMIN_PASSWORD");
+				UUID id = provisioning.provisionAdditionalAdmin(provisioner(), fullName, phone,
+						environment.getProperty("ADMIN_EMAIL"), newPassword);
 				log.info("Provisioned an additional ADMIN account {}", id);
 			}
 			case "disable" -> {
-				AdminProvisioningService.StatusChange change = provisioning.disableAccount(
-						required("PROVISIONER_IDENTIFIER"), secret("PROVISIONER_PASSWORD"), required("ACCOUNT_IDENTIFIER"),
-						required("ACCOUNT_CHANGE_REASON"));
+				String account = required("ACCOUNT_IDENTIFIER");
+				String reason = required("ACCOUNT_CHANGE_REASON");
+				AdminProvisioningService.StatusChange change = provisioning.disableAccount(provisioner(), account,
+						reason);
 				log.info("Disabled account {} and revoked {} of its sessions", change.accountId(),
 						change.sessionsRevoked());
 			}
 			case "enable" -> {
-				AdminProvisioningService.StatusChange change = provisioning.enableAccount(
-						required("PROVISIONER_IDENTIFIER"), secret("PROVISIONER_PASSWORD"), required("ACCOUNT_IDENTIFIER"),
-						required("ACCOUNT_CHANGE_REASON"));
+				String account = required("ACCOUNT_IDENTIFIER");
+				String reason = required("ACCOUNT_CHANGE_REASON");
+				AdminProvisioningService.StatusChange change = provisioning.enableAccount(provisioner(), account,
+						reason);
 				log.info("Enabled account {}; it must sign in again ({} sessions revoked)", change.accountId(),
 						change.sessionsRevoked());
+			}
+			case "mfa-reset" -> {
+				String account = required("ACCOUNT_IDENTIFIER");
+				AdminProvisioningService.ResetKind kind = resetKind();
+				String reason = required("ACCOUNT_CHANGE_REASON");
+				String verification = required("TARGET_IDENTITY_VERIFICATION");
+				AdminProvisioningService.FactorResetResult reset = provisioning.resetFactor(provisioner(), account, kind,
+						reason, verification);
+				log.info("Reset the MFA factor of ADMIN account {} ({} sessions revoked{}). It must enrol a new factor "
+						+ "(mfa-enroll-begin) before it can sign in", reset.accountId(), reset.sessionsRevoked(),
+						reset.accountDisabled() ? "; the account is DISABLED and stays closed until it is recovered "
+								+ "with mfa-recover-compromised" : "");
+			}
+			case "mfa-recover-compromised" -> {
+				String account = required("ACCOUNT_IDENTIFIER");
+				String reason = required("ACCOUNT_CHANGE_REASON");
+				String verification = required("TARGET_IDENTITY_VERIFICATION");
+				AdminProvisioningService.CompromiseRecoveryResult recovered = provisioning.recoverCompromised(
+						provisioner(), account, reason, verification, secret("REPLACEMENT_PASSWORD"));
+				log.info("Recovered ADMIN account {}: password replaced, {} sessions revoked, enabled WITHOUT a factor. "
+						+ "It can sign in or authorize nothing until it enrolls (mfa-enroll-begin) and confirms",
+						recovered.accountId(), recovered.sessionsRevoked());
 			}
 			case "mfa-enroll-begin" -> {
 				AdminTotpEnrollment.Started started = enrollment.begin(required("ACCOUNT_IDENTIFIER"),
@@ -141,7 +188,41 @@ class AdminProvisioningRunner implements ApplicationRunner {
 				log.info("Cancelled the pending TOTP enrollment of account {}", id);
 			}
 			default -> throw new IllegalStateException("ADMIN_PROVISION_MODE must be 'first', 'additional', 'disable', "
-					+ "'enable', 'mfa-enroll-begin', 'mfa-enroll-confirm' or 'mfa-enroll-cancel'");
+					+ "'enable', 'mfa-reset', 'mfa-recover-compromised', 'mfa-enroll-begin', 'mfa-enroll-confirm' or "
+					+ "'mfa-enroll-cancel'");
+		}
+	}
+
+	/**
+	 * The administrator authorizing a privileged command. The code is read last, from the protected
+	 * file, so it is not read at all if anything before it was missing.
+	 */
+	private PrivilegedOperator provisioner() {
+		String identifier = required("PROVISIONER_IDENTIFIER");
+		String password = secret("PROVISIONER_PASSWORD");
+		String code = OneTimeCodeFile.read(path("PROVISIONER_TOTP_CODE_FILE"));
+		return new PrivilegedOperator(identifier, password, code);
+	}
+
+	private AdminProvisioningService.ResetKind resetKind() {
+		return switch (required("MFA_RESET_KIND").strip().toLowerCase(Locale.ROOT)) {
+			case "lost-device" -> AdminProvisioningService.ResetKind.LOST_DEVICE;
+			case "suspected-compromise" -> AdminProvisioningService.ResetKind.SUSPECTED_COMPROMISE;
+			default -> throw new IllegalStateException("MFA_RESET_KIND must be 'lost-device' or 'suspected-compromise'");
+		};
+	}
+
+	/**
+	 * A one-time code in any property source, the process environment included, is refused: a
+	 * privileged command reads it from {@code PROVISIONER_TOTP_CODE_FILE} only. Names the source,
+	 * never the value.
+	 */
+	private void refuseTotpCodeInAnySource() {
+		for (PropertySource<?> source : environment.getPropertySources()) {
+			if (!source.getName().equals(ATTACHED_VIEW) && source.containsProperty(PROVISIONER_TOTP_CODE)) {
+				throw new IllegalStateException(PROVISIONER_TOTP_CODE + " is not accepted from " + describe(source.getName())
+						+ " or anywhere else; put the code in a protected file and name it in PROVISIONER_TOTP_CODE_FILE");
+			}
 		}
 	}
 

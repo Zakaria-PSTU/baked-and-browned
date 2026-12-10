@@ -88,3 +88,6 @@
   - It completes the "Still to do" item under Tests.
 - `RevocationRaceIntegrationTests` covers a disable racing a refresh, and that test fails without the locks.
 - Both parts of this ADR are merged. The branches named in the implementation notes are merged.
+
+## Amendment (2026-12-09, ADR-0037 checkpoint 8B.1)
+- **The family lock is no longer the first lock.** Login, refresh, logout and reuse revocation first take the account's advisory lock (`IdentityLocks`: provisioning, then accounts, then families, then rows). `AuthService.lockFamily` and `findFamilyIdByTokenHash` are replaced by `IdentityLocks` and `findSessionKeysByTokenHash`. Operations on one account's sessions are therefore serialized, not only those on one family.

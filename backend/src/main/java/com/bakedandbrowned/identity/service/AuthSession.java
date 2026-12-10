@@ -9,7 +9,8 @@ import com.bakedandbrowned.identity.dto.AuthResponse;
  * (the only place it ever appears; the database keeps its hash), and how long that token is valid,
  * which is the cookies' {@code Max-Age}.
  */
-public record AuthSession(AuthResponse response, String refreshToken, Duration refreshTokenLifetime) {
+public record AuthSession(AuthResponse response, String refreshToken, Duration refreshTokenLifetime)
+		implements LoginResult {
 
 	/** Never print the token. */
 	@Override

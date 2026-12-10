@@ -9,9 +9,8 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.test.web.servlet.ResultActions;
 
 /**
- * ADR-0028: an access token is honoured only for the account as it is now. Disabling an account
- * stops its unexpired token on the next request, and the role comes from the database, not the
- * token.
+ * ADR-0028: an access token is honoured only for the account as it is now. Disabling an account or
+ * changing its role or password (ADR-0037, D5) stops its unexpired token on the next request.
  */
 class AccountStateIntegrationTests extends IdentityIntegrationTest {
 
@@ -54,7 +53,7 @@ class AccountStateIntegrationTests extends IdentityIntegrationTest {
 			.assertThat(jdbc.queryForList("""
 					SELECT DISTINCT revoke_reason FROM refresh_tokens t JOIN users u ON u.id = t.user_id
 					WHERE u.phone = ?""", String.class, phone))
-			.containsExactly("ACCOUNT_DISABLED");
+			.containsExactly("SECURITY_CHANGE");
 
 		// A fresh sign-in works; the other user was never affected.
 		as(login(phone, PASSWORD), "/api/v1/orders").andExpect(status().isOk());
@@ -99,32 +98,61 @@ class AccountStateIntegrationTests extends IdentityIntegrationTest {
 	}
 
 	@Test
-	void aDemotedAdminActsAsACustomerFromTheNextRequest() throws Exception {
+	void aDemotedAdminsSessionEndsAndTheNextOneIsACustomers() throws Exception {
 		String phone = register(phone(), null);
 		Session admin = adminSession(phone);
 		as(admin, "/api/v1/admin/orders").andExpect(status().isOk());
 
 		jdbc.update("UPDATE users SET role = 'CUSTOMER' WHERE phone = ?", phone);
-		// The token still says ADMIN; the database decides.
-		as(admin, "/api/v1/admin/orders").andExpect(status().isForbidden())
+		refusedEverywhere(admin, "/api/v1/admin/orders", "/api/v1/orders");
+
+		Session customer = login(phone, PASSWORD);
+		as(customer, "/api/v1/orders").andExpect(status().isOk());
+		as(customer, "/api/v1/admin/orders").andExpect(status().isForbidden())
 			.andExpect(jsonPath("$.code").value("FORBIDDEN"));
-		as(admin, "/api/v1/orders").andExpect(status().isOk());
 	}
 
 	@Test
-	void aPromotedCustomerGetsTheNewRoleWithoutSigningInAgain() throws Exception {
+	void aPromotedCustomerMustSignInAgainToActAsAdmin() throws Exception {
 		String phone = register(phone(), null);
 		Session session = login(phone, PASSWORD);
 		as(session, "/api/v1/admin/orders").andExpect(status().isForbidden());
 
 		jdbc.update("UPDATE users SET role = 'ADMIN' WHERE phone = ?", phone);
-		as(session, "/api/v1/admin/orders").andExpect(status().isOk());
+		refusedEverywhere(session, "/api/v1/admin/orders", "/api/v1/orders");
+
+		// The new role needs a new sign-in, and for an administrator that now takes a one-time code.
+		loginWithoutSession(phone, PASSWORD, 403);
+		as(signedInAdmin(phone), "/api/v1/admin/orders").andExpect(status().isOk());
+	}
+
+	@Test
+	void aPasswordChangeEndsEverySessionOfThatAccountOnly() throws Exception {
+		String phone = register(phone(), null);
+		Session first = login(phone, PASSWORD);
+		Session second = login(phone, PASSWORD);
+		Session bystander = login(register(phone(), null), PASSWORD);
+
+		jdbc.update("UPDATE users SET password_hash = password_hash || 'x' WHERE phone = ?", phone);
+
+		refusedEverywhere(first, "/api/v1/orders");
+		refusedEverywhere(second, "/api/v1/orders");
+		as(bystander, "/api/v1/orders").andExpect(status().isOk());
+		mockMvc.perform(refreshRequest(bystander)).andExpect(status().isOk());
+	}
+
+	private void refusedEverywhere(Session session, String... paths) throws Exception {
+		for (String path : paths) {
+			as(session, path).andExpect(status().isUnauthorized())
+				.andExpect(jsonPath("$.code").value("INVALID_TOKEN"));
+		}
+		mockMvc.perform(refreshRequest(session)).andExpect(status().isUnauthorized());
 	}
 
 	/** A signed-in ADMIN: a registered customer promoted before logging in. */
 	private Session adminSession(String phone) throws Exception {
 		jdbc.update("UPDATE users SET role = 'ADMIN' WHERE phone = ?", phone);
-		return login(phone, PASSWORD);
+		return signedInAdmin(phone);
 	}
 
 	private ResultActions as(Session session, String path) throws Exception {

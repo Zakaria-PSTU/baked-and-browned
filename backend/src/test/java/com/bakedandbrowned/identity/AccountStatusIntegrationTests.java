@@ -17,9 +17,13 @@ import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpHeaders;
 
 import com.bakedandbrowned.common.value.PhoneNumber;
+import com.bakedandbrowned.identity.mfa.OperatorMfaTestConfig;
+import com.bakedandbrowned.identity.mfa.OperatorMfaTestConfig.OperatorFactors;
+import com.bakedandbrowned.identity.service.PrivilegedOperator;
 import com.bakedandbrowned.identity.service.AdminProvisioningService;
 import com.bakedandbrowned.identity.service.AdminProvisioningService.InvalidAdminInput;
 import com.bakedandbrowned.identity.service.AdminProvisioningService.ProvisioningRefused;
@@ -30,6 +34,7 @@ import com.bakedandbrowned.identity.service.AdminProvisioningService.StatusChang
  * Disabling revokes every session, re-enabling never revives one, the last enabled ADMIN is never
  * disabled, and every attempt is audited once.
  */
+@Import(OperatorMfaTestConfig.class)
 class AccountStatusIntegrationTests extends IdentityIntegrationTest {
 
 	private static final String ADMIN_PHONE = "+8801711000201";
@@ -38,8 +43,15 @@ class AccountStatusIntegrationTests extends IdentityIntegrationTest {
 
 	private static final String REASON = "Phone reported stolen";
 
+	private static final String SECOND_PASSWORD = "second-admin-password-2";
+
 	@Autowired
 	private AdminProvisioningService provisioning;
+
+	@Autowired
+	private OperatorFactors factors;
+
+	private UUID firstAdminId;
 
 	@Test
 	void disablingEndsEverySessionAndReEnablingRevivesNone() throws Exception {
@@ -48,7 +60,7 @@ class AccountStatusIntegrationTests extends IdentityIntegrationTest {
 		Session laptop = login(phone, PASSWORD);
 		Session mobile = login(phone, PASSWORD);
 
-		StatusChange disabled = provisioning.disableAccount(ADMIN_PHONE, ADMIN_PASSWORD, phone, REASON);
+		StatusChange disabled = provisioning.disableAccount(first(), phone, REASON);
 
 		assertThat(disabled.sessionsRevoked()).isEqualTo(2);
 		assertThat(enabled(disabled.accountId())).isFalse();
@@ -59,7 +71,7 @@ class AccountStatusIntegrationTests extends IdentityIntegrationTest {
 		mockMvc.perform(refreshRequest(laptop)).andExpect(status().isUnauthorized());
 		mockMvc.perform(refreshRequest(mobile)).andExpect(status().isUnauthorized());
 
-		StatusChange enabled = provisioning.enableAccount(ADMIN_PHONE, ADMIN_PASSWORD, phone, "Phone recovered");
+		StatusChange enabled = provisioning.enableAccount(first(), phone, "Phone recovered");
 
 		assertThat(enabled.sessionsRevoked()).isZero();
 		assertThat(enabled(enabled.accountId())).isTrue();
@@ -92,9 +104,9 @@ class AccountStatusIntegrationTests extends IdentityIntegrationTest {
 		Session before = login(phone, PASSWORD);
 		orders(before).andExpect(status().isOk());
 
-		provisioning.disableAccount(ADMIN_PHONE, ADMIN_PASSWORD, phone, REASON);
+		provisioning.disableAccount(first(), phone, REASON);
 		orders(before).andExpect(status().isUnauthorized());
-		provisioning.enableAccount(ADMIN_PHONE, ADMIN_PASSWORD, phone, "Phone recovered");
+		provisioning.enableAccount(first(), phone, "Phone recovered");
 
 		orders(before).andExpect(status().isUnauthorized())
 			.andExpect(jsonPath("$.code").value("INVALID_TOKEN"));
@@ -108,7 +120,7 @@ class AccountStatusIntegrationTests extends IdentityIntegrationTest {
 		firstAdmin();
 		String phone = register(phone(), "Rina@Example.com");
 
-		StatusChange disabled = provisioning.disableAccount(ADMIN_PHONE, ADMIN_PASSWORD, "rina@example.com", REASON);
+		StatusChange disabled = provisioning.disableAccount(first(), "rina@example.com", REASON);
 
 		assertThat(jdbc.queryForObject("SELECT phone FROM users WHERE id = ?", String.class, disabled.accountId()))
 			.isEqualTo(phone);
@@ -118,18 +130,17 @@ class AccountStatusIntegrationTests extends IdentityIntegrationTest {
 	@Test
 	void theLastEnabledAdminIsNeverDisabled() throws Exception {
 		UUID first = firstAdmin();
-		refused(AdminProvisioningService.LAST_ENABLED_ADMIN,
-				() -> provisioning.disableAccount(ADMIN_PHONE, ADMIN_PASSWORD, ADMIN_PHONE, REASON));
+		refused(AdminProvisioningService.LAST_USABLE_ADMIN,
+				() -> provisioning.disableAccount(first(), ADMIN_PHONE, REASON));
 		assertThat(enabled(first)).isTrue();
 
 		// With a second ADMIN, either may disable the other, but not the one left.
 		String secondPhone = phone();
-		provisioning.provisionAdditionalAdmin(ADMIN_PHONE, ADMIN_PASSWORD, "Second Admin", PhoneNumber.of(secondPhone),
-				null, "second-admin-password-2");
-		provisioning.disableAccount(secondPhone, "second-admin-password-2", ADMIN_PHONE, "Left the business");
+		UUID second = secondAdmin(secondPhone);
+		provisioning.disableAccount(second(secondPhone, second), ADMIN_PHONE, "Left the business");
 		assertThat(enabled(first)).isFalse();
-		refused(AdminProvisioningService.LAST_ENABLED_ADMIN,
-				() -> provisioning.disableAccount(secondPhone, "second-admin-password-2", secondPhone, REASON));
+		refused(AdminProvisioningService.LAST_USABLE_ADMIN,
+				() -> provisioning.disableAccount(second(secondPhone, second), secondPhone, REASON));
 		assertThat(jdbc.queryForObject("SELECT count(*) FROM users WHERE role = 'ADMIN' AND enabled", Integer.class))
 			.isEqualTo(1);
 	}
@@ -138,15 +149,16 @@ class AccountStatusIntegrationTests extends IdentityIntegrationTest {
 	void twoAdminsDisablingEachOtherAtOnceLeaveOneEnabled() throws Exception {
 		firstAdmin();
 		String secondPhone = phone();
-		provisioning.provisionAdditionalAdmin(ADMIN_PHONE, ADMIN_PASSWORD, "Second Admin", PhoneNumber.of(secondPhone),
-				null, "second-admin-password-2");
+		UUID second = secondAdmin(secondPhone);
+		// Both proofs are made before either command starts, as two operators at two terminals would.
+		PrivilegedOperator byFirst = first();
+		PrivilegedOperator bySecond = second(secondPhone, second);
 
 		List<String> outcomes = together(
-				() -> outcome(() -> provisioning.disableAccount(ADMIN_PHONE, ADMIN_PASSWORD, secondPhone, REASON)),
-				() -> outcome(() -> provisioning.disableAccount(secondPhone, "second-admin-password-2", ADMIN_PHONE,
-						REASON)));
+				() -> outcome(() -> provisioning.disableAccount(byFirst, secondPhone, REASON)),
+				() -> outcome(() -> provisioning.disableAccount(bySecond, ADMIN_PHONE, REASON)));
 
-		// The second run finds its own provisioner disabled, or its target the last enabled ADMIN.
+		// The second run finds its own provisioner disabled, or its target the last usable ADMIN.
 		assertThat(outcomes).containsOnlyOnce("OK");
 		assertThat(jdbc.queryForObject("SELECT count(*) FROM users WHERE role = 'ADMIN' AND enabled", Integer.class))
 			.isEqualTo(1);
@@ -159,23 +171,25 @@ class AccountStatusIntegrationTests extends IdentityIntegrationTest {
 		UUID customer = jdbc.queryForObject("SELECT id FROM users WHERE phone = ?", UUID.class, customerPhone);
 
 		refused(AdminProvisioningService.ACCOUNT_NOT_FOUND,
-				() -> provisioning.disableAccount(ADMIN_PHONE, ADMIN_PASSWORD, "+8801799999999", REASON));
+				() -> provisioning.disableAccount(first(), "+8801799999999", REASON));
 		refused(AdminProvisioningService.ACCOUNT_NOT_FOUND,
-				() -> provisioning.disableAccount(ADMIN_PHONE, ADMIN_PASSWORD, "not-an-identifier", REASON));
+				() -> provisioning.disableAccount(first(), "not-an-identifier", REASON));
 		refused(AdminProvisioningService.ALREADY_ENABLED,
-				() -> provisioning.enableAccount(ADMIN_PHONE, ADMIN_PASSWORD, customerPhone, REASON));
-		assertThatThrownBy(() -> provisioning.disableAccount(ADMIN_PHONE, ADMIN_PASSWORD, customerPhone, " no "))
+				() -> provisioning.enableAccount(first(), customerPhone, REASON));
+		assertThatThrownBy(() -> provisioning.disableAccount(first(), customerPhone, " no "))
 			.isInstanceOfSatisfying(InvalidAdminInput.class,
 					ex -> assertThat(ex.code()).isEqualTo(AdminProvisioningService.INVALID_REASON));
 		refused(AdminProvisioningService.PROVISIONER_BAD_PASSWORD,
-				() -> provisioning.disableAccount(ADMIN_PHONE, "wrong-password-123", customerPhone, REASON));
+				() -> provisioning.disableAccount(new PrivilegedOperator(ADMIN_PHONE, "wrong-password-123",
+						factors.code(adminId)), customerPhone, REASON));
 		refused(AdminProvisioningService.PROVISIONER_NOT_ADMIN,
-				() -> provisioning.disableAccount(customerPhone, PASSWORD, ADMIN_PHONE, REASON));
+				() -> provisioning.disableAccount(new PrivilegedOperator(customerPhone, PASSWORD, "123456"), ADMIN_PHONE,
+						REASON));
 		assertThat(enabled(customer)).isTrue();
 
-		provisioning.disableAccount(ADMIN_PHONE, ADMIN_PASSWORD, customerPhone, REASON);
+		provisioning.disableAccount(first(), customerPhone, REASON);
 		refused(AdminProvisioningService.ALREADY_DISABLED,
-				() -> provisioning.disableAccount(ADMIN_PHONE, ADMIN_PASSWORD, customerPhone, REASON));
+				() -> provisioning.disableAccount(first(), customerPhone, REASON));
 
 		List<Map<String, Object>> refusals = jdbc.queryForList("""
 				SELECT actor_type::text AS actor_type, actor_user_id, reason, details::text AS details
@@ -198,21 +212,40 @@ class AccountStatusIntegrationTests extends IdentityIntegrationTest {
 	void aDisabledAdminCannotAuthorizeAStatusChange() throws Exception {
 		firstAdmin();
 		String secondPhone = phone();
-		provisioning.provisionAdditionalAdmin(ADMIN_PHONE, ADMIN_PASSWORD, "Second Admin", PhoneNumber.of(secondPhone),
-				null, "second-admin-password-2");
-		provisioning.disableAccount(ADMIN_PHONE, ADMIN_PASSWORD, secondPhone, "Left the business");
+		UUID second = secondAdmin(secondPhone);
+		provisioning.disableAccount(first(), secondPhone, "Left the business");
 
 		// It cannot even re-enable itself.
 		refused(AdminProvisioningService.PROVISIONER_DISABLED,
-				() -> provisioning.enableAccount(secondPhone, "second-admin-password-2", secondPhone, REASON));
+				() -> provisioning.enableAccount(second(secondPhone, second), secondPhone, REASON));
 		assertThat(jdbc.queryForObject("SELECT enabled FROM users WHERE phone = ?", Boolean.class, secondPhone))
 			.isFalse();
 	}
 
 	// ------------------------------------------------------------------ helpers
 
+	/** The bootstrap administrator, enrolled with a real factor so that it can authorize commands. */
 	private UUID firstAdmin() {
-		return provisioning.provisionFirstAdmin("Store Admin", PhoneNumber.of(ADMIN_PHONE), null, ADMIN_PASSWORD);
+		firstAdminId = provisioning.provisionFirstAdmin("Store Admin", PhoneNumber.of(ADMIN_PHONE), null, ADMIN_PASSWORD);
+		factors.enroll(firstAdminId);
+		return firstAdminId;
+	}
+
+	/** A second administrator, created by the first with a genuine proof, then enrolled. */
+	private UUID secondAdmin(String phone) {
+		UUID id = provisioning.provisionAdditionalAdmin(first(), "Second Admin", PhoneNumber.of(phone), null,
+				SECOND_PASSWORD);
+		factors.enroll(id);
+		return id;
+	}
+
+	/** The first administrator as an authorizer, with a fresh one-time code. */
+	private PrivilegedOperator first() {
+		return factors.operator(ADMIN_PHONE, ADMIN_PASSWORD, firstAdminId);
+	}
+
+	private PrivilegedOperator second(String phone, UUID id) {
+		return factors.operator(phone, SECOND_PASSWORD, id);
 	}
 
 	private org.springframework.test.web.servlet.ResultActions orders(Session session) throws Exception {

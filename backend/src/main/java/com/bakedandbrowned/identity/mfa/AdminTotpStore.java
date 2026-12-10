@@ -15,20 +15,21 @@ import org.springframework.stereotype.Component;
 
 import com.bakedandbrowned.common.value.InvalidValueException;
 import com.bakedandbrowned.common.value.PhoneNumber;
+import com.bakedandbrowned.identity.lock.IdentityLocks;
 
 /**
  * SQL for {@code admin_totp_factors} and {@code admin_mfa_attempt_state}, used only inside a
- * transaction. Lock order for every change: {@link #lockAccount the account's advisory lock}, then
- * its {@code users} row (shared, so it cannot be disabled or changed until commit), then its factor
- * row. No refresh-token row or family lock is touched (ADR-0037, D6).
+ * transaction. Lock order for every change: {@link #lockAccount the account's advisory lock}
+ * ({@link IdentityLocks}), then its {@code users} row (shared, so it cannot be disabled or changed
+ * until commit), then its factor row. No refresh-token row or family lock is touched (ADR-0037,
+ * D6).
  */
 @Component
 class AdminTotpStore {
 
-	/** First key of the two-int {@code pg_advisory_xact_lock} for one account's MFA state ("MF"). */
-	static final int ACCOUNT_LOCK_CLASS = 0x4D46;
+	static final int ACCOUNT_LOCK_CLASS = IdentityLocks.ACCOUNT_LOCK_CLASS;
 
-	record Account(boolean admin, boolean enabled, String passwordHash) {
+	record Account(boolean admin, boolean enabled, int tokenVersion, String passwordHash) {
 
 		@Override
 		public String toString() {
@@ -43,8 +44,11 @@ class AdminTotpStore {
 
 	private final JdbcTemplate jdbc;
 
-	AdminTotpStore(JdbcTemplate jdbc) {
+	private final IdentityLocks locks;
+
+	AdminTotpStore(JdbcTemplate jdbc, IdentityLocks locks) {
 		this.jdbc = jdbc;
+		this.locks = locks;
 	}
 
 	/** The account named by phone (+880 form) or email; a lookup only, nothing is locked. */
@@ -69,14 +73,16 @@ class AdminTotpStore {
 	}
 
 	void lockAccount(UUID userId) {
-		jdbc.queryForList("SELECT pg_advisory_xact_lock(?, ?)", ACCOUNT_LOCK_CLASS, userId.hashCode());
+		locks.lockAccount(userId);
 	}
 
 	Optional<Account> readAccountForShare(UUID userId) {
 		return jdbc
-			.query("SELECT role = 'ADMIN' AS admin, enabled, password_hash FROM users WHERE id = ? FOR SHARE",
+			.query("""
+					SELECT role = 'ADMIN' AS admin, enabled, token_version, password_hash
+					FROM users WHERE id = ? FOR SHARE""",
 					(rs, row) -> new Account(rs.getBoolean("admin"), rs.getBoolean("enabled"),
-							rs.getString("password_hash")),
+							rs.getInt("token_version"), rs.getString("password_hash")),
 					userId)
 			.stream()
 			.findFirst();
@@ -91,8 +97,66 @@ class AdminTotpStore {
 			.findFirst();
 	}
 
+	/**
+	 * The generation of the account's ACTIVE factor, read without locking it: every change to a
+	 * factor holds the account's advisory lock, which the caller holds too.
+	 */
+	Optional<UUID> activeGeneration(UUID userId) {
+		return jdbc
+			.queryForList("SELECT generation FROM admin_totp_factors WHERE user_id = ? AND state = 'ACTIVE'",
+					UUID.class, userId)
+			.stream()
+			.findFirst();
+	}
+
 	List<UUID> userIdsWithFactor() {
 		return jdbc.queryForList("SELECT user_id FROM admin_totp_factors ORDER BY user_id", UUID.class);
+	}
+
+	/**
+	 * The ACTIVE factors, with the key each names, of the enabled ADMINs other than {@code excluded}: the
+	 * candidates for "another usable administrator", which the caller must still open (R1, F02). A plain
+	 * read under the global provisioning lock; nothing is locked or changed.
+	 */
+	List<StoredFactor> activeFactorsOfEnabledAdminsOtherThan(UUID excluded) {
+		return jdbc.query("""
+				SELECT f.user_id, f.generation, f.envelope_version, f.key_id, f.nonce, f.ciphertext
+				FROM admin_totp_factors f JOIN users u ON u.id = f.user_id
+				WHERE u.role = 'ADMIN' AND u.enabled AND u.id <> ? AND f.state = 'ACTIVE'
+				ORDER BY f.user_id""",
+				(rs, row) -> new StoredFactor(rs.getObject("user_id", UUID.class), rs.getObject("generation", UUID.class),
+						new SealedSecret(rs.getInt("envelope_version"), rs.getString("key_id"), rs.getBytes("nonce"),
+								rs.getBytes("ciphertext"))),
+				excluded);
+	}
+
+	/** Removes the account's factor in any state; the generation removed, or empty if it had none. */
+	Optional<UUID> deleteAny(UUID userId) {
+		return jdbc.queryForList("DELETE FROM admin_totp_factors WHERE user_id = ? RETURNING generation", UUID.class,
+				userId)
+			.stream()
+			.findFirst();
+	}
+
+	/** Removes the account's ACTIVE factor; the generation removed, or empty if it had none. */
+	Optional<UUID> deleteActive(UUID userId) {
+		return jdbc.queryForList("DELETE FROM admin_totp_factors WHERE user_id = ? AND state = 'ACTIVE' RETURNING generation",
+				UUID.class, userId)
+			.stream()
+			.findFirst();
+	}
+
+	/** Every stored factor with the key it names, for the readiness check. No lock; nothing is changed. */
+	List<StoredFactor> allFactors() {
+		return jdbc.query("""
+				SELECT user_id, generation, envelope_version, key_id, nonce, ciphertext
+				FROM admin_totp_factors ORDER BY user_id""",
+				(rs, row) -> new StoredFactor(rs.getObject("user_id", UUID.class), rs.getObject("generation", UUID.class),
+						new SealedSecret(rs.getInt("envelope_version"), rs.getString("key_id"), rs.getBytes("nonce"),
+								rs.getBytes("ciphertext"))));
+	}
+
+	record StoredFactor(UUID userId, UUID generation, SealedSecret secret) {
 	}
 
 	void insertPending(UUID userId, UUID generation, SealedSecret secret, Instant expiresAt) {
