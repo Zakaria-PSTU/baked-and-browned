@@ -44,6 +44,7 @@ describe('AuthService', () => {
   afterEach(() => http.verify());
 
   it('logs in and keeps the session in memory', async () => {
+    csrfCookie = null; // a fresh browser: no previous cookie-backed session to end first (8C.1 R1)
     const done = firstValueFrom(auth.login('+8801712345678', 'correct horse battery'));
     const req = http.expectOne('/api/v1/auth/login');
     expect(req.request.method).toBe('POST');
@@ -59,6 +60,7 @@ describe('AuthService', () => {
   });
 
   it('registers, then logs in with the same credentials', async () => {
+    csrfCookie = null; // a fresh browser: no previous cookie-backed session to end first (8C.1 R1)
     const done = firstValueFrom(
       auth.register({ fullName: 'Nusrat', phone: '+8801712345678', password: 'p'.repeat(12) }),
     );

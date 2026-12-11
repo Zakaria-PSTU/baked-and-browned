@@ -3,11 +3,16 @@ import { inject } from '@angular/core';
 import { Router } from '@angular/router';
 import { catchError, of, switchMap, throwError } from 'rxjs';
 import { ApiConfiguration } from '../api/generated/api-configuration';
+import { AuthAttemptSupersededError } from './auth-attempt';
 import { AuthService } from './auth.service';
 import { AuthSession } from './auth-session';
 
-/** Public auth operations: never send a bearer token, never refresh-and-retry them. */
-const PUBLIC_AUTH = /\/auth\/(login|register|refresh|logout)$/;
+/**
+ * Public auth operations: never send a bearer token, never refresh-and-retry them. `mfa/verify`
+ * is one (ADR-0037 8C.1): its 401 means "wrong code", not "expired token", and refreshing and
+ * replaying a one-time code would spend it twice.
+ */
+const PUBLIC_AUTH = /\/auth\/(login|register|refresh|logout|mfa\/verify)$/;
 
 /**
  * Adds `Authorization: Bearer` to our own API calls (never to other origins) and recovers from
@@ -16,6 +21,16 @@ const PUBLIC_AUTH = /\/auth\/(login|register|refresh|logout)$/;
  * - a 401 for a request that carried a token triggers one refresh (shared by all concurrent
  *   requests, see {@link AuthService.refresh}) and one retry;
  * - if the refresh fails, the session is over: the user is sent to /login and comes back after.
+ *
+ * 8C.1 R1 (F03): a request belongs to the account that sent it. If, by the time its 401 arrives,
+ * that session is gone or another account is signed in, the 401 is passed on as it is: it is never
+ * replayed with someone else's token, and it neither clears the newer state nor redirects. The
+ * same holds when the refresh it asked for is obsolete ({@link AuthAttemptSupersededError}).
+ *
+ * 8C.1 R2 (F02): "the same account" is not enough, because a user can sign out and back in as the
+ * same account while a request is out. A request also belongs to the authentication lifecycle that
+ * sent it ({@link AuthSession.generation}): a 401 that outlives it is passed on as it is, never
+ * replayed with the newer session's token, and never clears the newer session or redirects.
  */
 export const authInterceptor: HttpInterceptorFn = (req, next) => {
   const rootUrl = inject(ApiConfiguration).rootUrl;
@@ -29,6 +44,19 @@ export const authInterceptor: HttpInterceptorFn = (req, next) => {
   const withToken = (token: string | null): HttpRequest<unknown> =>
     token ? req.clone({ setHeaders: { Authorization: `Bearer ${token}` } }) : req;
 
+  const sentBy = session.user()?.id ?? null;
+  const sentGeneration = session.generation();
+  /** Still the sign-in (and account) that sent this request. */
+  const sameSession = (): boolean =>
+    session.generation() === sentGeneration && session.user()?.id === sentBy;
+  /**
+   * A newer sign-in is now in place. (A refresh that fails with 401/403 clears the session itself
+   * before this is asked, so "nobody is signed in" is not a replacement: it is the failure.)
+   */
+  const replaced = (): boolean => {
+    const generation = session.generation();
+    return generation !== null && generation !== sentGeneration;
+  };
   const initialToken = session.needsRefresh()
     ? auth.refresh().pipe(catchError(() => of(null)))
     : of(session.accessToken());
@@ -40,16 +68,23 @@ export const authInterceptor: HttpInterceptorFn = (req, next) => {
           if (!(error instanceof HttpErrorResponse) || error.status !== 401 || token === null) {
             return throwError(() => error);
           }
-          // Another request may already have refreshed while this one was in flight.
           const current = session.accessToken();
-          const fresh = current && current !== token ? of(current) : auth.refresh();
+          if (current === null || !sameSession()) {
+            return throwError(() => error); // a stale request: not this session's any more
+          }
+          // Another request may already have refreshed while this one was in flight.
+          const fresh = current !== token ? of(current) : auth.refresh();
           return fresh.pipe(
-            catchError(() => {
-              session.clear();
-              void router.navigate(['/login'], { queryParams: { returnUrl: router.url } });
+            catchError((refreshError: unknown) => {
+              if (!(refreshError instanceof AuthAttemptSupersededError) && !replaced()) {
+                session.clear();
+                void router.navigate(['/login'], { queryParams: { returnUrl: router.url } });
+              }
               return throwError(() => error);
             }),
-            switchMap((newToken) => next(withToken(newToken))),
+            switchMap((newToken) =>
+              sameSession() ? next(withToken(newToken)) : throwError(() => error),
+            ),
           );
         }),
       ),

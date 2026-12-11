@@ -9,6 +9,8 @@ interface ActiveSession {
   /** Epoch milliseconds after which the access token should be treated as expired. */
   readonly expiresAt: number;
   readonly user: SessionUser;
+  /** Which sign-in this session belongs to; see {@link AuthSession.generation}. */
+  readonly generation: number;
 }
 
 /** Refresh this long before the server-side expiry, to absorb clock skew and request latency. */
@@ -22,14 +24,60 @@ const EXPIRY_MARGIN_MS = 30_000;
 @Injectable({ providedIn: 'root' })
 export class AuthSession {
   private readonly state = signal<ActiveSession | null>(null);
+  /** Last generation handed out. Never reused, so an old number can never match a newer session. */
+  private lastGeneration = 0;
 
   readonly user = computed(() => this.state()?.user ?? null);
   readonly isAuthenticated = computed(() => this.state() !== null);
   readonly isAdmin = computed(() => this.state()?.user.role === 'ADMIN');
 
-  /** Starts or replaces the session from a login/refresh response (`expiresIn` in seconds). */
+  /**
+   * Starts a new authentication lifecycle (a login, a verification, or the first adoption of a
+   * cookie-backed session at app start) and gives it a fresh {@link generation}. `expiresIn` is in
+   * seconds.
+   */
   start(accessToken: string, expiresIn: number, user: SessionUser, now = Date.now()): void {
-    this.state.set({ accessToken, expiresAt: now + expiresIn * 1000 - EXPIRY_MARGIN_MS, user });
+    this.state.set({
+      accessToken,
+      expiresAt: now + expiresIn * 1000 - EXPIRY_MARGIN_MS,
+      user,
+      generation: ++this.lastGeneration,
+    });
+  }
+
+  /**
+   * Installs a refresh's new token **inside the lifecycle it was asked for**: the generation is kept.
+   * Refuses (false, nothing changed) when that lifecycle is over, whether the session was cleared or
+   * replaced, even by a later sign-in of the same account.
+   */
+  rotate(
+    accessToken: string,
+    expiresIn: number,
+    user: SessionUser,
+    generation: number,
+    now = Date.now(),
+  ): boolean {
+    const current = this.state();
+    if (current?.generation !== generation) {
+      return false;
+    }
+    this.state.set({
+      accessToken,
+      expiresAt: now + expiresIn * 1000 - EXPIRY_MARGIN_MS,
+      user,
+      generation,
+    });
+    return true;
+  }
+
+  /**
+   * Identifies the current sign-in, or null when nobody is signed in. Ordinary refresh rotation
+   * keeps it; every {@link start} (so every login, and every logout followed by a login, even for
+   * the same account) changes it. Work begun under one generation must not act on another.
+   * It is local to this tab and holds no secret.
+   */
+  generation(): number | null {
+    return this.state()?.generation ?? null;
   }
 
   /** Replaces the user details (for example after `GET /auth/me`), keeping the token. */

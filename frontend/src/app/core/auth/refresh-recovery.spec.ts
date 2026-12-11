@@ -99,6 +99,20 @@ describe('RefreshRecovery', () => {
     ).toBe(true);
   });
 
+  it('isPending() tells whether an interrupted refresh is still recorded, without waiting', () => {
+    expect(recovery.isPending()).toBe(false);
+    recovery.markInFlight('csrf-1');
+    expect(recovery.isPending()).toBe(true);
+    recovery.clearInFlight();
+    expect(recovery.isPending()).toBe(false);
+  });
+
+  it('isPending() is false for a malformed marker, which it also discards', () => {
+    localStorage.setItem(IN_FLIGHT_KEY, '{"ts":"soon"}');
+    expect(recovery.isPending()).toBe(false);
+    expect(localStorage.getItem(IN_FLIGHT_KEY)).toBeNull();
+  });
+
   it('discards a malformed marker', async () => {
     localStorage.setItem(IN_FLIGHT_KEY, '{"ts":"soon"}');
     expect(await settlesWithin(recovery.awaitInterruptedRefresh(readXsrf), 0)).toBe(true);
