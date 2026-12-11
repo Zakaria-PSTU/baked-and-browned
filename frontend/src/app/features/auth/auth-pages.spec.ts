@@ -3,6 +3,8 @@ import { HttpTestingController, provideHttpClientTesting } from '@angular/common
 import { TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import type { MockInstance } from 'vitest';
+import { AuthService } from '../../core/auth/auth.service';
+import { AuthSession } from '../../core/auth/auth-session';
 import { CartStore } from '../cart/cart-store';
 import { LoginPage } from './login-page';
 import { RegisterPage } from './register-page';
@@ -29,6 +31,10 @@ describe('auth pages', () => {
   let navigateByUrl: MockInstance<Router['navigateByUrl']>;
 
   beforeEach(() => {
+    // Storage isolation: an earlier test's unresolved authentication marker (R2-F02: a 5xx sign-in is
+    // ambiguous) must not make a later sign-in queue behind it. Cleared before every test.
+    localStorage.clear();
+    sessionStorage.clear();
     TestBed.configureTestingModule({
       providers: [
         provideRouter([]),
@@ -41,7 +47,12 @@ describe('auth pages', () => {
     navigateByUrl = vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
   });
 
-  afterEach(() => http.verify());
+  afterEach(() => {
+    http.verify();
+    localStorage.clear();
+    sessionStorage.clear();
+    vi.useRealTimers();
+  });
 
   describe('LoginPage', () => {
     it('does not call the API while the form is invalid', async () => {
@@ -90,6 +101,50 @@ describe('auth pages', () => {
       await fixture.whenStable();
       const alert = (fixture.nativeElement as HTMLElement).querySelector('[role="alert"]');
       expect(alert?.textContent).toContain('The phone, email or password is incorrect.');
+      expect(navigateByUrl).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('LoginPage with an administrator challenge (8C.1)', () => {
+    it('does not navigate or sign in on a 202, and clears the password and the challenge', async () => {
+      const fixture = TestBed.createComponent(LoginPage);
+      await fixture.whenStable();
+      setValue(fixture.nativeElement, 'identifier', 'admin@example.com');
+      setValue(fixture.nativeElement, 'password', 'correct horse battery');
+      submit(fixture.nativeElement);
+
+      http
+        .expectOne('/api/v1/auth/login')
+        .flush(
+          { mfaRequired: true, challengeToken: 'challenge-secret', expiresIn: 300 },
+          { status: 202, statusText: 'Accepted' },
+        );
+      await fixture.whenStable();
+
+      const root = fixture.nativeElement as HTMLElement;
+      expect(navigateByUrl).not.toHaveBeenCalled();
+      expect(root.querySelector('[role="alert"]')?.textContent).toContain('verification code');
+      expect(root.textContent).not.toContain('challenge-secret');
+      expect((root.querySelector('#password') as HTMLInputElement).value).toBe('');
+      expect(TestBed.inject(AuthSession).isAuthenticated()).toBe(false);
+      expect(TestBed.inject(AuthService).mfaChallengeExpiresAt()).toBeNull();
+    });
+  });
+
+  describe('LoginPage lifecycle (8C.1 R1, F06)', () => {
+    it('leaving the page while a login is in flight cancels it: the late 200 is not installed and nothing navigates', async () => {
+      const fixture = TestBed.createComponent(LoginPage);
+      await fixture.whenStable();
+      setValue(fixture.nativeElement, 'identifier', 'nusrat@example.com');
+      setValue(fixture.nativeElement, 'password', 'correct horse battery');
+      submit(fixture.nativeElement);
+      const req = http.expectOne('/api/v1/auth/login');
+
+      fixture.destroy();
+      req.flush(authResponse);
+      await new Promise((resolve) => setTimeout(resolve));
+
+      expect(TestBed.inject(AuthSession).isAuthenticated()).toBe(false);
       expect(navigateByUrl).not.toHaveBeenCalled();
     });
   });

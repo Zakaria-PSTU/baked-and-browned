@@ -9,6 +9,7 @@ import { TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import { authInterceptor } from './auth.interceptor';
+import { AuthService } from './auth.service';
 import { AuthSession } from './auth-session';
 import { provideHttpClientRefreshTransport } from './refresh-transport.testing';
 
@@ -62,6 +63,155 @@ describe('authInterceptor', () => {
 
     client.post('/api/v1/auth/login', {}).subscribe();
     expect(http.expectOne('/api/v1/auth/login').request.headers.has('Authorization')).toBe(false);
+  });
+
+  describe('F03: a request belongs to the session that sent it', () => {
+    const rahim = { ...user, id: 'u2', fullName: 'Rahim' };
+
+    it("does not replay a stale 401 with another account's token, refresh, or redirect", async () => {
+      session.start('t-nusrat', 900, user);
+      const navigate = vi.spyOn(router, 'navigate').mockResolvedValue(true);
+      const result = firstValueFrom(client.get('/api/v1/orders'));
+      const req = http.expectOne('/api/v1/orders');
+
+      session.start('t-rahim', 900, rahim); // logout + sign-in as someone else meanwhile
+      req.flush(problem401, unauthorized);
+
+      await expect(result).rejects.toMatchObject({ status: 401 });
+      await tick();
+      http.expectNone('/api/v1/orders');
+      http.expectNone('/api/v1/auth/refresh');
+      expect(navigate).not.toHaveBeenCalled();
+      expect(session.accessToken()).toBe('t-rahim');
+    });
+
+    it('does not refresh or redirect when the session ended while the request was in flight', async () => {
+      session.start('t1', 900, user);
+      const navigate = vi.spyOn(router, 'navigate').mockResolvedValue(true);
+      const result = firstValueFrom(client.get('/api/v1/orders'));
+      const req = http.expectOne('/api/v1/orders');
+
+      session.clear();
+      req.flush(problem401, unauthorized);
+
+      await expect(result).rejects.toMatchObject({ status: 401 });
+      await tick();
+      http.expectNone('/api/v1/auth/refresh');
+      expect(navigate).not.toHaveBeenCalled();
+    });
+
+    it('an obsolete refresh ends the retry quietly: no session clearing, no redirect', async () => {
+      session.start('t1', 900, user);
+      const navigate = vi.spyOn(router, 'navigate').mockResolvedValue(true);
+      const auth = TestBed.inject(AuthService);
+      const result = firstValueFrom(client.get('/api/v1/orders'));
+      http.expectOne('/api/v1/orders').flush(problem401, unauthorized);
+      await tick();
+      const refresh = http.expectOne('/api/v1/auth/refresh');
+
+      auth.cancelMfa(); // ownership moves on while the refresh is in flight
+      refresh.flush(authResponse('stale'));
+
+      await expect(result).rejects.toMatchObject({ status: 401 });
+      http.expectNone('/api/v1/orders');
+      expect(navigate).not.toHaveBeenCalled();
+      expect(session.accessToken()).toBe('t1'); // untouched
+    });
+
+    it('a refresh that answers for a different account is never adopted or replayed with', async () => {
+      session.start('t1', 900, user);
+      const navigate = vi.spyOn(router, 'navigate').mockResolvedValue(true);
+      const result = firstValueFrom(client.get('/api/v1/orders'));
+      http.expectOne('/api/v1/orders').flush(problem401, unauthorized);
+      await tick();
+      http.expectOne('/api/v1/auth/refresh').flush({ ...authResponse('rahim-token'), user: rahim });
+
+      await expect(result).rejects.toMatchObject({ status: 401 });
+      http.expectNone('/api/v1/orders');
+      expect(navigate).not.toHaveBeenCalled();
+      expect(session.accessToken()).toBe('t1');
+      expect(session.user()?.id).toBe('u1');
+    });
+
+    it('R2 F02: a stale 401 is not replayed after the SAME account signed out and in again', async () => {
+      session.start('t-first', 900, user);
+      const navigate = vi.spyOn(router, 'navigate').mockResolvedValue(true);
+      const result = firstValueFrom(client.get('/api/v1/orders'));
+      const req = http.expectOne('/api/v1/orders');
+
+      session.clear();
+      session.start('t-second', 900, user); // same account id, a different sign-in
+      req.flush(problem401, unauthorized);
+
+      await expect(result).rejects.toMatchObject({ status: 401 });
+      await tick();
+      http.expectNone('/api/v1/orders'); // not replayed with the newer session's token
+      http.expectNone('/api/v1/auth/refresh');
+      expect(navigate).not.toHaveBeenCalled();
+      expect(session.accessToken()).toBe('t-second');
+    });
+
+    it('R2 F02: a refresh outlived by a new sign-in of the same account ends quietly and clears nothing', async () => {
+      session.start('t-first', 900, user);
+      const navigate = vi.spyOn(router, 'navigate').mockResolvedValue(true);
+      const result = firstValueFrom(client.get('/api/v1/orders'));
+      http.expectOne('/api/v1/orders').flush(problem401, unauthorized);
+      await tick();
+      const refresh = http.expectOne('/api/v1/auth/refresh');
+
+      session.clear();
+      session.start('t-second', 900, user); // a new lifecycle while the refresh is out
+      refresh.flush(problem401, unauthorized);
+
+      await expect(result).rejects.toMatchObject({ status: 401 });
+      await tick();
+      http.expectNone('/api/v1/orders');
+      expect(navigate).not.toHaveBeenCalled();
+      expect(session.accessToken()).toBe('t-second'); // the newer session is not cleared
+    });
+
+    it('R2 F02: a successful refresh in the same lifecycle is replayed (rotation keeps the generation)', async () => {
+      session.start('t1', 900, user);
+      const generation = session.generation();
+      const result = firstValueFrom(client.get('/api/v1/orders'));
+      http.expectOne('/api/v1/orders').flush(problem401, unauthorized);
+      await tick();
+      http.expectOne('/api/v1/auth/refresh').flush(authResponse('t2'));
+      await tick();
+      expect(session.generation()).toBe(generation);
+      http.expectOne('/api/v1/orders').flush([]);
+      expect(await result).toEqual([]);
+    });
+
+    it('still refreshes once and retries for the same account (customer behaviour preserved)', async () => {
+      session.start('t1', 900, user);
+      const result = firstValueFrom(client.get('/api/v1/orders'));
+      http.expectOne('/api/v1/orders').flush(problem401, unauthorized);
+      await tick();
+      http.expectOne('/api/v1/auth/refresh').flush(authResponse('t2'));
+      await tick();
+      const retry = http.expectOne('/api/v1/orders');
+      expect(retry.request.headers.get('Authorization')).toBe('Bearer t2');
+      retry.flush([]);
+      await result;
+    });
+  });
+
+  it('never attaches a token to, nor refreshes and replays, an MFA verification (8C.1)', async () => {
+    // Even with a session whose token is expired and a 401 answer: a one-time code is sent once.
+    session.start('t1', 900, user, Date.now() - 2_000_000);
+    const result = firstValueFrom(
+      client.post('/api/v1/auth/mfa/verify', { challengeToken: 'c', code: '123456' }),
+    );
+    const req = http.expectOne('/api/v1/auth/mfa/verify');
+    expect(req.request.headers.has('Authorization')).toBe(false);
+    req.flush({ title: 'Unauthorized', status: 401, code: 'INVALID_MFA_PROOF' }, unauthorized);
+
+    await expect(result).rejects.toMatchObject({ status: 401 });
+    await tick();
+    http.expectNone('/api/v1/auth/refresh');
+    http.expectNone('/api/v1/auth/mfa/verify');
+    expect(session.isAuthenticated()).toBe(true);
   });
 
   it('sends anonymous requests unchanged and does not refresh on their 401', async () => {

@@ -33,6 +33,11 @@ export class RefreshRecovery {
     this.write(JSON.stringify(marker));
   }
 
+  /** True while an interrupted refresh's marker is still stored (see {@link awaitInterruptedRefresh}). */
+  isPending(): boolean {
+    return this.read() !== null;
+  }
+
   /** The refresh's response (or error) arrived in this page. */
   clearInFlight(): void {
     this.write(null);
