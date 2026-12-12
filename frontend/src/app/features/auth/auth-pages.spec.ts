@@ -10,6 +10,8 @@ import { LoginPage } from './login-page';
 import { RegisterPage } from './register-page';
 
 const user = { id: 'u1', fullName: 'Nusrat', phone: '+8801712345678', role: 'CUSTOMER' as const };
+// The real timer, captured before any test fakes the global one.
+const realSetTimeout = globalThis.setTimeout;
 const authResponse = { accessToken: 't1', tokenType: 'Bearer', expiresIn: 900, user };
 
 function setValue(root: HTMLElement, id: string, value: string): void {
@@ -29,8 +31,11 @@ function submit(root: HTMLElement): void {
 describe('auth pages', () => {
   let http: HttpTestingController;
   let navigateByUrl: MockInstance<Router['navigateByUrl']>;
+  /** The readable XSRF cookie; a test changes it to model another tab writing the cookie jar. */
+  let csrf: string | null;
 
   beforeEach(() => {
+    csrf = null;
     // Storage isolation: an earlier test's unresolved authentication marker (R2-F02: a 5xx sign-in is
     // ambiguous) must not make a later sign-in queue behind it. Cleared before every test.
     localStorage.clear();
@@ -40,7 +45,7 @@ describe('auth pages', () => {
         provideRouter([]),
         provideHttpClient(),
         provideHttpClientTesting(),
-        { provide: HttpXsrfTokenExtractor, useValue: { getToken: () => null } },
+        { provide: HttpXsrfTokenExtractor, useValue: { getToken: () => csrf } },
       ],
     });
     http = TestBed.inject(HttpTestingController);
@@ -105,29 +110,632 @@ describe('auth pages', () => {
     });
   });
 
-  describe('LoginPage with an administrator challenge (8C.1)', () => {
-    it('does not navigate or sign in on a 202, and clears the password and the challenge', async () => {
+  describe('LoginPage initial login refusals', () => {
+    it('maps an enrollment-required refusal to a safe message and clears the password', async () => {
       const fixture = TestBed.createComponent(LoginPage);
       await fixture.whenStable();
-      setValue(fixture.nativeElement, 'identifier', 'admin@example.com');
-      setValue(fixture.nativeElement, 'password', 'correct horse battery');
-      submit(fixture.nativeElement);
+      const root = fixture.nativeElement as HTMLElement;
+      setValue(root, 'identifier', 'admin@example.com');
+      setValue(root, 'password', 'correct horse battery');
+      submit(root);
 
-      http
-        .expectOne('/api/v1/auth/login')
-        .flush(
-          { mfaRequired: true, challengeToken: 'challenge-secret', expiresIn: 300 },
-          { status: 202, statusText: 'Accepted' },
-        );
+      http.expectOne('/api/v1/auth/login').flush(
+        {
+          title: 'Forbidden',
+          status: 403,
+          code: 'MFA_ENROLLMENT_REQUIRED',
+          detail: 'internal-detail',
+        },
+        { status: 403, statusText: 'Forbidden' },
+      );
       await fixture.whenStable();
 
-      const root = fixture.nativeElement as HTMLElement;
-      expect(navigateByUrl).not.toHaveBeenCalled();
-      expect(root.querySelector('[role="alert"]')?.textContent).toContain('verification code');
-      expect(root.textContent).not.toContain('challenge-secret');
+      const alert = root.querySelector('[role="alert"]')?.textContent ?? '';
+      expect(alert).toContain('no active authenticator');
+      expect(root.textContent).not.toContain('internal-detail');
       expect((root.querySelector('#password') as HTMLInputElement).value).toBe('');
-      expect(TestBed.inject(AuthSession).isAuthenticated()).toBe(false);
-      expect(TestBed.inject(AuthService).mfaChallengeExpiresAt()).toBeNull();
+      expect((root.querySelector('#identifier') as HTMLInputElement).value).toBe(
+        'admin@example.com',
+      );
+      expect(navigateByUrl).not.toHaveBeenCalled();
+    });
+  });
+  describe('LoginPage administrator verification (8C.2a)', () => {
+    const VERIFY = '/api/v1/auth/mfa/verify';
+    const LOGIN = '/api/v1/auth/login';
+    const LOGOUT = '/api/v1/auth/logout';
+    const adminSession = { ...authResponse, user: { ...user, role: 'ADMIN' as const } };
+    const accepted = { status: 202, statusText: 'Accepted' };
+    const challengeBody = (expiresIn = 300) => ({
+      mfaRequired: true,
+      challengeToken: 'challenge-secret',
+      expiresIn,
+    });
+    const refusal = (status: number, code: string, headers?: Record<string, string>) => ({
+      body: { title: 'Refused', status, code },
+      opts: { status, statusText: 'Refused', headers },
+    });
+
+    /**
+     * Lets the service's Web Lock (a real macrotask) and the page's callbacks run. Fake timers fake
+     * only timers and the clock, so a test never waits on a frozen scheduler.
+     */
+    const macrotask = () => new Promise<void>((resolve) => realSetTimeout(resolve));
+    const settle = async () => {
+      await macrotask();
+      if (vi.isFakeTimers()) {
+        await vi.advanceTimersByTimeAsync(0);
+      }
+    };
+    const render = async (fixture: { detectChanges(): void; whenStable(): Promise<unknown> }) => {
+      if (vi.isFakeTimers()) {
+        await macrotask();
+        fixture.detectChanges();
+      } else {
+        await fixture.whenStable();
+      }
+    };
+    const useFakeTimers = () =>
+      vi.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+      });
+    const text = (root: HTMLElement) => root.textContent ?? '';
+    const alertText = (root: HTMLElement) =>
+      root.querySelector('[role="alert"]')?.textContent ?? '';
+    const codeInput = (root: HTMLElement) => root.querySelector<HTMLInputElement>('#code');
+    const verifyButton = (root: HTMLElement) =>
+      root.querySelector<HTMLButtonElement>('button[type="submit"]');
+    const cancelButton = (root: HTMLElement) =>
+      root.querySelector<HTMLButtonElement>('button[type="button"]');
+
+    async function toVerification(options: { returnUrl?: string; expiresIn?: number } = {}) {
+      const fixture = TestBed.createComponent(LoginPage);
+      if (options.returnUrl) {
+        fixture.componentRef.setInput('returnUrl', options.returnUrl);
+      }
+      await render(fixture);
+      const root = fixture.nativeElement as HTMLElement;
+      setValue(root, 'identifier', 'admin@example.com');
+      setValue(root, 'password', 'correct horse battery');
+      submit(root);
+      http.expectOne(LOGIN).flush(challengeBody(options.expiresIn), accepted);
+      await settle();
+      await render(fixture);
+      return { fixture, root };
+    }
+
+    /** Types a code and presses Verify, then lets the service send it. */
+    async function enter(
+      fixture: { detectChanges(): void; whenStable(): Promise<unknown> },
+      root: HTMLElement,
+      code: string,
+    ) {
+      setValue(root, 'code', code);
+      submit(root);
+      await settle();
+      await render(fixture);
+    }
+
+    const auth = () => TestBed.inject(AuthService);
+    const session = () => TestBed.inject(AuthSession);
+
+    it('shows the verification step on a 202 without signing in, navigating or exposing the challenge', async () => {
+      const spies = [
+        vi.spyOn(console, 'log'),
+        vi.spyOn(console, 'warn'),
+        vi.spyOn(console, 'error'),
+      ];
+      const { root } = await toVerification();
+
+      expect(navigateByUrl).not.toHaveBeenCalled();
+      expect(root.querySelector('h1')?.textContent).toContain('Verify');
+      expect(root.querySelector('#password')).toBeNull();
+      expect(codeInput(root)).not.toBeNull();
+      expect(text(root)).not.toContain('challenge-secret');
+      expect(root.innerHTML).not.toContain('challenge-secret');
+      expect(session().isAuthenticated()).toBe(false);
+      expect(auth().mfaChallengeExpiresAt()).not.toBeNull();
+      for (const store of [localStorage, sessionStorage]) {
+        expect(JSON.stringify({ ...store })).not.toContain('challenge-secret');
+        expect(JSON.stringify({ ...store })).not.toContain('correct horse battery');
+      }
+      for (const spy of spies) {
+        expect(JSON.stringify(spy.mock.calls)).not.toMatch(/challenge-secret|correct horse/);
+      }
+    });
+
+    it('offers a numeric, one-time-code input and one explicit verify button', async () => {
+      const { root } = await toVerification();
+      const input = codeInput(root)!;
+      expect(input.getAttribute('inputmode')).toBe('numeric');
+      expect(input.getAttribute('autocomplete')).toBe('one-time-code');
+      expect(input.getAttribute('pattern')).toBe('[0-9]*');
+      expect(root.querySelector('label[for="code"]')).not.toBeNull();
+      expect(input.getAttribute('aria-describedby')).toBe('code-hint');
+      expect(root.querySelector('#code-hint')).not.toBeNull();
+      expect(verifyButton(root)?.textContent).toContain('Verify');
+      // Nothing is sent by merely typing six digits.
+      setValue(root, 'code', '123456');
+      http.expectNone(VERIFY);
+    });
+
+    it('verifies once, keeping a leading zero, and sends an administrator to /admin/orders', async () => {
+      const { fixture, root } = await toVerification();
+      await enter(fixture, root, '012345');
+
+      const req = http.expectOne(VERIFY);
+      expect(req.request.body).toEqual({ challengeToken: 'challenge-secret', code: '012345' });
+      expect(codeInput(root)?.value).toBe('');
+      req.flush(adminSession);
+      await settle();
+
+      expect(session().isAuthenticated()).toBe(true);
+      expect(navigateByUrl).toHaveBeenCalledExactlyOnceWith('/admin/orders');
+      expect(auth().mfaChallengeExpiresAt()).toBeNull();
+    });
+
+    it('follows a safe return URL and ignores hostile ones', async () => {
+      const cases: [string, string][] = [
+        ['/admin/inventory', '/admin/inventory'],
+        ['//evil.example', '/admin/orders'],
+        ['https://evil.example/x', '/admin/orders'],
+        ['/\\evil.example', '/admin/orders'],
+        ['javascript:alert(1)', '/admin/orders'],
+        ['admin/orders', '/admin/orders'],
+      ];
+      for (const [returnUrl, expected] of cases) {
+        navigateByUrl.mockClear();
+        const { fixture, root } = await toVerification({ returnUrl });
+        await enter(fixture, root, '123456');
+        http.expectOne(VERIFY).flush(adminSession);
+        await settle();
+        expect(navigateByUrl).toHaveBeenCalledExactlyOnceWith(expected);
+        fixture.destroy();
+        TestBed.inject(AuthSession).clear();
+        await settle();
+      }
+    });
+
+    it('sends a pasted code with whitespace as six digits, and rejects anything else without sending', async () => {
+      const { fixture, root } = await toVerification();
+      for (const bad of ['12345', '1234567', '12a456', '12-3456', '１２３４５６', '١٢٣٤٥٦', '']) {
+        await enter(fixture, root, bad);
+        http.expectNone(VERIFY);
+        expect(alertText(root)).toContain('6-digit code');
+        expect(codeInput(root)?.getAttribute('aria-invalid')).toBe('true');
+      }
+      await enter(fixture, root, ' 123 456\n');
+      const req = http.expectOne(VERIFY);
+      expect(req.request.body.code).toBe('123456');
+      req.flush(adminSession);
+      await settle();
+    });
+
+    it('sends a code once however often the form is submitted while it is pending', async () => {
+      const { fixture, root } = await toVerification();
+      await enter(fixture, root, '123456');
+      expect(verifyButton(root)?.disabled).toBe(true);
+      await enter(fixture, root, '654321');
+      const req = http.expectOne(VERIFY);
+      expect(req.request.body.code).toBe('123456');
+      req.flush(adminSession);
+      await settle();
+      expect(navigateByUrl).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the challenge after a rejected code, clears the field and allows a manual retry', async () => {
+      const { fixture, root } = await toVerification();
+      await enter(fixture, root, '111111');
+      const wrong = refusal(401, 'INVALID_MFA_PROOF');
+      http.expectOne(VERIFY).flush(wrong.body, wrong.opts);
+      await settle();
+      await render(fixture);
+
+      expect(alertText(root)).toContain('not accepted');
+      expect(alertText(root)).not.toContain('111111');
+      expect(codeInput(root)?.value).toBe('');
+      expect(auth().mfaChallengeExpiresAt()).not.toBeNull();
+      expect(verifyButton(root)?.disabled).toBe(false);
+      http.expectNone(VERIFY); // no automatic retry
+
+      await enter(fixture, root, '222222');
+      http.expectOne(VERIFY).flush(adminSession);
+      await settle();
+      expect(navigateByUrl).toHaveBeenCalledExactlyOnceWith('/admin/orders');
+    });
+
+    it('shows a temporary-unavailable message for 503, keeps the challenge and never retries by itself', async () => {
+      useFakeTimers();
+      const { fixture, root } = await toVerification();
+      await enter(fixture, root, '123456');
+      const down = refusal(503, 'MFA_UNAVAILABLE');
+      http.expectOne(VERIFY).flush(down.body, down.opts);
+      await settle();
+      await render(fixture);
+
+      expect(alertText(root)).toContain(
+        'Verification is temporarily unavailable. Please try again.',
+      );
+      expect(auth().mfaChallengeExpiresAt()).not.toBeNull();
+      expect(codeInput(root)?.value).toBe('');
+      await vi.advanceTimersByTimeAsync(60_000);
+      http.expectNone(VERIFY);
+
+      await enter(fixture, root, '123456'); // a manual retry is allowed
+      http.expectOne(VERIFY).flush(adminSession);
+      await settle();
+      expect(navigateByUrl).toHaveBeenCalledTimes(1);
+    });
+
+    it('waits out Retry-After on 429, never shortens it and then allows another try', async () => {
+      useFakeTimers();
+      const { fixture, root } = await toVerification();
+      await enter(fixture, root, '123456');
+      const limited = refusal(429, 'RATE_LIMITED', { 'Retry-After': '7' });
+      http.expectOne(VERIFY).flush(limited.body, limited.opts);
+      await settle();
+      await render(fixture);
+
+      expect(alertText(root)).toContain('Too many attempts');
+      expect(text(root)).toContain('try again in 7 seconds');
+      expect(verifyButton(root)?.disabled).toBe(true);
+      await enter(fixture, root, '123456'); // pressing during the wait sends nothing
+      http.expectNone(VERIFY);
+
+      await vi.advanceTimersByTimeAsync(6000);
+      await render(fixture);
+      expect(text(root)).toContain('try again in 1 second.');
+      expect(verifyButton(root)?.disabled).toBe(true);
+      await vi.advanceTimersByTimeAsync(1000);
+      await render(fixture);
+      expect(verifyButton(root)?.disabled).toBe(false);
+      expect(auth().mfaChallengeExpiresAt()).not.toBeNull();
+    });
+
+    it('falls back to a safe wait when Retry-After is missing or malformed', async () => {
+      useFakeTimers();
+      for (const header of [
+        undefined,
+        'soon',
+        '-5',
+        '1.5',
+        '',
+        'Wed 21 Oct 2037',
+        'Wed, 21 Oct 2037 07:28:00 PST',
+      ]) {
+        const { fixture, root } = await toVerification();
+        await enter(fixture, root, '123456');
+        const limited = refusal(
+          429,
+          'RATE_LIMITED',
+          header === undefined ? undefined : { 'Retry-After': header },
+        );
+        http.expectOne(VERIFY).flush(limited.body, limited.opts);
+        await settle();
+        await render(fixture);
+        expect(text(root)).toContain('try again in 30 seconds');
+        fixture.destroy();
+        await settle();
+      }
+    });
+
+    it('returns to sign-in when the challenge runs out during a cooldown', async () => {
+      useFakeTimers();
+      const { fixture, root } = await toVerification({ expiresIn: 10 });
+      await enter(fixture, root, '123456');
+      const limited = refusal(429, 'RATE_LIMITED', { 'Retry-After': '60' });
+      http.expectOne(VERIFY).flush(limited.body, limited.opts);
+      await settle();
+      await render(fixture);
+      expect(alertText(root)).toContain('expire before you can try again');
+      expect(verifyButton(root)?.disabled).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      await render(fixture);
+      expect(root.querySelector('#password')).not.toBeNull();
+      expect(alertText(root)).toContain('expired');
+      expect(text(root)).not.toContain('try again in');
+      expect(auth().mfaChallengeExpiresAt()).toBeNull();
+    });
+
+    it('returns to sign-in with no request when the challenge expires unanswered', async () => {
+      useFakeTimers();
+      const { fixture, root } = await toVerification({ expiresIn: 5 });
+      setValue(root, 'code', '123456');
+      await vi.advanceTimersByTimeAsync(5000);
+      await render(fixture);
+
+      http.expectNone(VERIFY);
+      expect(root.querySelector('#password')).not.toBeNull();
+      expect(alertText(root)).toContain('expired');
+      expect(auth().mfaChallengeExpiresAt()).toBeNull();
+    });
+
+    it('explains a missing authenticator without server detail and requires a new sign-in', async () => {
+      const { fixture, root } = await toVerification();
+      await enter(fixture, root, '123456');
+      http.expectOne(VERIFY).flush(
+        {
+          title: 'Forbidden',
+          status: 403,
+          code: 'MFA_ENROLLMENT_REQUIRED',
+          detail: 'internal-detail',
+        },
+        { status: 403, statusText: 'Forbidden' },
+      );
+      await settle();
+      await render(fixture);
+
+      expect(alertText(root)).toContain('no active authenticator');
+      expect(text(root)).not.toContain('internal-detail');
+      expect(root.querySelector('#password')).not.toBeNull();
+      expect((root.querySelector('#password') as HTMLInputElement).value).toBe('');
+      expect(auth().mfaChallengeExpiresAt()).toBeNull();
+    });
+
+    it('treats any other 403 as a refusal that needs a new sign-in', async () => {
+      const { fixture, root } = await toVerification();
+      await enter(fixture, root, '123456');
+      const denied = refusal(403, 'FORBIDDEN');
+      http.expectOne(VERIFY).flush(denied.body, denied.opts);
+      await settle();
+      await render(fixture);
+
+      expect(alertText(root)).toContain('Sign in again');
+      expect(root.querySelector('#password')).not.toBeNull();
+      expect(auth().mfaChallengeExpiresAt()).toBeNull();
+    });
+
+    it('discards an obsolete challenge without sending the code', async () => {
+      const { fixture, root } = await toVerification();
+      csrf = 'changed-by-another-tab';
+      await enter(fixture, root, '123456');
+
+      http.expectNone(VERIFY);
+      expect(alertText(root)).toContain('sign-in session changed');
+      expect(root.querySelector('#password')).not.toBeNull();
+      expect(auth().mfaChallengeExpiresAt()).toBeNull();
+    });
+
+    for (const failure of ['a 500', 'a lost answer']) {
+      it(`does not claim anything about ${failure} and asks for a new sign-in`, async () => {
+        const { fixture, root } = await toVerification();
+        await enter(fixture, root, '123456');
+        const req = http.expectOne(VERIFY);
+        if (failure === 'a 500') {
+          req.flush('boom', { status: 500, statusText: 'Server Error' });
+        } else {
+          req.error(new ProgressEvent('error'));
+        }
+        await settle();
+        for (const logout of http.match(LOGOUT)) {
+          logout.flush(null, { status: 204, statusText: 'No Content' });
+        }
+        await settle();
+        await render(fixture);
+
+        expect(alertText(root)).toContain('could not confirm whether verification completed');
+        expect(alertText(root)).not.toMatch(/no effect|nothing happened|not (been )?processed/i);
+        expect(root.querySelector('#password')).not.toBeNull();
+        expect(auth().mfaChallengeExpiresAt()).toBeNull();
+        expect(navigateByUrl).not.toHaveBeenCalled();
+      });
+    }
+
+    /** Verification accepted, then the router answers `outcome` to the automatic navigation. */
+    async function signedInButNotMoved(outcome: 'false' | 'rejected') {
+      if (outcome === 'false') {
+        navigateByUrl.mockResolvedValueOnce(false);
+      } else {
+        navigateByUrl.mockRejectedValueOnce(new Error('navigation failed'));
+      }
+      const cancel = vi.spyOn(auth(), 'cancelMfa');
+      const { fixture, root } = await toVerification();
+      await enter(fixture, root, '123456');
+      http.expectOne(VERIFY).flush(adminSession);
+      await settle();
+      await render(fixture);
+      return { fixture, root, cancel };
+    }
+
+    for (const outcome of ['false', 'rejected'] as const) {
+      it(`keeps the session and offers a manual continuation when navigation ${outcome === 'false' ? 'resolves false' : 'rejects'}`, async () => {
+        const { fixture, root, cancel } = await signedInButNotMoved(outcome);
+
+        expect(session().isAuthenticated()).toBe(true);
+        expect(root.querySelector('h1')?.textContent).toContain('signed in');
+        expect(codeInput(root)).toBeNull();
+        expect(root.querySelector('#password')).toBeNull();
+        expect(cancelButton(root)?.textContent).toContain('Continue'); // the only control
+        expect(root.querySelectorAll('button').length).toBe(1);
+        expect(cancel).not.toHaveBeenCalled();
+        expect(navigateByUrl).toHaveBeenCalledTimes(1);
+
+        cancelButton(root)?.click(); // the manual action: home, through the guards
+        await settle();
+        expect(navigateByUrl).toHaveBeenLastCalledWith('/admin/orders');
+        expect(navigateByUrl).toHaveBeenCalledTimes(2);
+        expect(session().isAuthenticated()).toBe(true);
+        expect(cancel).not.toHaveBeenCalled();
+        http.expectNone(VERIFY);
+        http.expectNone(LOGIN);
+
+        fixture.destroy(); // leaving the page still keeps the accepted session
+        expect(session().isAuthenticated()).toBe(true);
+        expect(cancel).not.toHaveBeenCalled();
+      });
+    }
+
+    it('survives a failed manual continuation without changing the session', async () => {
+      const { root } = await signedInButNotMoved('false');
+      navigateByUrl.mockRejectedValueOnce(new Error('still refused'));
+      cancelButton(root)?.click();
+      await settle();
+      expect(session().isAuthenticated()).toBe(true);
+      expect(root.querySelector('h1')?.textContent).toContain('signed in');
+    });
+
+    it('ignores a navigation answer that arrives after the page was destroyed', async () => {
+      let answer!: (moved: boolean) => void;
+      navigateByUrl.mockReturnValueOnce(new Promise<boolean>((resolve) => (answer = resolve)));
+      const { fixture, root } = await toVerification();
+      await enter(fixture, root, '123456');
+      http.expectOne(VERIFY).flush(adminSession);
+      await settle();
+
+      fixture.destroy();
+      answer(false);
+      await settle();
+
+      expect(root.querySelector('h1')?.textContent).not.toContain('signed in');
+      expect(navigateByUrl).toHaveBeenCalledTimes(1);
+      expect(session().isAuthenticated()).toBe(true);
+    });
+
+    it('also offers the continuation to a customer whose navigation resolves false', async () => {
+      navigateByUrl.mockResolvedValueOnce(false);
+      const fixture = TestBed.createComponent(LoginPage);
+      await fixture.whenStable();
+      const root = fixture.nativeElement as HTMLElement;
+      setValue(root, 'identifier', 'nusrat@example.com');
+      setValue(root, 'password', 'correct horse battery');
+      submit(root);
+      http.expectOne(LOGIN).flush(authResponse);
+      await settle();
+      await fixture.whenStable();
+
+      expect(root.querySelector('h1')?.textContent).toContain('signed in');
+      cancelButton(root)?.click();
+      await settle();
+      expect(navigateByUrl).toHaveBeenLastCalledWith('/account');
+    });
+
+    it('accepts a Retry-After HTTP-date', async () => {
+      useFakeTimers();
+      vi.setSystemTime(new Date('2030-01-01T00:00:00Z'));
+      const { fixture, root } = await toVerification();
+      await enter(fixture, root, '123456');
+      const limited = refusal(429, 'RATE_LIMITED', {
+        'Retry-After': new Date(Date.now() + 45_000).toUTCString(),
+      });
+      http.expectOne(VERIFY).flush(limited.body, limited.opts);
+      await settle();
+      await render(fixture);
+
+      expect(text(root)).toContain('try again in 45 seconds');
+      expect(verifyButton(root)?.disabled).toBe(true);
+    });
+
+    for (const header of ['99999999999', '9'.repeat(400)]) {
+      it(`never shortens a very large Retry-After (${header.length} digits) and returns to sign-in at expiry`, async () => {
+        useFakeTimers();
+        const { fixture, root } = await toVerification({ expiresIn: 20 });
+        await enter(fixture, root, '123456');
+        const limited = refusal(429, 'RATE_LIMITED', { 'Retry-After': header });
+        http.expectOne(VERIFY).flush(limited.body, limited.opts);
+        await settle();
+        await render(fixture);
+
+        expect(alertText(root)).toContain('expire before you can try again');
+        expect(text(root)).not.toContain('try again in');
+        expect(verifyButton(root)?.disabled).toBe(true);
+        await enter(fixture, root, '123456'); // nothing is sent while waiting
+        http.expectNone(VERIFY);
+
+        await vi.advanceTimersByTimeAsync(19_000);
+        await render(fixture);
+        expect(verifyButton(root)?.disabled).toBe(true);
+        await vi.advanceTimersByTimeAsync(1000);
+        await render(fixture);
+        expect(root.querySelector('#password')).not.toBeNull();
+        expect(alertText(root)).toContain('expired');
+        expect(auth().mfaChallengeExpiresAt()).toBeNull();
+      });
+    }
+    it('cancel returns to sign-in, drops the challenge and leaves no password or code behind', async () => {
+      const { fixture, root } = await toVerification();
+      setValue(root, 'code', '123456');
+      cancelButton(root)?.click();
+      await render(fixture);
+
+      expect(root.querySelector('#password')).not.toBeNull();
+      expect((root.querySelector('#password') as HTMLInputElement).value).toBe('');
+      expect(auth().mfaChallengeExpiresAt()).toBeNull();
+      expect(session().isAuthenticated()).toBe(false);
+      http.expectNone(VERIFY);
+      // A later sign-in starts fresh, with no leftover code.
+      setValue(root, 'password', 'correct horse battery');
+      submit(root);
+      http.expectOne(LOGIN).flush(challengeBody(), accepted);
+      await settle();
+      await render(fixture);
+      expect(codeInput(root)?.value).toBe('');
+    });
+
+    it('destroying the page on the verification step drops the challenge', async () => {
+      const { fixture } = await toVerification();
+      fixture.destroy();
+      expect(auth().mfaChallengeExpiresAt()).toBeNull();
+      expect(navigateByUrl).not.toHaveBeenCalled();
+    });
+
+    it('leaving while a verification is in flight installs nothing and navigates nowhere', async () => {
+      const { fixture, root } = await toVerification();
+      await enter(fixture, root, '123456');
+      const req = http.expectOne(VERIFY);
+      fixture.destroy();
+      req.flush(adminSession);
+      await settle();
+      for (const logout of http.match(LOGOUT)) {
+        logout.flush(null, { status: 204, statusText: 'No Content' });
+      }
+      await settle();
+
+      expect(session().isAuthenticated()).toBe(false);
+      expect(navigateByUrl).not.toHaveBeenCalled();
+    });
+
+    it('keeps the accepted session when the page is destroyed after a successful verification', async () => {
+      const { fixture, root } = await toVerification();
+      await enter(fixture, root, '123456');
+      http.expectOne(VERIFY).flush(adminSession);
+      await settle();
+      expect(navigateByUrl).toHaveBeenCalledTimes(1);
+
+      fixture.destroy(); // the navigation replaces the login page
+      await settle();
+
+      expect(session().isAuthenticated()).toBe(true);
+      expect(session().accessToken()).toBe('t1');
+      expect(session().isAdmin()).toBe(true);
+    });
+
+    it('a late answer to a cancelled verification cannot navigate or alter a newer sign-in', async () => {
+      const { fixture, root } = await toVerification();
+      await enter(fixture, root, '123456');
+      const stale = http.expectOne(VERIFY);
+
+      cancelButton(root)?.click(); // supersedes the verification in flight
+      await render(fixture);
+      setValue(root, 'identifier', 'admin@example.com');
+      setValue(root, 'password', 'correct horse battery');
+      submit(root);
+      stale.flush(adminSession); // the old answer arrives while the new sign-in waits
+      await settle();
+      for (let i = 0; i < 3; i++) {
+        for (const logout of http.match(LOGOUT)) {
+          logout.flush(null, { status: 204, statusText: 'No Content' });
+        }
+        await settle();
+      }
+      http.expectOne(LOGIN).flush(challengeBody(), accepted);
+      await settle();
+      await render(fixture);
+
+      expect(navigateByUrl).not.toHaveBeenCalled();
+      expect(session().isAuthenticated()).toBe(false);
+      expect(codeInput(root)).not.toBeNull();
+      expect(auth().mfaChallengeExpiresAt()).not.toBeNull();
     });
   });
 
