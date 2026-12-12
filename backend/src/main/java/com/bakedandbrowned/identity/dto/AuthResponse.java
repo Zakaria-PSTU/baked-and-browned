@@ -1,10 +1,15 @@
 package com.bakedandbrowned.identity.dto;
 
-/** Contract {@code AuthResponse}; {@code expiresIn} is the access token's lifetime in seconds. */
-public record AuthResponse(String accessToken, String tokenType, long expiresIn, UserResponse user) {
+import java.util.UUID;
 
-	public static AuthResponse bearer(String accessToken, long expiresIn, UserResponse user) {
-		return new AuthResponse(accessToken, "Bearer", expiresIn, user);
+/**
+ * Contract {@code AuthResponse}; {@code expiresIn} is the access token's lifetime in seconds and
+ * {@code sessionId} the refresh family's id (ADR-0038): an identifier, never a credential.
+ */
+public record AuthResponse(String accessToken, String tokenType, long expiresIn, UserResponse user, UUID sessionId) {
+
+	public static AuthResponse bearer(String accessToken, long expiresIn, UserResponse user, UUID sessionId) {
+		return new AuthResponse(accessToken, "Bearer", expiresIn, user, sessionId);
 	}
 
 	/** Never print the token. */

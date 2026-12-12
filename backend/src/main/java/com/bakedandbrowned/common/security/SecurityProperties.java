@@ -1,11 +1,13 @@
 package com.bakedandbrowned.common.security;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 
 import org.jspecify.annotations.Nullable;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.ConstructorBinding;
 
 /**
  * {@code app.security.*}. Defaults live in {@code application.yaml}; secrets (the JWT private key)
@@ -16,14 +18,30 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param secureCookies {@code Secure} flag on auth cookies; only ever false for plain-HTTP tests
  * @param allowedOrigins exact {@code Origin} values accepted on cookie-authenticated endpoints
  * (refresh, logout)
+ * @param legacyCookie the one-time transition from the single {@code refresh_token} cookie
+ * (ADR-0038, section 14)
  */
 @ConfigurationProperties("app.security")
-public record SecurityProperties(Jwt jwt, Sessions sessions, boolean secureCookies, List<String> allowedOrigins) {
+public record SecurityProperties(Jwt jwt, Sessions sessions, boolean secureCookies, List<String> allowedOrigins,
+		@Nullable LegacyCookie legacyCookie) {
 
+	@ConstructorBinding
 	public SecurityProperties {
 		Objects.requireNonNull(jwt, "app.security.jwt must be configured");
 		Objects.requireNonNull(sessions, "app.security.sessions must be configured");
 		allowedOrigins = allowedOrigins == null ? List.of() : List.copyOf(allowedOrigins);
+	}
+
+	/** Without a legacy transition. */
+	public SecurityProperties(Jwt jwt, Sessions sessions, boolean secureCookies, List<String> allowedOrigins) {
+		this(jwt, sessions, secureCookies, allowedOrigins, null);
+	}
+
+	/**
+	 * @param acceptUntil from this instant on the legacy {@code refresh_token} cookie is not read at
+	 * all; unset means it is not accepted
+	 */
+	public record LegacyCookie(@Nullable Instant acceptUntil) {
 	}
 
 	/** {@code app.security.sessions.*}: the refresh-session lifetimes of each role. */

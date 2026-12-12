@@ -131,7 +131,9 @@ paths:
       description: |
         After a 200 only, the server revokes the sessions whose refresh cookies this request carried
         (ADR-0038, section 6): at most ten candidates, each only if its cookie value belongs to the
-        family its name states. Any other answer revokes nothing and sets no cookie.
+        family its name states. A carried cookie is cleared only when its session's revocation is
+        confirmed; any other is left as it is and makes `sweepComplete` false. Any other answer revokes
+        nothing and sets no cookie.
       operationId: login
       requestBody:
         required: true
@@ -199,9 +201,11 @@ paths:
       tags: [Auth]
       summary: Obtain the CSRF cookie when the browser has none
       description: |
-        Public, no body. Requires an allowed `Origin`. Without an XSRF-TOKEN cookie on the request it
-        sets a new server-generated one; with one it sets nothing, so it never replaces a value in use.
-        Reads and changes no session.
+        Public, no body. Requires exactly one, allowed `Origin`. With no XSRF-TOKEN cookie, or one that
+        is not 43 base64url characters, it sets a new server-generated value as a browser-session
+        cookie; with one of that format it sets nothing, so it never replaces a value in use. Reads and
+        changes no session, issues no other credential, and is not cacheable. Limited to 60 requests per
+        60 seconds per client IP.
       operationId: issueCsrfToken
       responses:
         '204':
@@ -209,8 +213,13 @@ paths:
           headers:
             Set-Cookie:
               schema: {type: string}
-              description: 'Only when the request had none: XSRF-TOKEN (Secure, SameSite=Strict, Path=/, readable by the page).'
-        '403': {$ref: '#/components/responses/Forbidden'}
+              description: 'Only when the request had no value of the server''s format: XSRF-TOKEN (Secure, SameSite=Strict, Path=/, readable by the page).'
+        '403':
+          description: CSRF_REJECTED, a missing or disallowed Origin, or more than one XSRF-TOKEN cookie. No cookie set.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
   /auth/refresh:
     post:
       tags: [Auth]
@@ -239,8 +248,10 @@ paths:
               schema: {$ref: '#/components/schemas/Problem'}
         '401':
           description: |
-            INVALID_REFRESH_TOKEN for every refusal alike. Clears `bb_rt_<sessionId>` only if the request
-            carried exactly one cookie of that name. A spent token also revokes its family.
+            INVALID_REFRESH_TOKEN for every refusal alike, a missing X-Session-Id included. Clears
+            `bb_rt_<sessionId>` only if the carried credential belongs to that family and the family is
+            confirmed unusable (revoked, or its newest token expired); a missing, unknown, mismatched or
+            duplicated credential clears nothing. A spent token also revokes its family.
           content:
             application/problem+json:
               schema: {$ref: '#/components/schemas/Problem'}
@@ -258,6 +269,7 @@ paths:
         204 is a confirmation that the selected session is revoked, and is given only to a request whose
         cookie value belongs to it (current, spent, already revoked or expired). Repeating it is safe.
         Never sets or clears XSRF-TOKEN. Any other outcome, a 5xx or no answer is unconfirmed.
+        Limited to 30 requests per 60 seconds per client IP.
       operationId: logout
       parameters:
         - {$ref: '#/components/parameters/CsrfHeader'}
@@ -1607,14 +1619,14 @@ components:
       schema: {type: string}
       description: |
         `bb_rt_<sessionId>` (HttpOnly, Secure, SameSite=Strict, Path=/api/v1/auth) and XSRF-TOKEN (Secure,
-        SameSite=Strict, Path=/, readable by the page); plus a Max-Age=0 header for each carried cookie the
-        sweep has finished with.
+        SameSite=Strict, Path=/, readable by the page); plus a Max-Age=0 header for each carried cookie whose
+        session the sweep has confirmed revoked, and for no other.
   parameters:
     CsrfHeader:
       in: header
       name: X-CSRF-Token
       required: true
-      description: Must equal the XSRF-TOKEN cookie; the Origin header must also be allowed.
+      description: Must equal the XSRF-TOKEN cookie. Exactly one of this header, of that cookie (non-empty) and of an allowed Origin header; a repeated one is 403 CSRF_REJECTED.
       schema: {type: string}
     Slug:
       name: slug
@@ -1788,7 +1800,7 @@ components:
               description: Carried sessions this request was authorized to revoke and that are confirmed revoked. A missing id means unknown, not active.
             sweepComplete:
               type: boolean
-              description: False if a carried candidate was left unprocessed (over the limit of ten, duplicated, or its revocation failed).
+              description: False if a carried candidate was not confirmed revoked (unknown, mismatched, duplicated, its revocation failed, or over the limit of ten). Its cookie is left as it is.
     MfaChallengeResponse:
       type: object
       description: HTTP 202 from login. Distinguished from AuthResponse by `mfaRequired`, which is always true.

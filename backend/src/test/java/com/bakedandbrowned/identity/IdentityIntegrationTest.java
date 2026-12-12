@@ -4,8 +4,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -145,7 +147,8 @@ abstract class IdentityIntegrationTest {
 		return post("/api/v1/auth/refresh").with(fromNewIp())
 			.header("Origin", ORIGIN)
 			.header("X-CSRF-Token", session.xsrfToken())
-			.cookie(new Cookie("refresh_token", session.refreshToken()), new Cookie("XSRF-TOKEN", session.xsrfToken()));
+			.header("X-Session-Id", session.sessionId())
+			.cookie(session.refreshCookie(), new Cookie("XSRF-TOKEN", session.xsrfToken()));
 	}
 
 	/** The value of the named cookie in the response's Set-Cookie headers, or null. */
@@ -163,11 +166,22 @@ abstract class IdentityIntegrationTest {
 
 		static Session from(MvcResult result, JsonMapper json) throws Exception {
 			JsonNode body = json.readTree(result.getResponse().getContentAsString());
-			String refresh = setCookieValue(result, "refresh_token");
+			String refresh = setCookieValue(result, "bb_rt_" + body.get("sessionId").asString());
 			String xsrf = setCookieValue(result, "XSRF-TOKEN");
 			assertThat(refresh).isNotBlank();
 			assertThat(xsrf).isNotBlank();
 			return new Session(body.get("accessToken").asString(), refresh, xsrf, body);
+		}
+
+		/** The family named by the access token's {@code sid} (also for rows a fixture wrote). */
+		String sessionId() {
+			String payload = new String(Base64.getUrlDecoder().decode(accessToken.split("\\.")[1]), StandardCharsets.UTF_8);
+			return payload.replaceAll(".*\"sid\":\"([^\"]+)\".*", "$1");
+		}
+
+		/** This session's own refresh cookie, as the browser holds it. */
+		Cookie refreshCookie() {
+			return new Cookie("bb_rt_" + sessionId(), refreshToken);
 		}
 
 		String bearer() {

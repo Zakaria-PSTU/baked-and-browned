@@ -12,6 +12,7 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -82,6 +83,8 @@ public class AuthService {
 	public static final String MFA_ENROLLMENT_REQUIRED = "MFA_ENROLLMENT_REQUIRED";
 
 	static final int MAX_PASSWORD_LENGTH = 128;
+
+	private static final String SESSION_EXPIRED = "The session has expired. Please log in again.";
 
 	private static final Logger log = LoggerFactory.getLogger(AuthService.class);
 
@@ -309,35 +312,61 @@ public class AuthService {
 	 */
 	@Transactional(noRollbackFor = ApiException.class)
 	public AuthSession refresh(@Nullable String presentedToken) {
+		return rotate(null, presentedToken);
+	}
+
+	/**
+	 * {@link #refresh(String)} for the session the caller named (ADR-0038): a token of any other family
+	 * is refused before anything is locked, spent or revoked. No named session is refused too.
+	 * @throws SessionEndedException if the presented token's own session is confirmed unusable
+	 */
+	@Transactional(noRollbackFor = ApiException.class)
+	public AuthSession refresh(@Nullable UUID sessionId, @Nullable String presentedToken) {
+		if (sessionId == null) {
+			throw invalidRefreshToken();
+		}
+		return rotate(sessionId, presentedToken);
+	}
+
+	private AuthSession rotate(@Nullable UUID expectedSession, @Nullable String presentedToken) {
 		if (presentedToken == null || presentedToken.isEmpty()) {
 			throw invalidRefreshToken();
 		}
 		String hash = OpaqueTokens.sha256Hex(presentedToken);
 		SessionKeys keys = refreshTokens.findSessionKeysByTokenHash(hash)
 			.orElseThrow(AuthService::invalidRefreshToken);
+		if (expectedSession != null && !expectedSession.equals(keys.familyId())) {
+			throw invalidRefreshToken();
+		}
 		lockSession(keys);
 		RefreshToken token = refreshTokens.findByTokenHashForUpdate(hash).orElseThrow(AuthService::invalidRefreshToken);
 		Instant now = clock.instant();
-		if (token.isRevoked() || token.isExpiredAt(now)) {
-			throw invalidRefreshToken();
+		if (token.isRevoked()) {
+			// Every revocation is of a whole family, so there is no successor left to use.
+			throw sessionEnded();
+		}
+		if (token.isExpiredAt(now)) {
+			// An expired unspent token is its family's newest, so the session is over. A spent one
+			// says nothing about its successors.
+			throw token.isUsed() ? invalidRefreshToken() : sessionEnded();
 		}
 		UserAccount user = token.getUser();
 		if (token.isUsed()) {
 			int revoked = refreshTokens.revokeFamily(token.getFamilyId(), now, RevokeReason.REUSE_DETECTED);
 			log.warn("Refresh token reuse detected: revoked family {} of user {} ({} active tokens)",
 					token.getFamilyId(), user.getId(), revoked);
-			throw invalidRefreshToken();
+			throw sessionEnded();
 		}
 		if (!user.isEnabled()) {
 			refreshTokens.revokeFamily(token.getFamilyId(), now, RevokeReason.ACCOUNT_DISABLED);
-			throw invalidRefreshToken();
+			throw sessionEnded();
 		}
 		// ADR-0031, ADR-0037 D5: since this family signed in, the account was disabled (and perhaps
 		// re-enabled), or its role, password or MFA state changed, for example by hand in the
 		// database, where nothing revoked it. Never revive it.
 		if (token.getTokenVersion() != user.getTokenVersion()) {
 			refreshTokens.revokeFamily(token.getFamilyId(), now, RevokeReason.SECURITY_CHANGE);
-			throw invalidRefreshToken();
+			throw sessionEnded();
 		}
 		Assurance carried = carriedAssurance(token, user, now);
 		Started successor = startSession(user, token.getFamilyId(), token.getFamilyExpiresAt(),
@@ -361,7 +390,7 @@ public class AuthService {
 		if (generation == null || verifiedAt == null || !now.isBefore(token.getFamilyExpiresAt())
 				|| !factors.activeFactorGeneration(user.getId()).filter(generation::equals).isPresent()) {
 			refreshTokens.revokeFamily(token.getFamilyId(), now, RevokeReason.SECURITY_CHANGE);
-			throw invalidRefreshToken();
+			throw sessionEnded();
 		}
 		return new Assurance(verifiedAt, generation);
 	}
@@ -369,13 +398,32 @@ public class AuthService {
 	/** Revokes the presented token's family. Unknown or already revoked tokens are ignored. */
 	@Transactional
 	public void logout(@Nullable String presentedToken) {
+		revoke(null, presentedToken);
+	}
+
+	/**
+	 * Revokes the family of a stored credential, current, spent, expired or already revoked, in one
+	 * transaction of its own (logout and the sign-in sweep, ADR-0038).
+	 * @param expectedSession the session the credential must belong to, or {@code null} only for the
+	 * legacy cookie, which names none
+	 * @return the revoked session, or empty if the credential authorizes nothing
+	 */
+	@Transactional
+	public Optional<UUID> revokeSession(@Nullable UUID expectedSession, @Nullable String presentedToken) {
+		return revoke(expectedSession, presentedToken);
+	}
+
+	private Optional<UUID> revoke(@Nullable UUID expectedSession, @Nullable String presentedToken) {
 		if (presentedToken == null || presentedToken.isEmpty()) {
-			return;
+			return Optional.empty();
 		}
-		refreshTokens.findSessionKeysByTokenHash(OpaqueTokens.sha256Hex(presentedToken)).ifPresent(keys -> {
-			lockSession(keys);
-			refreshTokens.revokeFamily(keys.familyId(), clock.instant(), RevokeReason.LOGOUT);
-		});
+		return refreshTokens.findSessionKeysByTokenHash(OpaqueTokens.sha256Hex(presentedToken))
+			.filter(keys -> expectedSession == null || expectedSession.equals(keys.familyId()))
+			.map(keys -> {
+				lockSession(keys);
+				refreshTokens.revokeFamily(keys.familyId(), clock.instant(), RevokeReason.LOGOUT);
+				return keys.familyId();
+			});
 	}
 
 	/**
@@ -414,7 +462,8 @@ public class AuthService {
 						assurance.verifiedAt(), assurance.factorGeneration()));
 		AccessTokenIssuer.Issued access = accessTokens.issue(user, tokenVersion, familyId, familyExpiresAt,
 				assurance == null ? null : assurance.factorGeneration());
-		AuthResponse response = AuthResponse.bearer(access.token(), access.expiresInSeconds(), UserResponse.from(user));
+		AuthResponse response = AuthResponse.bearer(access.token(), access.expiresInSeconds(), UserResponse.from(user),
+				familyId);
 		return new Started(new AuthSession(response, raw, Duration.between(now, expiresAt)), stored);
 	}
 
@@ -464,7 +513,25 @@ public class AuthService {
 	}
 
 	private static ApiException invalidRefreshToken() {
-		return ApiException.unauthorized(INVALID_REFRESH_TOKEN, "The session has expired. Please log in again.");
+		return ApiException.unauthorized(INVALID_REFRESH_TOKEN, SESSION_EXPIRED);
+	}
+
+	private static SessionEndedException sessionEnded() {
+		return new SessionEndedException();
+	}
+
+	/**
+	 * The same 401 as every refused refresh, thrown only when the presented credential's own session is
+	 * confirmed unusable, so its cookie may be cleared (ADR-0038, section 4).
+	 */
+	public static final class SessionEndedException extends ApiException {
+
+		private static final long serialVersionUID = 1L;
+
+		private SessionEndedException() {
+			super(HttpStatus.UNAUTHORIZED, INVALID_REFRESH_TOKEN, SESSION_EXPIRED);
+		}
+
 	}
 
 }

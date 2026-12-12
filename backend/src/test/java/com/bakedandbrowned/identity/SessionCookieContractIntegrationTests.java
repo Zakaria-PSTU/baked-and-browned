@@ -3,10 +3,19 @@ package com.bakedandbrowned.identity;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
+import java.sql.Connection;
+import java.sql.Statement;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+import javax.sql.DataSource;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -19,6 +28,7 @@ import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 import com.bakedandbrowned.identity.mfa.OperatorMfaTestConfig;
+import com.bakedandbrowned.identity.lock.IdentityLocks;
 import com.bakedandbrowned.identity.mfa.OperatorMfaTestConfig.OperatorFactors;
 import com.bakedandbrowned.identity.service.OpaqueTokens;
 
@@ -28,8 +38,8 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * HTTP contract of ADR-0038 ({@code docs/api-contract.yaml} 1.13.0): one refresh cookie per session,
- * explicit session selection and targeted revocation. Written before the implementation (CP3-R1b.1),
- * so most of these tests are expected to fail until CP3-R1b.2.
+ * explicit session selection and targeted revocation. Written before the implementation (CP3-R1b.1);
+ * CP3-R1b.2 implemented it, corrected three expectations and added sections 16 to 20.
  * <p>
  * Sessions are seeded as database rows with a known token, so a test of refresh or logout does not
  * depend on the sign-in response of the same contract: each fails at the behaviour it names. Only
@@ -39,6 +49,7 @@ import tools.jackson.databind.node.ObjectNode;
 @TestPropertySource(properties = {
 		// A test value, not a proposal for production (ADR-0038, section 13).
 		"app.rate-limits.policies.logout.limit=2", "app.rate-limits.policies.logout.window=5m",
+		"app.rate-limits.policies.csrf.limit=2", "app.rate-limits.policies.csrf.window=5m",
 		"app.security.legacy-cookie.accept-until=2099-01-01T00:00:00Z" })
 class SessionCookieContractIntegrationTests extends IdentityIntegrationTest {
 
@@ -46,8 +57,14 @@ class SessionCookieContractIntegrationTests extends IdentityIntegrationTest {
 
 	private static final String LEGACY = "refresh_token";
 
+	/** A test-only advisory key; the identity locks use two-part keys. */
+	private static final long GATE_KEY = 0x5141_0002L;
+
 	@Autowired
 	private OperatorFactors operatorFactors;
+
+	@Autowired
+	private DataSource dataSource;
 
 	@AfterEach
 	void dropFault() {
@@ -79,8 +96,8 @@ class SessionCookieContractIntegrationTests extends IdentityIntegrationTest {
 			assertThat(ids(body, "revokedSessionIds")).as("nothing was carried").isEmpty();
 			assertThat(body.get("sweepComplete").asBoolean()).isTrue();
 			assertThat(setCookieHeader(result, "XSRF-TOKEN"))
-				.as("the shared cookie outlives every session's refresh cookie (30 days by default)")
-				.contains("Max-Age=2592000");
+				.as("the shared cookie keeps its existing lifetime, the token's (no change authorized)")
+				.contains("Max-Age=1209600");
 		}
 		assertThat(body(first).get("sessionId")).isNotEqualTo(body(second).get("sessionId"));
 	}
@@ -136,6 +153,7 @@ class SessionCookieContractIntegrationTests extends IdentityIntegrationTest {
 		assertLive(mine.id());
 		assertLive(theirs.id());
 		assertThat(rows(theirs.id())).as("the other account's token was not spent").isEqualTo(1);
+		assertThat(cookieNames(rotation)).as("a mismatched credential clears nothing").isEmpty();
 	}
 
 	@Test
@@ -225,15 +243,13 @@ class SessionCookieContractIntegrationTests extends IdentityIntegrationTest {
 		List<String> wrong = new ArrayList<>();
 		for (UUID family : families) {
 			without.add(answer(refresh(family)));
-			wrong.add(answer(refresh(family, new Cookie(cookieName(family), OpaqueTokens.generate())))
-				.replace(family.toString(), "<id>"));
+			wrong.add(answer(refresh(family, new Cookie(cookieName(family), OpaqueTokens.generate()))));
 		}
 
 		assertThat(without).containsOnly(without.get(0));
 		assertThat(without.get(0)).startsWith("401 ").contains("INVALID_REFRESH_TOKEN").endsWith("cookies=[]");
-		// The cookie the request carried is cleared, in every state alike.
-		assertThat(wrong).containsOnly(wrong.get(0));
-		assertThat(wrong.get(0)).startsWith("401 ").endsWith("cookies=[bb_rt_<id>]");
+		// An unknown value confirms nothing about the named family, so its cookie is left alone too.
+		assertThat(wrong).containsOnly(without.get(0));
 		assertLive(families.get(0));
 	}
 
@@ -374,8 +390,32 @@ class SessionCookieContractIntegrationTests extends IdentityIntegrationTest {
 
 		assertThat(status(result)).isEqualTo(200);
 		assertThat(ids(body(result), "revokedSessionIds")).containsExactly(matching.id().toString());
+		assertThat(body(result).get("sweepComplete").asBoolean()).isFalse();
+		assertThat(setCookieHeader(result, named.name())).as("an unconfirmed cookie is kept").isNull();
+		assertThat(setCookieHeader(result, matching.name())).contains("Max-Age=0");
 		assertLive(named.id());
 		assertThat(setCookieHeader(result, "bb_rt_not-a-uuid")).as("a malformed name is never echoed").isNull();
+	}
+
+	@Test
+	void theSweepKeepsAnUnknownOrMismatchedCookieAndSaysItIsIncomplete() throws Exception {
+		String phone = register(phone(), null);
+		Seeded named = seed(phone);
+		Seeded presented = seed(register(phone(), null));
+		Cookie unknown = new Cookie(cookieName(UUID.randomUUID()), OpaqueTokens.generate());
+
+		for (Cookie cookie : List.of(unknown, new Cookie(named.name(), presented.token()))) {
+			MvcResult result = signIn(phone, PASSWORD, cookie);
+
+			assertThat(status(result)).isEqualTo(200);
+			assertThat(ids(body(result), "revokedSessionIds")).isEmpty();
+			assertThat(body(result).get("sweepComplete").asBoolean()).isFalse();
+			assertThat(cookieNames(result)).as("only the new session's cookies")
+				.containsExactlyInAnyOrder(cookieName(UUID.fromString(body(result).get("sessionId").asString())),
+						"XSRF-TOKEN");
+		}
+		assertLive(named.id());
+		assertLive(presented.id());
 	}
 
 	// ------------------------------------------------------------------ 11. late responses
@@ -429,6 +469,36 @@ class SessionCookieContractIntegrationTests extends IdentityIntegrationTest {
 		assertThat(rows(session.id())).isEqualTo(1);
 	}
 
+	@Test
+	void aRepeatedCsrfCookieCsrfHeaderOrOriginIsRefusedAndChangesNothing() throws Exception {
+		Seeded session = seed(register(phone(), null));
+
+		for (String operation : List.of("refresh", "logout")) {
+			// cookieRequest already holds one of each; every copy added here agrees with it.
+			for (MockHttpServletRequestBuilder request : List.of(
+					cookieRequest(operation).cookie(new Cookie("XSRF-TOKEN", CSRF)),
+					cookieRequest(operation).header("X-CSRF-Token", CSRF),
+					cookieRequest(operation).header("Origin", ORIGIN))) {
+				MvcResult result = mockMvc
+					.perform(request.header("X-Session-Id", session.id().toString()).cookie(session.cookie()))
+					.andReturn();
+
+				assertThat(status(result)).as(operation).isEqualTo(403);
+				assertThat(body(result).get("code").asString()).isEqualTo("CSRF_REJECTED");
+				assertThat(cookieNames(result)).isEmpty();
+			}
+		}
+		MvcResult bootstrap = mockMvc
+			.perform(post("/api/v1/auth/csrf").with(fromNewIp()).header("Origin", ORIGIN).header("Origin", ORIGIN))
+			.andReturn();
+		assertThat(status(bootstrap)).isEqualTo(403);
+		assertThat(cookieNames(bootstrap)).isEmpty();
+		assertLive(session.id());
+		assertThat(rows(session.id())).isEqualTo(1);
+		// One of each still works.
+		assertThat(status(refresh(session.id(), session.cookie()))).isEqualTo(200);
+	}
+
 	// ------------------------------------------------------------------ 13. CSRF bootstrap
 
 	@Test
@@ -461,7 +531,7 @@ class SessionCookieContractIntegrationTests extends IdentityIntegrationTest {
 		MvcResult repeated = mockMvc
 			.perform(post("/api/v1/auth/csrf").with(fromNewIp())
 				.header("Origin", ORIGIN)
-				.cookie(new Cookie("XSRF-TOKEN", CSRF)))
+				.cookie(new Cookie("XSRF-TOKEN", OpaqueTokens.generate())))
 			.andReturn();
 
 		assertThat(status(repeated)).isEqualTo(204);
@@ -555,6 +625,214 @@ class SessionCookieContractIntegrationTests extends IdentityIntegrationTest {
 		assertLive(session.id());
 	}
 
+	// ------------------------------------------------------------------ 16. legacy deadline
+
+	@Test
+	void theLegacyCookieIsReadOnlyBeforeItsDeadline() throws Exception {
+		Instant deadline = Instant.parse("2099-01-01T00:00:00Z");
+		String phone = register(phone(), null);
+		Seeded before = seed(phone);
+		Seeded at = seed(phone);
+		Seeded after = seed(phone);
+
+		operatorFactors.clock().advanceTo(deadline.minusSeconds(60));
+		assertThat(status(logout(null, new Cookie(LEGACY, before.token())))).isEqualTo(204);
+		assertFullyRevoked(before.id(), 1);
+
+		for (Seeded session : List.of(at, after)) {
+			// The test clock only moves forward and keeps ticking: "at" is the first instant not before it.
+			operatorFactors.clock().advanceTo(session == at ? deadline : deadline.plusSeconds(3600));
+			MvcResult ended = logout(null, new Cookie(LEGACY, session.token()));
+			assertThat(status(ended)).isEqualTo(401);
+			assertThat(cookieNames(ended)).isEmpty();
+			MvcResult signedIn = signIn(phone, PASSWORD, new Cookie(LEGACY, session.token()));
+			assertThat(status(signedIn)).isEqualTo(200);
+			assertThat(cookieNames(signedIn)).as("not read, so not cleared either").doesNotContain(LEGACY);
+			assertThat(ids(body(signedIn), "revokedSessionIds")).isEmpty();
+			assertLive(session.id());
+		}
+	}
+
+	@Test
+	void aMalformedSelectorWithAValidLegacyCookieIsRefusedAndRevokesNothing() throws Exception {
+		Seeded session = seed(register(phone(), null));
+
+		MvcResult result = mockMvc
+			.perform(cookieRequest("logout").header("X-Session-Id", "not-a-uuid")
+				.cookie(new Cookie(LEGACY, session.token())))
+			.andReturn();
+
+		assertThat(status(result)).isEqualTo(400);
+		assertThat(cookieNames(result)).isEmpty();
+		assertLive(session.id());
+	}
+
+	// ------------------------------------------------------------------ 17. sweep against refresh
+
+	/** The refresh holds the locks with its successor unwritten; the sweep waits and then revokes it too. */
+	@Test
+	void aSweepRacingARefreshLeavesNoLiveSuccessor() throws Exception {
+		String phone = register(phone(), null);
+		Seeded session = seed(phone);
+		// Another account signs in, so its sign-in does not queue behind the refresh: only the sweep does.
+		String next = register(phone(), null);
+		UUID owner = jdbc.queryForObject("SELECT id FROM users WHERE phone = ?", UUID.class, phone);
+		jdbc.execute("""
+				CREATE FUNCTION qa_fault() RETURNS trigger LANGUAGE plpgsql AS $$
+				BEGIN PERFORM pg_advisory_xact_lock(%d); RETURN NEW; END $$""".formatted(GATE_KEY));
+		jdbc.execute("""
+				CREATE TRIGGER qa_fault BEFORE INSERT ON refresh_tokens FOR EACH ROW
+				WHEN (NEW.family_id = '%s'::uuid) EXECUTE FUNCTION qa_fault()""".formatted(session.id()));
+
+		try (ExecutorService pool = Executors.newFixedThreadPool(2);
+				Connection gate = dataSource.getConnection()) {
+			gate.setAutoCommit(false);
+			try (Statement statement = gate.createStatement()) {
+				statement.execute("SELECT pg_advisory_xact_lock(" + GATE_KEY + ")");
+			}
+			Future<MvcResult> rotation = pool.submit(() -> refresh(session.id(), session.cookie()));
+			awaitWaitingAdvisoryLocks(1);
+			Future<MvcResult> sweeping = pool.submit(() -> signIn(next, PASSWORD, session.cookie()));
+			awaitWaitingAdvisoryLocks(2);
+			assertThat(jdbc.queryForObject("""
+					SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 2 AND NOT granted
+					AND classid::bigint = ? AND objid::bigint = ?""", Integer.class,
+					(long) IdentityLocks.ACCOUNT_LOCK_CLASS, Integer.toUnsignedLong(owner.hashCode())))
+				.as("the sweep waits for the account lock the refresh holds")
+				.isEqualTo(1);
+			assertThat(jdbc.queryForObject("SELECT count(DISTINCT user_id) FROM refresh_tokens", Integer.class))
+				.as("the sign-in itself has already committed")
+				.isEqualTo(2);
+			gate.rollback();
+			gate.setAutoCommit(true);
+
+			MvcResult rotated = rotation.get(30, TimeUnit.SECONDS);
+			MvcResult signedIn = sweeping.get(30, TimeUnit.SECONDS);
+			assertThat(status(rotated)).isEqualTo(200);
+			assertThat(status(signedIn)).isEqualTo(200);
+			assertThat(ids(body(signedIn), "revokedSessionIds")).containsExactly(session.id().toString());
+			assertFullyRevoked(session.id(), 2);
+			dropFault();
+			assertThat(status(refresh(session.id(), session.cookie(setCookieValue(rotated, session.name())))))
+				.isEqualTo(401);
+		}
+	}
+
+	// ------------------------------------------------------------------ 18. when a refused refresh clears
+
+	@Test
+	void aRefusedRefreshClearsOnlyWhenItsSessionIsConfirmedUnusable() throws Exception {
+		String phone = register(phone(), null);
+		Seeded revoked = seed(phone);
+		Seeded expired = seed(phone);
+		Seeded spent = seed(phone);
+		jdbc.update("UPDATE refresh_tokens SET revoked_at = now(), revoke_reason = 'LOGOUT' WHERE family_id = ?",
+				revoked.id());
+		jdbc.update("UPDATE refresh_tokens SET expires_at = now() - interval '1 minute' WHERE family_id = ?",
+				expired.id());
+		MvcResult rotated = refresh(spent.id(), spent.cookie());
+		assertThat(status(rotated)).isEqualTo(200);
+		// The spent token itself has expired; its successor has not.
+		jdbc.update("UPDATE refresh_tokens SET expires_at = now() - interval '1 minute' WHERE token_hash = ?",
+				OpaqueTokens.sha256Hex(spent.token()));
+
+		for (Seeded session : List.of(revoked, expired)) {
+			MvcResult refused = refresh(session.id(), session.cookie());
+			assertThat(status(refused)).isEqualTo(401);
+			assertThat(cookieNames(refused)).containsExactly(session.name());
+		}
+		MvcResult old = refresh(spent.id(), spent.cookie());
+		assertThat(status(old)).isEqualTo(401);
+		assertThat(cookieNames(old)).as("a spent token alone proves nothing about its successors").isEmpty();
+		assertThat(status(refresh(spent.id(), spent.cookie(setCookieValue(rotated, spent.name()))))).isEqualTo(200);
+	}
+
+	@Test
+	void aSpentTokenClearsNothingWhenItsFamilyCannotBeRevoked() throws Exception {
+		Seeded session = seed(register(phone(), null));
+		assertThat(status(refresh(session.id(), session.cookie()))).isEqualTo(200);
+		failRevocationOf(session.id());
+
+		MvcResult reused = refresh(session.id(), session.cookie());
+
+		assertThat(status(reused)).isGreaterThanOrEqualTo(500);
+		assertThat(cookieNames(reused)).isEmpty();
+		assertLive(session.id());
+	}
+
+	// ------------------------------------------------------------------ 19. CSRF bootstrap cookies and limits
+
+	@Test
+	void theCsrfBootstrapReplacesOnlyAMissingOrMalformedValueAndIsNotCacheable() throws Exception {
+		for (String malformed : List.of("", "short", CSRF, "x".repeat(44), "!".repeat(43))) {
+			MvcResult result = bootstrap(newIp(), new Cookie("XSRF-TOKEN", malformed));
+
+			assertThat(status(result)).as(malformed).isEqualTo(204);
+			assertThat(setCookieValue(result, "XSRF-TOKEN")).matches("[A-Za-z0-9_-]{43}").isNotEqualTo(malformed);
+		}
+		MvcResult kept = bootstrap(newIp(), new Cookie("XSRF-TOKEN", OpaqueTokens.generate()));
+		assertThat(status(kept)).isEqualTo(204);
+		assertThat(cookieNames(kept)).isEmpty();
+		assertThat(kept.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("no-store");
+
+		String value = OpaqueTokens.generate();
+		MvcResult ambiguous = bootstrap(newIp(), new Cookie("XSRF-TOKEN", value), new Cookie("XSRF-TOKEN", value));
+		assertThat(status(ambiguous)).isEqualTo(403);
+		assertThat(body(ambiguous).get("code").asString()).isEqualTo("CSRF_REJECTED");
+		assertThat(cookieNames(ambiguous)).isEmpty();
+		assertThat(jdbc.queryForObject("SELECT count(*) FROM refresh_tokens", Integer.class)).isZero();
+	}
+
+	@Test
+	void theCsrfBootstrapAndLogoutHaveSeparateLimits() throws Exception {
+		Seeded session = seed(register(phone(), null));
+		String ip = newIp();
+		for (int i = 0; i < 2; i++) {
+			assertThat(status(bootstrap(ip))).isEqualTo(204);
+		}
+
+		MvcResult throttled = bootstrap(ip);
+
+		assertThat(status(throttled)).isEqualTo(429);
+		assertThat(throttled.getResponse().getHeader(HttpHeaders.RETRY_AFTER)).isNotBlank();
+		assertThat(cookieNames(throttled)).isEmpty();
+		MvcResult ended = mockMvc
+			.perform(cookieRequest("logout").with(fromIp(ip))
+				.header("X-Session-Id", session.id().toString())
+				.cookie(session.cookie()))
+			.andReturn();
+		assertThat(status(ended)).as("the same address still has its logout allowance").isEqualTo(204);
+	}
+
+	// ------------------------------------------------------------------ 20. bounded sweep, what counts
+
+	@Test
+	void theSweepLimitCountsCandidatesAndADuplicateLeavesItIncomplete() throws Exception {
+		String phone = register(phone(), null);
+		Seeded valid = seed(phone);
+		List<Cookie> cookies = new ArrayList<>();
+		for (int i = 0; i < 10; i++) {
+			cookies.add(new Cookie(cookieName(UUID.randomUUID()), OpaqueTokens.generate()));
+		}
+		cookies.add(valid.cookie());
+
+		MvcResult capped = signIn(phone, PASSWORD, cookies.toArray(Cookie[]::new));
+
+		assertThat(ids(body(capped), "revokedSessionIds")).isEmpty();
+		assertThat(body(capped).get("sweepComplete").asBoolean()).isFalse();
+		assertThat(cookieNames(capped)).as("nothing was confirmed, so no carried cookie is touched").hasSize(2)
+			.doesNotContain(valid.name());
+		assertLive(valid.id());
+
+		MvcResult duplicated = signIn(phone, PASSWORD, valid.cookie(),
+				new Cookie(valid.name(), OpaqueTokens.generate()));
+
+		assertThat(ids(body(duplicated), "revokedSessionIds")).isEmpty();
+		assertThat(body(duplicated).get("sweepComplete").asBoolean()).isFalse();
+		assertThat(cookieNames(duplicated)).doesNotContain(valid.name());
+		assertLive(valid.id());
+	}
+
 	// ------------------------------------------------------------------ helpers
 
 	/** A live session as a sign-in leaves it, with the token the test knows. */
@@ -618,6 +896,23 @@ class SessionCookieContractIntegrationTests extends IdentityIntegrationTest {
 				CREATE TRIGGER qa_fault BEFORE UPDATE ON refresh_tokens FOR EACH ROW
 				WHEN (NEW.family_id = '%s'::uuid AND NEW.revoked_at IS NOT NULL)
 				EXECUTE FUNCTION qa_fault()""".formatted(family));
+	}
+
+	private MvcResult bootstrap(String ip, Cookie... cookies) throws Exception {
+		MockHttpServletRequestBuilder request = post("/api/v1/auth/csrf").with(fromIp(ip)).header("Origin", ORIGIN);
+		if (cookies.length > 0) {
+			request.cookie(cookies);
+		}
+		return mockMvc.perform(request).andReturn();
+	}
+
+	private void awaitWaitingAdvisoryLocks(int expected) throws InterruptedException {
+		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+		while (jdbc.queryForObject("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted",
+				Integer.class) != expected) {
+			assertThat(System.nanoTime()).as("the expected lock state was not reached").isLessThan(deadline);
+			Thread.sleep(10);
+		}
 	}
 
 	private MockHttpServletRequestBuilder cookieRequest(String operation) {

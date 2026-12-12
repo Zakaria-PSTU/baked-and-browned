@@ -27,7 +27,8 @@ import org.springframework.security.web.util.matcher.RequestMatcher;
  * Stateless bearer authentication: no HTTP session, no form/basic login. Spring's CSRF filter is
  * off because bearer-authenticated endpoints never read cookies; the only cookie-authenticated
  * endpoints ({@code /auth/refresh}, {@code /auth/logout}) are protected by {@link CsrfGuard}
- * (double-submit token plus {@code Origin} allow-list) instead.
+ * (double-submit token plus {@code Origin} allow-list) instead. {@code /auth/csrf}, which only hands
+ * a browser that token, requires the {@code Origin} alone.
  * <p>
  * Each request with a valid access token is checked against the account as it is now
  * ({@link AccountStateJwtConverter}, ADR-0028): disabled or missing accounts get 401, and the role
@@ -47,7 +48,8 @@ public class SecurityConfig {
 	private static final RequestMatcher PUBLIC_AUTH = new OrRequestMatcher(
 			pathPattern(HttpMethod.POST, "/api/v1/auth/register"), pathPattern(HttpMethod.POST, "/api/v1/auth/login"),
 			pathPattern(HttpMethod.POST, "/api/v1/auth/mfa/verify"),
-			pathPattern(HttpMethod.POST, "/api/v1/auth/refresh"), pathPattern(HttpMethod.POST, "/api/v1/auth/logout"));
+			pathPattern(HttpMethod.POST, "/api/v1/auth/refresh"), pathPattern(HttpMethod.POST, "/api/v1/auth/logout"),
+			pathPattern(HttpMethod.POST, "/api/v1/auth/csrf"));
 
 	@Bean
 	SecurityFilterChain apiSecurity(HttpSecurity http, SecurityProblemHandler problems, JdbcTemplate jdbc,

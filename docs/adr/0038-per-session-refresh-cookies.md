@@ -1,9 +1,9 @@
 # ADR-0038: One refresh cookie per session, explicit session ownership and targeted revocation
 
-- Status: Proposed 2026-12-12 (CP3-R1b.1: contract and tests only; **not implemented**)
+- Status: Proposed 2026-12-12 (CP3-R1b.1: contract and tests). Amended and implemented in the backend by CP3-R1b.2; the page and the generated client are **not implemented**, so it is not deployable.
 - Date: 2026-12-12
 - Related: ADR-0023 (strict rotation, navigation recovery), ADR-0025 (family lock), ADR-0032 (`sid`), ADR-0037 (administrator MFA)
-- Supersedes, once implemented: the single `refresh_token` cookie; ADR-0037 D4's sentence "Client must have signed out the prior session before beginning a new login"; the clearing of `XSRF-TOKEN` at logout.
+- Supersedes, once released: the single `refresh_token` cookie; ADR-0037 D4's sentence "Client must have signed out the prior session before beginning a new login" (only that requirement: its stale-refresh requirement stands); the clearing of `XSRF-TOKEN` at logout and refused refresh.
 
 The words MUST, MUST NOT and MAY are normative. `docs/api-contract.yaml` 1.13.0 is the wire form of this decision.
 
@@ -28,7 +28,7 @@ The words MUST, MUST NOT and MAY are normative. `docs/api-contract.yaml` 1.13.0 
 | Attributes | `HttpOnly`; `Secure` (as `app.security.secure-cookies`); `SameSite=Strict`; `Path=/api/v1/auth`; no `Domain` |
 | `Max-Age` | the token's remaining lifetime (ADR-0025) |
 | Set by | successful `login` (200), `verifyMfa`, `refresh` |
-| Cleared (`Max-Age=0`) by | confirmed `logout` of that session; the sign-in sweep; a refused `refresh` that carried that cookie |
+| Cleared (`Max-Age=0`) by | confirmed `logout` of that session; the sign-in sweep; a refused `refresh` whose session is confirmed unusable (section 4) |
 
 A response MUST NOT set or clear the cookie of any other session, with the single exception of the sign-in sweep (section 6). No `__Host-` prefix: it requires `Path=/`, which would send every refresh cookie with every request.
 
@@ -52,25 +52,32 @@ A response MUST NOT set or clear the cookie of any other session, with the singl
 `refresh`:
 - 200 rotates that family only and sets `bb_rt_<sessionId>` and a new `XSRF-TOKEN`; `sessionId` equals the requested one.
 - Every refusal is one 401 `INVALID_REFRESH_TOKEN`. A spent token still revokes its family (ADR-0023).
-- A 401 clears `bb_rt_<sessionId>` exactly when the request carried exactly one cookie of that name, whatever the reason. None of those cookies can refresh again, and the rule depends only on what the request carried.
+- A refusal without an `X-Session-Id` header is the same 401.
+- A 401 clears `bb_rt_<sessionId>` only when the one carried credential belongs to that family **and** the server has confirmed it unusable, after the transaction committed: the family is revoked (also by this request: reuse, disabled account, security change, lost MFA assurance), or its newest (unspent) token has expired.
+- It clears nothing for a missing, unknown, mismatched or duplicated credential, a malformed selector, a CSRF or Origin refusal, a 429 or a server failure. A spent token that has itself expired is refused without clearing: it shows nothing about its successors.
 
-**No disclosure.** For missing or invalid credentials, the status, `code`, `detail` and the set of `Set-Cookie` headers MUST NOT depend on whether the named family is active, revoked, expired or unknown.
+**No disclosure.** For missing, unknown or mismatched credentials, the status, `code`, `detail` and the set of `Set-Cookie` headers MUST NOT depend on whether the named family is active, revoked, expired or unknown; no cookie is set or cleared.
 
 ### 5. CSRF
-- One shared `XSRF-TOKEN` cookie and `X-CSRF-Token` header, with the exact `Origin` allow-list, as today. A CSRF failure is 403 `CSRF_REJECTED`, before anything else is read, counted as a session outcome, or changed.
+- One shared `XSRF-TOKEN` cookie and `X-CSRF-Token` header, with the exact `Origin` allow-list, as today. `refresh` and `logout` require exactly one `Origin` header with an allowed value, exactly one `X-CSRF-Token` header and exactly one non-empty `XSRF-TOKEN` cookie, equal in a constant-time comparison. A repeated one is ambiguous and refused even if the copies agree. A CSRF failure is 403 `CSRF_REJECTED`, before anything else is read, counted as a session outcome, or changed. The `Origin` rule of `login` and `verifyMfa` is unchanged.
 - A new value is set on every successful `login`, `verifyMfa` and `refresh`. The server never stores a value a client supplied.
-- `Max-Age` is the longest configured absolute session lifetime (30 days by default) rather than one token's lifetime, so an 8-hour administrator session cannot make the shared cookie expire before another session's refresh cookie.
-- **Bootstrap** `POST /api/v1/auth/csrf` (public, no body): requires an allowed `Origin` (else 403). If the request has no `XSRF-TOKEN` cookie it answers 204 and sets a new server-generated one; otherwise 204 and no `Set-Cookie`, so it never replaces a value in use. It reads and changes no session. `SameSite=Strict` and the same-origin policy keep another site from reading or planting the value.
-- **Late rotations.** The page reads the cookie immediately before each send. On 403 `CSRF_REJECTED` it re-reads it (bootstrapping if absent) and retries **once**; a 403 changed nothing. A late response can change the shared value but no other session's refresh cookie.
+- The lifetime of a rotated value is unchanged: that of the refresh token issued with it. Because the cookie is shared, an 8-hour administrator value can expire before another session's refresh cookie; the page then bootstraps one.
+- Neither logout nor a refused refresh clears `XSRF-TOKEN`.
+- **Bootstrap** `POST /api/v1/auth/csrf` (public, no body): requires exactly one, allowed `Origin` (else 403), then the `csrf` rate limit (section 13). It issues no other credential and reads and changes no session; the response is not cacheable (`Cache-Control: no-store`). It is the only CSRF exception: it has no double-submit check.
+  - Exactly one `XSRF-TOKEN` of the server's format (43 base64url characters): 204, no `Set-Cookie`.
+  - None, or one of another format: 204 and a new server-generated value, as a browser-session cookie.
+  - More than one: ambiguous, 403 `CSRF_REJECTED`, no `Set-Cookie`.
+  - A format check does not show that the server issued a value; no stronger guarantee than the double-submit model is claimed.
+- **Late rotations.** The page reads the cookie immediately before each send. Credentials and MFA proofs are **never** retried automatically. Only an idempotent `logout` MAY be retried, at most once, after a definitive 403 `CSRF_REJECTED` (which changed nothing) and re-reading or bootstrapping the cookie. A late response can change the shared value but no other session's refresh cookie.
 
 ### 6. Sign-in sweep
 - Runs only after authentication has fully succeeded: customer `login` 200 and `verifyMfa` 200. A wrong password, 202 challenge, failed MFA, 403, 422 or 429 revokes nothing and sets no cookie.
-- Candidates are the cookies **carried by that request**: a usable legacy cookie first, then cookies whose name is `bb_rt_<canonical UUID>`, in request order. Malformed names are ignored and never echoed. The new session is not a candidate.
-- A family is revoked only if the carried value is a stored credential of exactly that family, of any account. A cookie that is unknown or mismatched is cleared and revokes nothing. Duplicated names are skipped.
-- **At most ten candidates** are processed per sign-in. Each processed cookie that is done with is cleared, so a later sign-in reaches the rest.
+- Candidates are the refresh cookies **carried by that request**, one per name: a readable legacy cookie first, then `bb_rt_<canonical UUID>` names in request order. Malformed names are ignored and never echoed. The new session is not a candidate.
+- A family is revoked only if the carried value is a stored credential of exactly that family, of any account. **A cookie is cleared only when this request's revocation is confirmed**, and only then is its id reported. A cookie whose value is unknown or mismatched, a duplicated name and a failed revocation are left exactly as they are: an unconfirmed credential is no ground to delete a cookie.
+- **At most ten candidates** are processed per sign-in, counted as processed, whether or not anything was revoked. A confirmed one is cleared, so a later sign-in reaches further; candidates over the limit are untouched.
 - **Transactions.** The new session commits first, exactly as today (for MFA: challenge, replay counter, session and audit together). Each candidate family is then revoked in its **own** transaction, account lock then family lock (ADR-0025). No transaction holds two accounts, and a failed revocation cannot undo the sign-in or another revocation. Reason: the existing `LOGOUT` (no migration).
 - The response carries `revokedSessionIds`: only families this request was authorized to revoke and that are confirmed revoked (including already revoked). **A missing id means unknown, not active.**
-- `sweepComplete` is `false` if any candidate was left unprocessed: over the limit, duplicated, or its revocation failed. A failed one keeps its cookie. It is `true` otherwise. It says nothing about sessions the request did not carry.
+- `sweepComplete` is `false` if any candidate was not confirmed revoked: unknown, mismatched, duplicated, its revocation failed, or over the limit. It is `true` otherwise. It says nothing about sessions the request did not carry.
 - Login CSRF cannot be used to revoke: `SameSite=Strict` keeps the cookies off cross-site requests, a disallowed `Origin` is refused, and the body must be JSON.
 
 ### 7. Late responses and ownership in the page
@@ -107,6 +114,7 @@ Customer and administrator authentication require the Web Locks API and working 
 | Abandoned response: the cookie was never stored | no credential exists; the family ends by expiry |
 | Late refresh response after a sweep or logout | may store a dead cookie again; it cannot refresh; next refused refresh or sweep removes it |
 | Duplicate names | never used; not cleared (the server cannot address the other cookie) |
+| Unknown or mismatched values | never used to revoke and never cleared; `Max-Age` or clearing site data removes them |
 | Malformed names | ignored, never echoed; expire on their own |
 | Browser eviction (per-domain cookie limits) | that session is signed out; nothing is revoked by it |
 | Tombstone cookies | none are introduced; clearing uses `Max-Age=0` |
@@ -114,15 +122,17 @@ Customer and administrator authentication require the Web Locks API and working 
 
 Work per request is bounded: one credential lookup for refresh and logout, at most ten candidates per sign-in. Nothing depends on an unbounded sweep.
 
+**Retained cookies (operational limitation).** Cookies that cannot be confirmed stay in the browser. Each takes a candidate slot at every sign-in, keeps `sweepComplete` false and adds to the request header. Ten or more sent ahead of a usable cookie keep the sweep from reaching it, until they expire or the site data is cleared; targeted `logout` and the session lifetimes still apply to it. This is accepted rather than deleting a cookie on an unconfirmed credential.
+
 ### 13. Logout abuse protection
-- A separate fixed-window policy `app.rate-limits.policies.logout`, per client IP, in the existing `RateLimiter`, checked after CSRF and before any lookup.
+- Separate fixed-window policies per client IP in the existing `RateLimiter`: `logout` 30 per 60 s, `csrf` 60 per 60 s, each its own bucket, apart from login, MFA and refresh (unchanged). Logout is checked after CSRF, bootstrap after the Origin check, both before any lookup.
 - Over the limit: 429 with `Retry-After`, no lookup, no mutation, no `Set-Cookie`. It is **not** a confirmation, and it cannot stop the page recording its intention, which happens before sending.
-- **The limit and window are an open owner decision.** They are not chosen here. Carrier NAT puts many customers behind one address, so the value needs that in mind.
+- Limitations: the client address is trustworthy only behind the trusted internal proxy (`forward-headers-strategy: native` ignores `X-Forwarded-For` from others); customers behind one carrier-NAT address share a bucket; counters are process-local and reset on restart; a fixed window admits up to twice the limit across its boundary; an attacker rotating IPv6 addresses gets fresh buckets. Staging validation is a release gate.
 
 ### 14. Legacy transition (one forced re-sign-in)
 - The old `refresh_token` cookie **never refreshes** under this contract. A refresh without a matching `bb_rt_` cookie is 401 and leaves the legacy cookie alone.
 - It may revoke only its own family: (a) `logout` **without** `X-Session-Id` (204 and `refresh_token` cleared, else 401 `LOGOUT_UNCONFIRMED`), or (b) the next sign-in's sweep. With `X-Session-Id` present, the legacy cookie is not consulted.
-- Window: `app.security.legacy-cookie.accept-until`, an absolute instant. Unset means not accepted. Proposed value: **production release instant + 30 days**, written into the release record as a date.
+- Window: `app.security.legacy-cookie.accept-until` (environment `APP_SECURITY_LEGACYCOOKIE_ACCEPTUNTIL`), an absolute instant; accepted strictly before it. Unset means not accepted. Value: **production cutover instant + 30 days** (approved), set as a date at release readiness.
 - After it, the legacy cookie is not read at all. By then every legacy family is past its absolute lifetime (30 days at most), so nothing is left live; the code and property are removed in the first release after the date.
 
 ## Impossibility boundaries
@@ -138,7 +148,7 @@ These remain, and the page must be truthful about them:
 ## Release requirements
 - Backend, regenerated API client and frontend ship together, as one stop-and-start deployment of the single API instance. No mixed old and new instances; open tabs must load the new bundle.
 - Until then the branch is **not mergeable or deployable**: the contract and the generated client differ, and the contract tests fail.
-- Release gates: browsers (section 11), the logout limit (section 13), the legacy date (section 14), a real-browser run of late and lost responses.
+- Release gates: browsers (section 11), staging validation of the rate limits (section 13), the legacy date (section 14), a real-browser run of late and lost responses.
 
 ## Consequences
 - Logout names its session; its success means something.

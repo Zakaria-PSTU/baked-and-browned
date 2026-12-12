@@ -170,6 +170,10 @@ class RefreshConcurrencyIntegrationTests extends IdentityIntegrationTest {
 						return auth.refresh(target.refreshToken()).refreshToken();
 					}
 					catch (ApiException ex) {
+						// Only the refusal of a revoked session; any other status is a failure.
+						if (ex.status().value() != 401) {
+							throw ex;
+						}
 						return null;
 					}
 				});
@@ -203,7 +207,7 @@ class RefreshConcurrencyIntegrationTests extends IdentityIntegrationTest {
 		String second = auth.refresh(target.refreshToken()).refreshToken();
 		String third = auth.refresh(second).refreshToken();
 
-		assertThat(logout(target.refreshToken(), "pair", "pair").getResponse().getStatus()).isEqualTo(204);
+		assertThat(logout(target, "pair", "pair").getResponse().getStatus()).isEqualTo(204);
 
 		assertThat(rows(family)).isEqualTo(3);
 		assertRevoked(family, "LOGOUT");
@@ -315,7 +319,7 @@ class RefreshConcurrencyIntegrationTests extends IdentityIntegrationTest {
 			assertThat(status("/api/v1/admin/orders", session)).isEqualTo(200);
 		}
 
-		assertThat(logout(next.refreshToken(), next.xsrfToken(), next.xsrfToken()).getResponse().getStatus())
+		assertThat(logout(next, next.xsrfToken(), next.xsrfToken()).getResponse().getStatus())
 			.isEqualTo(204);
 
 		for (Session session : List.of(target, next)) {
@@ -331,7 +335,7 @@ class RefreshConcurrencyIntegrationTests extends IdentityIntegrationTest {
 	// ------------------------------------------------------------------ what a client can rely on
 
 	@Test
-	void twoSessionsOfOneUserDifferOnlyByTheSessionClaimAndItSurvivesRotation() throws Exception {
+	void eachSessionOfOneUserHasItsOwnIdWhichSurvivesRotation() throws Exception {
 		String phone = register(phone(), null);
 		Session first = login(phone, PASSWORD);
 		Session second = login(phone, PASSWORD);
@@ -339,10 +343,15 @@ class RefreshConcurrencyIntegrationTests extends IdentityIntegrationTest {
 
 		assertThat(sid(first)).isEqualTo(familyOf(first.refreshToken()).toString()).isEqualTo(sid(rotated));
 		assertThat(sid(second)).isNotEqualTo(sid(first));
-		// Outside the access token nothing names the session: same user, no session field.
 		assertThat(second.body().get("user")).isEqualTo(first.body().get("user"));
+		// ADR-0038: the response names the session, the same one as the access token's claim.
 		assertThat(first.body().propertyNames()).containsExactlyInAnyOrder("accessToken", "tokenType", "expiresIn",
-				"user");
+				"user", "sessionId", "revokedSessionIds", "sweepComplete");
+		assertThat(rotated.body().propertyNames()).containsExactlyInAnyOrder("accessToken", "tokenType", "expiresIn",
+				"user", "sessionId");
+		for (Session session : List.of(first, second, rotated)) {
+			assertThat(session.body().get("sessionId").asString()).isEqualTo(sid(session));
+		}
 		assertThat(rotated.xsrfToken()).as("the CSRF value changes with every rotation").isNotEqualTo(first.xsrfToken());
 	}
 
@@ -353,7 +362,7 @@ class RefreshConcurrencyIntegrationTests extends IdentityIntegrationTest {
 		Session newer = login(phone, PASSWORD);
 
 		// A late retry: the header remembers the older session, the browser sends the newer cookies.
-		MvcResult result = logout(newer.refreshToken(), newer.xsrfToken(), older.xsrfToken());
+		MvcResult result = logout(newer, newer.xsrfToken(), older.xsrfToken());
 
 		assertThat(result.getResponse().getStatus()).isEqualTo(403);
 		assertThat(result.getResponse().getHeaders(HttpHeaders.SET_COOKIE)).isEmpty();
@@ -362,16 +371,18 @@ class RefreshConcurrencyIntegrationTests extends IdentityIntegrationTest {
 	}
 
 	@Test
-	void logoutAndRefusedRefreshClearTheCookiesWithoutRegardToTheNewerSession() throws Exception {
+	void logoutAndRefusedRefreshClearOnlyTheirOwnSessionsCookie() throws Exception {
 		String phone = register(phone(), null);
 		Session older = login(phone, PASSWORD);
 		Session newer = login(phone, PASSWORD);
 
-		// Sent with the older cookies, answered at any later time: the response clears by name alone.
-		assertClearsBothCookies(logout(older.refreshToken(), older.xsrfToken(), older.xsrfToken()), 204);
-		assertClearsBothCookies(mockMvc.perform(refreshRequest(older)).andReturn(), 401);
-		// An unknown token is answered the same way: 204 does not show that anything was revoked.
-		assertClearsBothCookies(logout("unknown-token", "pair", "pair"), 204);
+		// Sent for the older session, answered at any later time: nothing of the newer one is named.
+		assertClearsOnly(logout(older, older.xsrfToken(), older.xsrfToken()), 204, older);
+		assertClearsOnly(mockMvc.perform(refreshRequest(older)).andReturn(), 401, older);
+		// An unknown token confirms nothing and clears nothing.
+		MvcResult unknown = logout(new Session(newer.accessToken(), "unknown-token", "pair", null), "pair", "pair");
+		assertThat(unknown.getResponse().getStatus()).isEqualTo(401);
+		assertThat(unknown.getResponse().getHeaders(HttpHeaders.SET_COOKIE)).isEmpty();
 		assertThat(revoked(familyOf(newer.refreshToken()))).isZero();
 	}
 
@@ -425,19 +436,23 @@ class RefreshConcurrencyIntegrationTests extends IdentityIntegrationTest {
 	}
 
 	/** {@code POST /auth/logout} with the cookies a browser would hold and the header a page chose. */
-	private MvcResult logout(String refreshToken, String xsrfCookie, String xsrfHeader) throws Exception {
+	private MvcResult logout(Session session, String xsrfCookie, String xsrfHeader) throws Exception {
 		return mockMvc
 			.perform(post("/api/v1/auth/logout").with(fromNewIp())
 				.header("Origin", ORIGIN)
 				.header("X-CSRF-Token", xsrfHeader)
-				.cookie(new Cookie("refresh_token", refreshToken), new Cookie("XSRF-TOKEN", xsrfCookie)))
+				.header("X-Session-Id", session.sessionId())
+				.cookie(session.refreshCookie(), new Cookie("XSRF-TOKEN", xsrfCookie)))
 			.andReturn();
 	}
 
-	private static void assertClearsBothCookies(MvcResult result, int expectedStatus) {
+	private static void assertClearsOnly(MvcResult result, int expectedStatus, Session session) {
 		assertThat(result.getResponse().getStatus()).isEqualTo(expectedStatus);
-		assertThat(setCookieHeader(result, "refresh_token")).startsWith("refresh_token=;").contains("Max-Age=0");
-		assertThat(setCookieHeader(result, "XSRF-TOKEN")).startsWith("XSRF-TOKEN=;").contains("Max-Age=0");
+		String name = session.refreshCookie().getName();
+		assertThat(result.getResponse().getHeaders(HttpHeaders.SET_COOKIE)).singleElement()
+			.asString()
+			.startsWith(name + "=;")
+			.contains("Max-Age=0");
 	}
 
 	private String sid(Session session) {
