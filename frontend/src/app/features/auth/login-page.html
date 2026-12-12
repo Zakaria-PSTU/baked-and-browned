@@ -1,59 +1,119 @@
 <section class="mx-auto max-w-md">
-  <h1 class="text-center bb-heading">Log in</h1>
-  <p class="mt-2 text-center text-sm text-muted">Use your mobile number or email.</p>
+  @if (step() === 'credentials') {
+    <h1 class="text-center bb-heading">Log in</h1>
+    <p class="mt-2 text-center text-sm text-muted">Use your mobile number or email.</p>
 
-  <form class="mt-6 space-y-4" [formGroup]="form" (ngSubmit)="submit()" novalidate>
-    @if (error(); as message) {
-      <p class="bb-alert bb-alert-error" role="alert">{{ message }}</p>
-    }
+    <form class="mt-6 space-y-4" [formGroup]="form" (ngSubmit)="submit()" novalidate>
+      @if (error(); as message) {
+        <p class="bb-alert bb-alert-error" role="alert">{{ message }}</p>
+      }
 
-    <div>
-      <label for="identifier" class="block text-sm font-medium">Mobile number or email</label>
-      <input
-        id="identifier"
-        type="text"
-        formControlName="identifier"
-        autocomplete="username"
-        placeholder="01712345678 or you@example.com"
-        class="mt-1 w-full bb-field"
-        [attr.aria-invalid]="form.controls.identifier.invalid && form.controls.identifier.touched"
-        aria-describedby="identifier-error"
-      />
-      @if (form.controls.identifier.invalid && form.controls.identifier.touched) {
-        <p id="identifier-error" class="mt-1 text-sm text-red-700">
-          Enter your mobile number or email.
+      <div>
+        <label for="identifier" class="block text-sm font-medium">Mobile number or email</label>
+        <input
+          id="identifier"
+          type="text"
+          formControlName="identifier"
+          autocomplete="username"
+          placeholder="01712345678 or you@example.com"
+          class="mt-1 w-full bb-field"
+          [attr.aria-invalid]="form.controls.identifier.invalid && form.controls.identifier.touched"
+          aria-describedby="identifier-error"
+        />
+        @if (form.controls.identifier.invalid && form.controls.identifier.touched) {
+          <p id="identifier-error" class="mt-1 text-sm text-red-700">
+            Enter your mobile number or email.
+          </p>
+        }
+      </div>
+
+      <div>
+        <label for="password" class="block text-sm font-medium">Password</label>
+        <input
+          id="password"
+          type="password"
+          formControlName="password"
+          autocomplete="current-password"
+          class="mt-1 w-full bb-field"
+          [attr.aria-invalid]="form.controls.password.invalid && form.controls.password.touched"
+          aria-describedby="password-error"
+        />
+        @if (form.controls.password.invalid && form.controls.password.touched) {
+          <p id="password-error" class="mt-1 text-sm text-red-700">Enter your password.</p>
+        }
+      </div>
+
+      <button type="submit" class="min-h-12 w-full bb-btn bb-btn-solid" [disabled]="submitting()">
+        {{ submitting() ? 'Logging in…' : 'Log in' }}
+      </button>
+    </form>
+
+    <p class="mt-6 border-t border-line pt-4 text-center text-sm text-muted">
+      New here?
+      <a
+        routerLink="/register"
+        [queryParams]="registerParams()"
+        class="justify-center bb-text-action font-medium text-ink"
+        >Create an account</a
+      >
+    </p>
+  } @else if (step() === 'verify') {
+    <h1 class="text-center bb-heading">Verify it's you</h1>
+    <p class="mt-2 text-center text-sm text-muted">
+      Open your authenticator app and enter the current 6-digit code for Baked &amp; Browned.
+    </p>
+
+    <form class="mt-6 space-y-4" (submit)="verify(); $event.preventDefault()" novalidate>
+      @if (error(); as message) {
+        <p class="bb-alert bb-alert-error" role="alert">{{ message }}</p>
+      }
+      @if (cooldownSeconds() > 0 && !waitOutlastsChallenge()) {
+        <p class="bb-alert bb-alert-warning" role="status">
+          You can try again in {{ cooldownSeconds() }}
+          {{ cooldownSeconds() === 1 ? 'second' : 'seconds' }}.
         </p>
       }
-    </div>
 
-    <div>
-      <label for="password" class="block text-sm font-medium">Password</label>
-      <input
-        id="password"
-        type="password"
-        formControlName="password"
-        autocomplete="current-password"
-        class="mt-1 w-full bb-field"
-        [attr.aria-invalid]="form.controls.password.invalid && form.controls.password.touched"
-        aria-describedby="password-error"
-      />
-      @if (form.controls.password.invalid && form.controls.password.touched) {
-        <p id="password-error" class="mt-1 text-sm text-red-700">Enter your password.</p>
-      }
-    </div>
+      <div>
+        <label for="code" class="block text-sm font-medium">Verification code</label>
+        <input
+          id="code"
+          type="text"
+          inputmode="numeric"
+          pattern="[0-9]*"
+          autocomplete="one-time-code"
+          autocapitalize="off"
+          spellcheck="false"
+          maxlength="16"
+          [formControl]="code"
+          class="mt-1 w-full bb-field tracking-widest"
+          [attr.aria-invalid]="codeInvalid()"
+          aria-describedby="code-hint"
+        />
+        <p id="code-hint" class="mt-1 text-sm text-muted">
+          Six digits. The code changes every 30 seconds.
+        </p>
+      </div>
 
-    <button type="submit" class="min-h-12 w-full bb-btn bb-btn-solid" [disabled]="submitting()">
-      {{ submitting() ? 'Logging in…' : 'Log in' }}
+      <button
+        type="submit"
+        class="min-h-12 w-full bb-btn bb-btn-solid"
+        [disabled]="verifying() || cooldownSeconds() > 0"
+        [attr.aria-busy]="verifying()"
+      >
+        {{ verifying() ? 'Verifying…' : 'Verify' }}
+      </button>
+      <button type="button" class="min-h-12 w-full bb-btn bb-btn-outline" (click)="cancel()">
+        Cancel and return to sign in
+      </button>
+    </form>
+  } @else {
+    <h1 class="text-center bb-heading">You're signed in</h1>
+    <p class="mt-2 text-center text-sm text-muted" role="status">
+      We could not open the next page automatically.
+    </p>
+    <button type="button" class="mt-6 min-h-12 w-full bb-btn bb-btn-solid" (click)="continueHome()">
+      Continue
     </button>
-  </form>
-
-  <p class="mt-6 border-t border-line pt-4 text-center text-sm text-muted">
-    New here?
-    <a
-      routerLink="/register"
-      [queryParams]="registerParams()"
-      class="justify-center bb-text-action font-medium text-ink"
-      >Create an account</a
-    >
-  </p>
+  }
 </section>
