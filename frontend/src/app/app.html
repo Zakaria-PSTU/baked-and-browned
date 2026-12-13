@@ -107,6 +107,40 @@
   @if (showFooter()) {
     <bb-site-footer />
   }
+  <!--
+    The sign-out notice. Fixed to the bottom so it is seen on every page and scroll position (at the
+    top the header would cover it on the home page). The right padding clears back-to-top.
+  -->
+  <div
+    class="pointer-events-none fixed inset-x-0 bottom-0 z-40 flex flex-col items-start pr-20 pb-4 pl-4"
+  >
+    <!-- The status region stays in the page so that a message added to it is announced. -->
+    <div role="status">
+      @if (logoutSuccess(); as message) {
+        <div
+          data-testid="logout-notice"
+          class="pointer-events-auto flex max-w-xl items-start gap-4 rounded-md border border-stone-300 bg-white px-4 py-3 text-sm text-stone-900"
+        >
+          <p>{{ message }}</p>
+          <button type="button" class="font-medium underline" (click)="dismissLogoutNotice()">
+            Dismiss
+          </button>
+        </div>
+      }
+    </div>
+    @if (logoutWarning(); as message) {
+      <div
+        role="alert"
+        data-testid="logout-notice"
+        class="pointer-events-auto flex max-w-xl items-start gap-4 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900"
+      >
+        <p>{{ message }}</p>
+        <button type="button" class="font-medium underline" (click)="dismissLogoutNotice()">
+          Dismiss
+        </button>
+      </div>
+    }
+  </div>
   @if (!isAdminRoute()) {
     <bb-back-to-top />
   }

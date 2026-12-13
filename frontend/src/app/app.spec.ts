@@ -1,11 +1,14 @@
-import { provideHttpClient } from '@angular/common/http';
+import { HttpXsrfTokenExtractor, provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { Component } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import { App } from './app';
 import { AdminAccess } from './core/auth/admin-access';
+import { AuthService } from './core/auth/auth.service';
 import { AuthSession } from './core/auth/auth-session';
+import { OTHER_SID, SID } from './core/auth/refresh-transport.testing';
+import { LOGOUT_KEY_PREFIX, SessionOwnerStore } from './core/auth/session-owner';
 import { CatalogApi } from './features/catalog/catalog-api';
 import { of } from 'rxjs';
 
@@ -182,5 +185,175 @@ describe('App, after admin access is removed (F-2)', () => {
     expect(root.querySelector('[data-testid="admin-access-removed"]')).toBeNull();
     expect(root.querySelector<HTMLElement>('[data-testid="page"]')?.inert).toBe(false);
     expect(root.querySelector('nav a[href="/admin"]')).toBeNull();
+  });
+});
+
+describe('App, sign-out notice (CP3-R1b.3b-R1)', () => {
+  const user = { id: 'u1', fullName: 'Nusrat', phone: '+8801712345678', role: 'CUSTOMER' as const };
+  const CONFIRMED = 'Signed out successfully. Your server session has been ended.';
+  const UNCONFIRMED =
+    'You are signed out on this device. Server sign-out has not yet been confirmed.';
+  const UNPROTECTED =
+    'You are signed out in this tab, but your browser could not save the sign-out request. ' +
+    'Server sign-out may still be incomplete.';
+  const noContent = { status: 204, statusText: 'No Content' };
+  const failed = { status: 500, statusText: 'Server Error' };
+  const tick = () => new Promise((resolve) => setTimeout(resolve));
+  let http: HttpTestingController;
+
+  beforeEach(async () => {
+    localStorage.clear();
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined);
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => undefined);
+    await TestBed.configureTestingModule({
+      imports: [App],
+      providers: [
+        categoriesStub,
+        provideRouter([
+          { path: '', component: ShopStubPage },
+          { path: 'account', component: ShopStubPage },
+          { path: 'cart', component: ShopStubPage },
+        ]),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: HttpXsrfTokenExtractor, useValue: { getToken: () => 'csrf-1' } },
+      ],
+    }).compileComponents();
+    http = TestBed.inject(HttpTestingController);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    localStorage.clear();
+  });
+
+  const notices = (root: HTMLElement) =>
+    [...root.querySelectorAll<HTMLElement>('[data-testid="logout-notice"]')].map((notice) => ({
+      text: notice.querySelector('p')?.textContent?.trim(),
+      role: notice.closest('[role]')?.getAttribute('role'),
+    }));
+
+  async function signedInOnAccount() {
+    TestBed.inject(AuthSession).start('token', 900, user, Date.now(), SID);
+    const fixture = TestBed.createComponent(App);
+    await TestBed.inject(Router).navigateByUrl('/account');
+    await fixture.whenStable();
+    return { fixture, root: fixture.nativeElement as HTMLElement };
+  }
+
+  /** Presses the header's Log out and returns the request it sends. */
+  async function logOut(fixture: { nativeElement: unknown; whenStable(): Promise<unknown> }) {
+    await openAccountMenu(fixture);
+    const root = fixture.nativeElement as HTMLElement;
+    [...root.querySelectorAll('button')]
+      .find((button) => button.textContent?.trim() === 'Log out')!
+      .click();
+    return http.expectOne('/api/v1/auth/logout');
+  }
+
+  async function settle(fixture: { whenStable(): Promise<unknown> }) {
+    await tick();
+    await fixture.whenStable();
+  }
+
+  it('says nothing while signed in, or before the server has answered', async () => {
+    const { fixture, root } = await signedInOnAccount();
+    expect(notices(root)).toEqual([]);
+    const request = await logOut(fixture);
+    await fixture.whenStable();
+    expect(notices(root)).toEqual([]);
+    request.flush(null, noContent);
+    await settle(fixture);
+  });
+
+  it('announces a confirmed revocation as a status, on the public page it returns to', async () => {
+    const { fixture, root } = await signedInOnAccount();
+    (await logOut(fixture)).flush(null, noContent);
+    await settle(fixture);
+    expect(TestBed.inject(Router).url).toBe('/');
+    expect(notices(root)).toEqual([{ text: CONFIRMED, role: 'status' }]);
+    expect(root.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('an unconfirmed logout is a warning that never claims confirmation and survives navigation', async () => {
+    const { fixture, root } = await signedInOnAccount();
+    (await logOut(fixture)).flush(null, failed);
+    await settle(fixture);
+    expect(notices(root)).toEqual([{ text: UNCONFIRMED, role: 'alert' }]);
+    expect(root.textContent).not.toContain('Signed out successfully');
+    await TestBed.inject(Router).navigateByUrl('/cart');
+    await fixture.whenStable();
+    expect(notices(root)).toEqual([{ text: UNCONFIRMED, role: 'alert' }]);
+    expect(root.textContent).not.toContain(SID);
+  });
+
+  it('an unprotected logout shows its own warning', async () => {
+    const { fixture, root } = await signedInOnAccount();
+    const blocked = () => {
+      throw new DOMException('blocked', 'SecurityError');
+    };
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(blocked);
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(blocked);
+    (await logOut(fixture)).flush(null, failed);
+    await settle(fixture);
+    expect(notices(root)).toEqual([{ text: UNPROTECTED, role: 'alert' }]);
+  });
+
+  it('can be dismissed, and a later logout is reported again', async () => {
+    const { fixture, root } = await signedInOnAccount();
+    (await logOut(fixture)).flush(null, failed);
+    await settle(fixture);
+    root.querySelector<HTMLButtonElement>('[data-testid="logout-notice"] button')!.click();
+    await fixture.whenStable();
+    expect(notices(root)).toEqual([]);
+
+    TestBed.inject(AuthSession).start('token-2', 900, user, Date.now(), OTHER_SID);
+    await fixture.whenStable();
+    const second = await logOut(fixture);
+    second.flush(null, failed);
+    await settle(fixture);
+    expect(notices(root)).toEqual([{ text: UNCONFIRMED, role: 'alert' }]);
+  });
+
+  it('is not shown over a newer sign-in, and a late confirmation adds nothing', async () => {
+    const { fixture, root } = await signedInOnAccount();
+    const request = await logOut(fixture);
+    TestBed.inject(AuthService)
+      .login('+8801712345678', 'a long password')
+      .subscribe({
+        error: () => undefined,
+      });
+    TestBed.inject(AuthSession).start('newer', 900, user, Date.now(), OTHER_SID);
+    request.flush(null, noContent);
+    await settle(fixture);
+    expect(notices(root)).toEqual([]);
+  });
+
+  it("an older logout's confirmation neither upgrades the current warning nor announces itself", async () => {
+    // An earlier logout that is still unconfirmed, retried in the background.
+    TestBed.inject(SessionOwnerStore).recordLogoutIntent(OTHER_SID);
+    const { fixture, root } = await signedInOnAccount();
+    (await logOut(fixture)).flush(null, failed);
+    await settle(fixture);
+
+    window.dispatchEvent(new Event('online'));
+    const retries = http.match('/api/v1/auth/logout');
+    const older = retries.find((r) => r.request.headers.get('X-Session-Id') === OTHER_SID)!;
+    older.flush(null, noContent);
+    await settle(fixture);
+    expect(localStorage.getItem(LOGOUT_KEY_PREFIX + OTHER_SID)).toBeNull();
+    expect(notices(root)).toEqual([{ text: UNCONFIRMED, role: 'alert' }]);
+  });
+
+  it('drops "signed out on this device" once another tab has signed in', async () => {
+    const { fixture, root } = await signedInOnAccount();
+    (await logOut(fixture)).flush(null, failed);
+    await settle(fixture);
+    const owners = TestBed.inject(SessionOwnerStore);
+    owners.adopt(OTHER_SID, user, owners.beginIntent()!);
+    window.dispatchEvent(new StorageEvent('storage', { key: 'bb.auth.owner' }));
+    await fixture.whenStable();
+    expect(notices(root)).toEqual([]);
   });
 });

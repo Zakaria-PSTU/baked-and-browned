@@ -25,7 +25,7 @@ import {
   installLocks,
   provideHttpClientRefreshTransport,
 } from './refresh-transport.testing';
-import { LOGOUT_KEY_PREFIX, OWNER_KEY, SessionOwnerStore } from './session-owner';
+import { LOGOUT_KEY_PREFIX, OWNER_KEY, OWNER_LOCK, SessionOwnerStore } from './session-owner';
 
 /**
  * 8C.1 authentication race matrix (R1). The review evidence's `authentication-race-matrix.md`
@@ -138,7 +138,7 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
     localStorage.getItem(LOGOUT_KEY_PREFIX + sessionId) !== null;
   /** A recorded owner with nobody signed in: what a restore resumes. */
   const owned = (sessionId: string = SID, who: typeof customer = customer) =>
-    expect(owners().adopt(sessionId, who)).toBe(true);
+    expect(owners().adopt(sessionId, who, owners().beginIntent()!)).toBe('adopted');
   /** Signed in, in memory and as the recorded owner. */
   const signedIn = (token: string, who: typeof customer = customer, sessionId: string = SID) => {
     owned(sessionId, who);
@@ -815,7 +815,7 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
     });
   });
 
-  describe('F04: logout shares the cookie-writer lock', () => {
+  describe('F04: logout never waits for the cookie-writer lock (CP3-R1b.3b)', () => {
     it('logout clears the local session immediately, then ends the server session', async () => {
       signedIn('t1');
       csrfCookie = 'csrf-0';
@@ -830,46 +830,42 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
       expect(localStorage.getItem(OWNER_KEY)).toBeNull();
     });
 
-    it('a logout waits for the login in flight, and each logout names its own session', async () => {
+    it('a logout does not wait for the login in flight, and each logout names its own session', async () => {
       owned(OTHER_SID);
       const login = firstValueFrom(auth.login('+8801812345678', 'a long password'));
       const loginReq = http.expectOne(LOGIN);
       csrfCookie = 'csrf-0';
       const loggingOut = firstValueFrom(auth.logout());
-      await tick();
-      http.expectNone(LOGOUT);
+      logoutOf(OTHER_SID).flush(null, noContent); // at once, while the login holds the lock
+      await loggingOut;
 
       csrfCookie = 'csrf-from-login';
       loginReq.flush(sessionBody('t1'));
       await expect(login).rejects.toBeInstanceOf(AuthAttemptSupersededError);
       expect(session.isAuthenticated()).toBe(false);
-
-      await tick();
       logoutOf(SID).flush(null, noContent); // the abandoned login's session
       await tick();
-      logoutOf(OTHER_SID).flush(null, noContent); // the session named when the person signed out
-      await loggingOut;
     });
 
-    it('the logout that runs second reads the CSRF cookie only once it holds the lock', async () => {
+    it('each logout reads the CSRF cookie at the moment it is sent', async () => {
       owned(OTHER_SID);
       await challenged();
       const verifying = firstValueFrom(auth.verifyMfa('123456'));
       const verify = http.expectOne(VERIFY);
       csrfCookie = 'csrf-0';
       const loggingOut = firstValueFrom(auth.logout());
+      const own = logoutOf(OTHER_SID);
+      expect(own.request.headers.get('X-CSRF-Token')).toBe('csrf-0');
+      own.flush(null, noContent);
+      await loggingOut;
 
       csrfCookie = 'csrf-from-late-200';
       verify.flush(sessionBody('late-admin-token', admin));
       await expect(verifying).rejects.toBeInstanceOf(AuthAttemptSupersededError);
+      const cleanup = logoutOf(SID);
+      expect(cleanup.request.headers.get('X-CSRF-Token')).toBe('csrf-from-late-200');
+      cleanup.flush(null, noContent);
       await tick();
-      csrfCookie = 'csrf-after-cleanup';
-      logoutOf(SID).flush(null, noContent); // the cleanup
-      await tick();
-      const own = logoutOf(OTHER_SID);
-      expect(own.request.headers.get('X-CSRF-Token')).toBe('csrf-after-cleanup');
-      own.flush(null, noContent);
-      await loggingOut;
     });
 
     it('a logout with no readable CSRF cookie bootstraps one before naming the session', async () => {
@@ -906,6 +902,9 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
       reload();
       csrfCookie = 'csrf-0';
       await auth.restore();
+      // Startup tries the unconfirmed logout once more; it stays unconfirmed.
+      logoutOf(SID).flush(null, { status: 503, statusText: 'x' });
+      await tick();
       await expect(firstValueFrom(auth.refresh())).rejects.toBeInstanceOf(
         AuthAttemptSupersededError,
       );
@@ -980,10 +979,12 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
       await done;
 
       const login = firstValueFrom(auth.login('+8801812345678', 'a long password'));
-      await tick();
-      http.expectNone(LOGOUT);
+      // The old logout is tried again, and the credentials are sent without waiting for it.
+      const retried = logoutOf(SID);
       http.expectOne(LOGIN).flush(sessionBody('t2', customer, THIRD_SID));
       await login;
+      retried.error(new ProgressEvent('error'));
+      await tick();
       expect(owners().read()?.sessionId).toBe(THIRD_SID);
       expect(intended(SID)).toBe(true); // unknown, not resolved, though sweepComplete was true
     });
@@ -1299,16 +1300,15 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
   });
 
   describe('Web Locks', () => {
-    it('login, verification and logout all run under the refresh lock, one at a time', async () => {
+    it('login and verification take the refresh lock; a logout takes only its own session lock', async () => {
       const names: string[] = [];
       const navigatorLocks = (globalThis.navigator as Navigator).locks;
-      const original = navigatorLocks.request.bind(navigatorLocks);
-      vi.spyOn(navigatorLocks, 'request').mockImplementation(((
-        name: string,
-        callback: () => Promise<unknown>,
-      ) => {
-        names.push(name);
-        return original(name, callback);
+      const original = navigatorLocks.request.bind(navigatorLocks) as (
+        ...args: unknown[]
+      ) => Promise<unknown>;
+      vi.spyOn(navigatorLocks, 'request').mockImplementation(((...args: unknown[]) => {
+        names.push(args[0] as string);
+        return original(...args);
       }) as unknown as LockManager['request']);
 
       const done = firstValueFrom(auth.login('+8801712345678', 'a long password'));
@@ -1321,11 +1321,16 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
       await verifying;
       csrfCookie = 'csrf-0';
       const loggingOut = firstValueFrom(auth.logout());
-      await tick();
       logoutOf(SID).flush(null, noContent);
       await loggingOut;
 
-      expect(names).toEqual([REFRESH_LOCK, REFRESH_LOCK, REFRESH_LOCK]);
+      // The short storage-only lock is taken as well; what crosses the network is as before.
+      expect(names).toContain(OWNER_LOCK);
+      expect(names.filter((name) => name !== OWNER_LOCK)).toEqual([
+        REFRESH_LOCK,
+        REFRESH_LOCK,
+        `bb-auth-logout:${SID}`,
+      ]);
     });
 
     it('a login cancelled while it waits for the lock never sends the credentials', async () => {
@@ -1354,7 +1359,7 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
       expect(await login).toEqual({ kind: 'signed-in' });
     });
 
-    it('the cleanup logout inside a held lock does not wait for the lock again (no deadlock)', async () => {
+    it('a cleanup logout does not keep the authentication lock held (no deadlock)', async () => {
       const done = firstValueFrom(auth.login('+8801812345678', 'a long password'));
       await tick();
       const req = http.expectOne(LOGIN);
@@ -1366,7 +1371,7 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
       csrfCookie = null;
       cleanup.flush(null, noContent);
       await tick();
-      expect(locks.held()).toBe(false); // released after the cleanup finished
+      expect(locks.held()).toBe(false);
     });
   });
 });

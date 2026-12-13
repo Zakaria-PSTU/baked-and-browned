@@ -29,43 +29,52 @@ export const OTHER_SID = '22222222-2222-4222-8222-222222222222';
 export const THIRD_SID = '33333333-3333-4333-8333-333333333333';
 
 /**
- * Tests only: a FIFO stand-in for `navigator.locks`, which jsdom lacks. One holder at a time, in
- * request order; uncontended work starts synchronously.
+ * Tests only: a stand-in for `navigator.locks`, which jsdom lacks. One holder per name, in request
+ * order; uncontended work starts synchronously. `ifAvailable` is honoured.
  */
 export function installLocks() {
-  const queue: { run: () => Promise<unknown> }[] = [];
-  let holding = false;
-  const pump = async (): Promise<void> => {
-    if (holding) return;
-    const next = queue.shift();
+  type Callback = (lock: { name: string } | null) => Promise<unknown>;
+  const queues = new Map<string, (() => Promise<unknown>)[]>();
+  const holding = new Set<string>();
+  const pump = async (name: string): Promise<void> => {
+    if (holding.has(name)) return;
+    const next = queues.get(name)?.shift();
     if (!next) return;
-    holding = true;
+    holding.add(name);
     try {
-      await next.run();
+      await next();
     } catch {
       // The caller's promise carries the failure.
     }
-    holding = false;
-    void pump();
+    holding.delete(name);
+    void pump(name);
   };
-  const request = (_name: string, callback: () => Promise<unknown>) =>
-    new Promise((resolve, reject) => {
-      queue.push({ run: () => callback().then(resolve, reject) });
-      void pump();
+  const request = (name: string, second: Callback | LockOptions, third?: Callback) => {
+    const callback = typeof second === 'function' ? second : third!;
+    const ifAvailable = typeof second !== 'function' && second.ifAvailable === true;
+    if (ifAvailable && (holding.has(name) || queues.get(name)?.length)) {
+      return callback(null);
+    }
+    return new Promise((resolve, reject) => {
+      const queue = queues.get(name) ?? [];
+      queues.set(name, queue);
+      queue.push(() => callback({ name }).then(resolve, reject));
+      void pump(name);
     });
+  };
   Object.defineProperty(globalThis.navigator, 'locks', {
     value: { request },
     configurable: true,
   });
   return {
-    /** Another tab takes the lock until `release()`. */
-    hold() {
+    /** Another tab takes the lock (by default the authentication lock) until `release()`. */
+    hold(name = 'bb-auth-refresh') {
       let release!: () => void;
       const released = new Promise<void>((resolve) => (release = resolve));
-      void request('bb-auth-refresh', () => released);
+      void request(name, () => released);
       return { release };
     },
-    held: () => holding,
+    held: (name = 'bb-auth-refresh') => holding.has(name),
     uninstall() {
       Reflect.deleteProperty(globalThis.navigator, 'locks');
     },

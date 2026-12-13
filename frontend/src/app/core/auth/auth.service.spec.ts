@@ -38,7 +38,8 @@ describe('AuthService', () => {
 
   const owners = () => TestBed.inject(SessionOwnerStore);
   const storedOwner = () => JSON.parse(localStorage.getItem(OWNER_KEY) ?? 'null');
-  const owned = (sessionId = SID) => expect(owners().adopt(sessionId, user)).toBe(true);
+  const owned = (sessionId = SID) =>
+    expect(owners().adopt(sessionId, user, owners().beginIntent()!)).toBe('adopted');
   const signedIn = (token: string, sessionId = SID) => {
     owned(sessionId);
     session.start(token, 900, user, Date.now(), sessionId);
@@ -235,7 +236,13 @@ describe('AuthService', () => {
 
     it('records the returned sessionId, and nothing secret, after a customer sign-in', async () => {
       await signIn();
-      expect(storedOwner()).toEqual({ sessionId: SID, userId: 'u1', role: 'CUSTOMER', epoch: 1 });
+      expect(storedOwner()).toEqual({
+        sessionId: SID,
+        userId: 'u1',
+        role: 'CUSTOMER',
+        epoch: expect.stringMatching(/^[0-9a-f-]{36}$/),
+        generation: null,
+      });
       expect(session.sessionId()).toBe(SID);
       const stored = JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage });
       for (const secret of ['t1', 'a long password', 'csrf-1', '+8801712345678']) {
@@ -258,20 +265,18 @@ describe('AuthService', () => {
       expect(JSON.stringify({ ...localStorage })).not.toContain('challenge-secret');
     });
 
-    it('a logout that waited for the lock names the session signed in when it was asked', async () => {
+    it('a logout leaves at once under a held lock and names the session signed in when asked', async () => {
       signedIn('t1');
       const holder = locks.hold();
-      const done = firstValueFrom(auth.logout(), { defaultValue: undefined });
-      http.expectNone(LOGOUT);
-      owned(OTHER_SID); // another tab signs in while this logout waits
-
-      holder.release();
-      await tick();
+      const done = firstValueFrom(auth.logout());
       const req = http.expectOne(LOGOUT);
+      owned(OTHER_SID); // another tab signs in while this logout is out
+
       expect(req.request.headers.get('X-Session-Id')).toBe(SID);
       req.flush(null, noContent);
-      await done;
+      expect(await done).toBe('confirmed');
       expect(storedOwner().sessionId).toBe(OTHER_SID); // no cross-family effect
+      holder.release();
     });
 
     it('a resume does not send, or adopt, once another session has become the owner', async () => {
@@ -394,6 +399,9 @@ describe('AuthService', () => {
       localStorage.setItem(LOGOUT_KEY_PREFIX + SID, '{}');
       await auth.restore();
       http.expectNone(REFRESH);
+      http.expectOne(LOGOUT).flush(null, { status: 503, statusText: 'x' }); // startup retry
+      await tick();
+      expect(localStorage.getItem(LOGOUT_KEY_PREFIX + SID)).not.toBeNull();
       expect(session.isAuthenticated()).toBe(false);
     });
 
@@ -401,11 +409,17 @@ describe('AuthService', () => {
       const unknown = '44444444-4444-4444-8444-444444444444';
       localStorage.setItem(LOGOUT_KEY_PREFIX + OTHER_SID, '{}');
       localStorage.setItem(LOGOUT_KEY_PREFIX + unknown, '{}');
-      await signIn({
+      const done = firstValueFrom(auth.login('+8801712345678', 'a long password'));
+      const retries = http.match(LOGOUT); // both are tried again, neither is waited for
+      expect(retries).toHaveLength(2);
+      http.expectOne(LOGIN).flush({
         ...authResponse('t1'),
         revokedSessionIds: [OTHER_SID],
         sweepComplete: false,
       });
+      await done;
+      retries.forEach((request) => request.flush(null, { status: 503, statusText: 'x' }));
+      await tick();
       expect(localStorage.getItem(LOGOUT_KEY_PREFIX + OTHER_SID)).toBeNull();
       expect(localStorage.getItem(LOGOUT_KEY_PREFIX + unknown)).not.toBeNull();
       expect(session.sessionId()).toBe(SID);

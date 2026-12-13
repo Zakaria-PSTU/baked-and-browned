@@ -11,6 +11,7 @@ import { firstValueFrom } from 'rxjs';
 import { authInterceptor } from './auth.interceptor';
 import { AuthService } from './auth.service';
 import { AuthSession } from './auth-session';
+import { SessionOwnerStore } from './session-owner';
 import { SID, installLocks, provideHttpClientRefreshTransport } from './refresh-transport.testing';
 
 const user = { id: 'u1', fullName: 'Nusrat', phone: '+8801712345678', role: 'CUSTOMER' as const };
@@ -50,6 +51,9 @@ describe('authInterceptor', () => {
     http = TestBed.inject(HttpTestingController);
     session = TestBed.inject(AuthSession);
     router = TestBed.inject(Router);
+    // A refresh is sent only for the session this browser records as its owner (ADR-0038).
+    const owners = TestBed.inject(SessionOwnerStore);
+    expect(owners.adopt(SID, user, owners.beginIntent()!)).toBe('adopted');
   });
 
   afterEach(() => {

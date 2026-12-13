@@ -14,7 +14,8 @@ export function webLocksAvailable(): boolean {
  * which could not coordinate the tabs that share the cookies.
  *
  * The lock is held for as long as the work runs: a request that never completes holds it, and
- * every later sign-in, verification, logout or refresh waits behind it. The deadlines are CP3-R1c.
+ * every later sign-in, verification or refresh waits behind it (a logout does not). The deadlines
+ * are CP3-R1c.
  */
 export function withCrossTabLock<T>(name: string, work: () => Promise<T>): Promise<T> {
   const locks = (globalThis.navigator as Navigator | undefined)?.locks;
@@ -22,4 +23,19 @@ export function withCrossTabLock<T>(name: string, work: () => Promise<T>): Promi
     return Promise.reject(new Error('Web Locks are not available.'));
   }
   return locks.request(name, () => work());
+}
+
+/**
+ * Runs `work` only if nobody holds the named lock, never waiting for it: otherwise resolves with
+ * `busy`, because someone else is doing that work. Without Web Locks there is nobody to ask and
+ * `work` runs, so use it only for work that is safe to do twice.
+ */
+export function unlessHeldElsewhere<T>(name: string, work: () => Promise<T>, busy: T): Promise<T> {
+  const locks = (globalThis.navigator as Navigator | undefined)?.locks;
+  if (!locks) {
+    return work();
+  }
+  return locks.request(name, { ifAvailable: true }, (lock) =>
+    lock ? work() : Promise.resolve(busy),
+  );
 }

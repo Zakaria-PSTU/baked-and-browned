@@ -740,16 +740,17 @@ describe('auth pages', () => {
       submit(root);
       stale.flush(adminSession); // the old answer arrives while the new sign-in waits
       await settle();
-      // This browser has no CSRF cookie, so the cleanup asks the server for one first.
+      // This browser has no CSRF cookie, so the cleanup asks the server for one first. The new
+      // sign-in does not wait for that cleanup.
       const bootstrap = http.expectOne('/api/v1/auth/csrf');
+      const login = http.expectOne(LOGIN);
       http.expectNone(LOGOUT);
-      http.expectNone(LOGIN);
       csrf = 'csrf-from-server';
       bootstrap.flush(null, { status: 204, statusText: 'No Content' });
       await settle();
       confirmCleanup();
       await settle();
-      http.expectOne(LOGIN).flush(challengeBody(), accepted);
+      login.flush(challengeBody(), accepted);
       await settle();
       await render(fixture);
 

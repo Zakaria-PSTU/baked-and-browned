@@ -4,7 +4,7 @@ import {
   HttpResponse,
   HttpXsrfTokenExtractor,
 } from '@angular/common/http';
-import { Injectable, computed, inject, signal } from '@angular/core';
+import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
 import {
   Observable,
   catchError,
@@ -18,21 +18,13 @@ import {
   throwError,
 } from 'rxjs';
 import { ApiConfiguration } from '../api/generated/api-configuration';
-import {
-  getCurrentUser,
-  issueCsrfToken,
-  login,
-  logout,
-  register,
-  verifyMfa,
-} from '../api/generated/functions';
-import type { RegisterRequest, SignInResponse } from '../api/generated/models';
+import { getCurrentUser, login, register, verifyMfa } from '../api/generated/functions';
+import type { RegisterRequest, SignInResponse, User } from '../api/generated/models';
 import {
   AuthAttemptSupersededError,
   AuthOperation,
   AuthStateConflictError,
   ClassifiedAuthResponse,
-  CsrfUnavailableError,
   LoginOutcome,
   MfaChallengeExpiredError,
   MfaChallengeObsoleteError,
@@ -44,12 +36,21 @@ import {
 } from './auth-attempt';
 import { AuthSession, SessionUser } from './auth-session';
 import { webLocksAvailable, withCrossTabLock } from './cross-tab-lock';
+import {
+  AUTOMATIC_RETRY_SPACING_MS,
+  CsrfBootstrap,
+  LogoutOutcome,
+  LogoutReconciliation,
+} from './logout-reconciliation';
 import { RefreshRecovery } from './refresh-recovery';
 import { REFRESH_TRANSPORT } from './refresh-transport';
-import { SessionOwnerStore, isSessionId } from './session-owner';
+import { LOGOUT_KEY_PREFIX, SessionOwner, SessionOwnerStore, isSessionId } from './session-owner';
 
 /** Web Lock name serializing refreshes across tabs (see {@link withCrossTabLock}). */
 export const REFRESH_LOCK = 'bb-auth-refresh';
+
+/** A value, or a promise of it where the short ownership lock was busy. */
+type Soon<T> = T | Promise<T>;
 
 /** A challenge the server issued (202): its token never leaves this service. */
 interface PendingChallenge {
@@ -61,8 +62,10 @@ interface PendingChallenge {
    * a different value later means another writer has changed the jar since (8C.1 R2, F03).
    */
   readonly jarXsrf: string | null;
-  /** The ownership epoch then: a later one means a sign-in or logout happened since (ADR-0038). */
-  readonly epoch: number;
+  /** The latest intention then: a newer one means a sign-in or logout happened since (ADR-0038). */
+  readonly intent: string;
+  /** The logout generation its login started under: any logout since makes it obsolete. */
+  readonly generation: string | null;
 }
 
 /** Statuses after which a challenge may still be answerable: nothing was spent or it may be retried. */
@@ -75,11 +78,15 @@ const RETAINS_CHALLENGE = new Set([401, 422, 429, 503]);
  * {@link refresh} is single-flight within the tab (concurrent callers share one request) and
  * serialized across tabs with a Web Lock.
  *
- * ADR-0038 (CP3-R1b.3a): each session has its own refresh cookie, so every refresh and logout names
- * its `sessionId`, chosen **before** any wait and never replaced by a newer one. The only session
- * this page restores is the recorded owner ({@link SessionOwnerStore}); a session no page adopted is
+ * ADR-0038: each session has its own refresh cookie, so every refresh and logout names its
+ * `sessionId`, chosen **before** any wait and never replaced by a newer one. The only session this
+ * page restores is the recorded owner ({@link SessionOwnerStore}); a session no page adopted is
  * never refreshed and is swept by the next sign-in. Without Web Locks and working storage nothing
  * signs in or restores.
+ *
+ * Kept apart: the server's session (`sessionId`), this tab's operation (`epoch`), the browser-wide
+ * latest user intention (the store's `intent`) and the logout generation the operation started
+ * under. An operation applies its result only while the last three are still its own.
  *
  * QA-01 (ADR-0023 rev 4): the refresh is sent with `keepalive` ({@link REFRESH_TRANSPORT}), so a
  * navigation, reload or tab close no longer drops the rotated cookie, and the next page waits
@@ -94,8 +101,8 @@ export class AuthService {
   private readonly transport = inject(REFRESH_TRANSPORT);
   private readonly recovery = inject(RefreshRecovery);
   private readonly owners = inject(SessionOwnerStore);
-  /** Epoch ms before which the CSRF bootstrap is not asked again (its `Retry-After`). */
-  private csrfRetryAt = 0;
+  private readonly csrf = inject(CsrfBootstrap);
+  private readonly logouts = inject(LogoutReconciliation);
   /** Logins and verifications queued, waiting for the lock or in flight (see {@link attempt}). */
   private activeAttempts = 0;
 
@@ -121,6 +128,40 @@ export class AuthService {
   /** The verification currently in flight, if any, so one challenge is never sent twice at once. */
   private verifyingEpoch: number | null = null;
 
+  readonly #logoutStatus = signal<LogoutOutcome | null>(null);
+  /** What the last explicit logout can truthfully claim (see `LOGOUT_MESSAGES`). */
+  readonly logoutStatus = this.#logoutStatus.asReadonly();
+
+  constructor() {
+    const view = globalThis.window;
+    if (!view) {
+      return;
+    }
+    // Another tab wrote: a tab is not told of its own writes.
+    const onStorage = (event: StorageEvent): void => {
+      this.syncOwnership();
+      const id = event.key?.startsWith(LOGOUT_KEY_PREFIX)
+        ? event.key.slice(LOGOUT_KEY_PREFIX.length)
+        : null;
+      if (isSessionId(id) && event.newValue !== null) {
+        void this.logouts.retry(id, this.#pending() === null, AUTOMATIC_RETRY_SPACING_MS);
+      }
+    };
+    const onOnline = (): void => {
+      void this.logouts.reconcile({
+        // A new CSRF cookie would discard a challenge that is waiting for its code.
+        bootstrap: this.#pending() === null,
+        spacing: AUTOMATIC_RETRY_SPACING_MS,
+      });
+    };
+    view.addEventListener('storage', onStorage);
+    view.addEventListener('online', onOnline);
+    inject(DestroyRef).onDestroy(() => {
+      view.removeEventListener('storage', onStorage);
+      view.removeEventListener('online', onOnline);
+    });
+  }
+
   /**
    * Sends the credentials. An administrator's correct password answers 202: the outcome is
    * `mfa-required` and the challenge is held privately for {@link verifyMfa}; no session, no
@@ -129,19 +170,39 @@ export class AuthService {
    * Unsubscribing cancels the attempt (see {@link attempt}); the credentials are not kept.
    */
   login(identifier: string, password: string): Observable<LoginOutcome> {
+    return this.signIn(identifier, password);
+  }
+
+  /** `since` is the logout generation of an operation that began earlier (registration). */
+  private signIn(
+    identifier: string,
+    password: string,
+    since?: string | null,
+  ): Observable<LoginOutcome> {
     return defer(() => {
       if (!this.supported()) {
         return throwError(() => new UnsupportedBrowserError());
       }
+      // Older unconfirmed logouts are tried again; the sign-in does not wait for them.
+      void this.logouts.reconcile({ bootstrap: false });
+      const generation = since === undefined ? this.owners.logoutGeneration() : since;
+      if (generation === undefined) {
+        return throwError(() => new UnsupportedBrowserError());
+      }
       const id = this.begin();
+      // Asked for now, so sign-ins record their intentions in the order they were made.
+      const claim = this.claimIntent(id, generation);
       return this.attempt(
         id,
+        generation,
+        claim,
         () => login(this.http, this.rootUrl, { body: { identifier, password } }),
         { operation: 'login', clearSession: true },
-        (classified, landed): LoginOutcome => {
+        (classified, landed, intent): Soon<LoginOutcome> => {
           if (classified.kind === 'session') {
-            this.adopt(classified.response);
-            return { kind: 'signed-in' };
+            const done = (): LoginOutcome => ({ kind: 'signed-in' });
+            const adopting = this.adopt(classified.response, id, intent, generation);
+            return adopting ? adopting.then(done) : done();
           }
           if (this.session.isAuthenticated()) {
             // A challenge must never coexist with a signed-in session: fail closed.
@@ -152,7 +213,8 @@ export class AuthService {
             token: challengeToken,
             expiresAt: Date.now() + expiresIn * 1000,
             jarXsrf: landed,
-            epoch: this.owners.epoch(),
+            intent,
+            generation,
           });
           return { kind: 'mfa-required', expiresInSeconds: expiresIn };
         },
@@ -182,10 +244,33 @@ export class AuthService {
       if (this.verifyingEpoch !== null && this.owns(this.verifyingEpoch)) {
         return throwError(() => new MfaVerificationInProgressError());
       }
+      // Checked before this verification records its own intention over the challenge's.
+      if (
+        this.owners.logoutGeneration() !== pending.generation ||
+        this.owners.intentState(pending.intent) !== 'current'
+      ) {
+        this.#pending.set(null);
+        return throwError(() => new MfaChallengeObsoleteError());
+      }
       const id = this.begin(true);
       this.verifyingEpoch = id;
+      let challenge = pending;
+      const claim = this.claimIntent(
+        id,
+        pending.generation,
+        () =>
+          this.#pending() === pending && this.owners.intentState(pending.intent) === 'current'
+            ? null
+            : new MfaChallengeObsoleteError(),
+        (intent) => {
+          challenge = { ...pending, intent };
+          this.#pending.set(challenge);
+        },
+      );
       return this.attempt(
         id,
+        pending.generation,
+        claim,
         () => verifyMfa(this.http, this.rootUrl, { body: { challengeToken: pending.token, code } }),
         {
           operation: 'verify',
@@ -193,7 +278,7 @@ export class AuthService {
           // Rechecked under the lock, right before sending: a proof queued behind another
           // writer must not go out after its challenge ran out, another session appeared, or the
           // shared cookie state moved on since the challenge was issued (F03, best effort).
-          precheck: (xsrfBefore) => {
+          precheck: (xsrfBefore, intent) => {
             if (Date.now() >= pending.expiresAt) {
               return new MfaChallengeExpiredError();
             }
@@ -201,19 +286,20 @@ export class AuthService {
               return new AuthStateConflictError();
             }
             if (
-              this.#pending() !== pending ||
-              xsrfBefore !== pending.jarXsrf ||
-              this.owners.epoch() !== pending.epoch
+              this.#pending() !== challenge ||
+              xsrfBefore !== challenge.jarXsrf ||
+              this.owners.logoutGeneration() !== challenge.generation ||
+              this.owners.intentState(intent) !== 'current'
             ) {
               return new MfaChallengeObsoleteError();
             }
             return null;
           },
         },
-        (classified) => {
+        (classified, _landed, intent): Soon<void> => {
           this.#pending.set(null);
           if (classified.kind === 'session') {
-            this.adopt(classified.response);
+            return this.adopt(classified.response, id, intent, pending.generation);
           }
         },
       ).pipe(
@@ -249,8 +335,13 @@ export class AuthService {
       if (!this.supported()) {
         return throwError(() => new UnsupportedBrowserError());
       }
+      // A logout while the account is being created also cancels the sign-in that would follow.
+      const since = this.owners.logoutGeneration();
+      if (since === undefined) {
+        return throwError(() => new UnsupportedBrowserError());
+      }
       return register(this.http, this.rootUrl, { body: request }).pipe(
-        switchMap(() => this.login(request.phone, request.password)),
+        switchMap(() => this.signIn(request.phone, request.password, since)),
         map((outcome) => {
           if (outcome.kind !== 'signed-in') {
             this.invalidate();
@@ -267,14 +358,15 @@ export class AuthService {
    * gives up ownership of it.
    *
    * The target is the signed-in session, or, when resuming, the recorded owner. It is captured here,
-   * before any wait, and a response for any other `sessionId` is dropped.
+   * before any wait, together with the owner record and the latest intention. Before sending and
+   * before applying, the record must still be the same one, nobody may have signed in or out since,
+   * the session must have no logout intention and all of that must be readable. A signed-in session
+   * that is no longer the shared owner is dropped from memory and not refreshed.
    *
-   * Ownership is captured here, before waiting for the lock, and checked again once the lock is
-   * held and once the response is in. A refresh that a login, verification, cancel or logout
-   * overtook is obsolete: it sends nothing (or discards what it got), installs nothing, emits no
-   * token, and its failure clears nothing; it ends with {@link AuthAttemptSupersededError}. It is
-   * also refused outright while a sign-in is pending or in flight, and for a session that has a
-   * logout intention, so it can never adopt a session by accident.
+   * A refresh that is overtaken is obsolete: it sends nothing (or discards what it got), installs
+   * nothing, emits no token, and its failure clears nothing; it ends with
+   * {@link AuthAttemptSupersededError}. It is also refused while a sign-in is pending or in flight,
+   * so it can never adopt a session by accident.
    *
    * 8C.1 R2 (F02): a refresh also belongs to the authentication **lifecycle** that asked for it
    * ({@link AuthSession.generation}). It rotates the token only inside that lifecycle; if the session
@@ -285,11 +377,23 @@ export class AuthService {
     if (!this.supported()) {
       return throwError(() => new UnsupportedBrowserError());
     }
+    // Never "resume" whoever owns the browser now in place of a session just dropped.
+    if (this.syncOwnership()) {
+      return throwError(() => new AuthAttemptSupersededError());
+    }
     const startedGeneration = this.session.generation();
-    const owner = startedGeneration === null ? this.owners.read() : null;
+    const owner = this.owners.read();
     const target =
       startedGeneration === null ? (owner?.sessionId ?? null) : this.session.sessionId();
-    if (target === null || this.refreshSuppressed(target)) {
+    const intent = this.owners.intent();
+    const generation = this.owners.logoutGeneration();
+    if (
+      owner === null ||
+      intent === undefined ||
+      target === null ||
+      owner.sessionId !== target ||
+      this.refreshSuppressed(target)
+    ) {
       return throwError(() => new AuthAttemptSupersededError());
     }
     if (this.inFlightRefresh && this.inFlightTarget === target) {
@@ -297,23 +401,38 @@ export class AuthService {
     }
     const startedEpoch = this.epoch;
     /** Still allowed to send, or to apply, a refresh of `target`. */
-    const stillWanted = (): boolean =>
-      startedEpoch === this.epoch &&
-      !this.refreshSuppressed(target) &&
-      // Resuming: another tab may have signed in or out since the owner was read.
-      (startedGeneration !== null || this.owners.read()?.sessionId === target);
+    const stillWanted = (): boolean => {
+      if (startedEpoch !== this.epoch || this.refreshSuppressed(target)) {
+        return false;
+      }
+      const now = this.owners.read();
+      return (
+        now !== null &&
+        now.sessionId === target &&
+        now.userId === owner.userId &&
+        now.role === owner.role &&
+        now.epoch === owner.epoch &&
+        now.generation === owner.generation &&
+        this.owners.logoutGeneration() === generation &&
+        this.owners.intentState(intent) === 'current'
+      );
+    };
+    const abandon = (): AuthAttemptSupersededError => {
+      this.syncOwnership();
+      return new AuthAttemptSupersededError();
+    };
     const shared: Observable<string> = defer(() =>
       this.locked(async () => {
         // A refresh interrupted by an earlier page may still be storing its rotated cookies.
         await this.recovery.awaitInterruptedRefresh(() => this.xsrf.getToken());
         // Waiting for the lock (and the recovery) took time: re-validate before sending anything.
         if (!stillWanted()) {
-          throw new AuthAttemptSupersededError();
+          throw abandon();
         }
         if (!this.xsrf.getToken()) {
-          await this.bootstrapCsrf();
+          await this.csrf.run();
           if (!stillWanted()) {
-            throw new AuthAttemptSupersededError();
+            throw abandon();
           }
         }
         // The CSRF cookie is read inside the lock: another tab may just have rotated it.
@@ -340,12 +459,19 @@ export class AuthService {
         if (startedEpoch !== this.epoch || (current && current.id !== response.user.id)) {
           throw new AuthAttemptSupersededError();
         }
-        if (response.sessionId !== target || (owner && owner.userId !== response.user.id)) {
+        if (
+          response.sessionId !== target ||
+          owner.userId !== response.user.id ||
+          !keepsRole(owner, current, response.user)
+        ) {
           throw new UnexpectedAuthResponseError(200);
         }
+        if (!stillWanted()) {
+          throw abandon();
+        }
         if (startedGeneration === null) {
-          // Resuming from the cookie: only if nobody signed in or out while the request was out.
-          if (this.session.isAuthenticated() || !stillWanted()) {
+          // Resuming from the cookie: only if nobody signed in meanwhile.
+          if (this.session.isAuthenticated()) {
             throw new AuthAttemptSupersededError();
           }
           this.session.start(
@@ -356,7 +482,6 @@ export class AuthService {
             target,
           );
         } else if (
-          this.owners.hasLogoutIntent(target) ||
           !this.session.rotate(
             response.accessToken,
             response.expiresIn,
@@ -369,14 +494,19 @@ export class AuthService {
         return response.accessToken;
       }),
       catchError((error: unknown) => {
-        if (startedEpoch !== this.epoch || this.session.generation() !== startedGeneration) {
+        if (
+          startedEpoch !== this.epoch ||
+          this.session.generation() !== startedGeneration ||
+          this.owners.intentState(intent) === 'superseded'
+        ) {
           // Obsolete: whatever happened to it says nothing about the newer state.
           return throwError(() => new AuthAttemptSupersededError());
         }
         if (error instanceof HttpErrorResponse && (error.status === 401 || error.status === 403)) {
           this.session.clear();
           if (error.status === 401) {
-            this.owners.release(target); // a 403 (CSRF) says nothing about the session
+            // A 403 (CSRF) says nothing about the session.
+            void this.owners.exclusively(() => this.owners.release(target));
           }
         }
         return throwError(() => error);
@@ -394,11 +524,12 @@ export class AuthService {
   }
 
   /**
-   * App start: resume the recorded owner session, if there is one. Without an owner record, or in a
-   * browser that cannot coordinate tabs, no request is made. Never fails: anonymous is a valid
-   * outcome, and public pages work either way.
+   * App start: retry unconfirmed logouts (not waited for), then resume the recorded owner session,
+   * if there is one. Without an owner record, or in a browser that cannot coordinate tabs, no
+   * refresh is made. Never fails: anonymous is a valid outcome, and public pages work either way.
    */
   async restore(): Promise<void> {
+    void this.logouts.reconcile();
     if (!this.supported() || !this.owners.read()) {
       return;
     }
@@ -410,31 +541,53 @@ export class AuthService {
   }
 
   /**
-   * Signs out. The local session is cleared and ownership given up at once, so this browser does not
-   * restore it. The server session named **at this moment** is then ended under the same lock as the
-   * other cookie writers, reading the CSRF cookie only once the lock is held. The intention is
-   * recorded before the request leaves and removed only by the server's confirmation (204).
-   *
-   * CP3-R1b.3b still owes: recording it before any wait, sending outside the lock, retrying, and
-   * telling the person when the server has not confirmed.
+   * Signs out. All of this happens at once, before anything is waited for: the target is the session
+   * this tab is signed in to (else the recorded owner), local authentication ends, the logout
+   * generation advances and the intention is recorded. The request then leaves without waiting for
+   * any lock and is never re-pointed at a newer session. The result says only what is known, and
+   * `confirmed` only when every session this logout named was confirmed.
    */
-  logout(): Observable<void> {
+  logout(): Observable<LogoutOutcome> {
     return defer(() => {
-      const target = this.session.sessionId() ?? this.owners.read()?.sessionId ?? null;
-      // Anything in flight is stale from here on: a late 200 must not bring the session back.
+      const owner = this.owners.read();
+      const target = this.session.sessionId() ?? owner?.sessionId ?? null;
+      const readable = this.owners.isReadable();
+      // A sign-in this tab had not heard of, already accepted: it is not the one being signed out.
+      const keep = owner && owner.sessionId !== target ? owner.sessionId : null;
+      // Anything in flight, here or in another tab, is stale from here on.
       this.invalidate();
       this.session.clear();
-      if (target !== null) {
-        this.owners.release(target);
+      const barred = this.owners.advanceLogoutGeneration(keep);
+      this.owners.beginIntent();
+      this.#logoutStatus.set(null);
+      // A sign-in that completed around this logout is ended with it.
+      const overtaken = barred ? this.owners.supersededOwner() : null;
+      const targets = [...new Set([target, overtaken])].filter((id) => id !== null);
+      if (targets.length === 0) {
+        return this.concluded(Promise.resolve(readable && barred ? 'nothing' : 'unprotected'));
       }
-      const end = async (): Promise<void> => {
-        if (target !== null) {
-          await this.endSession(target);
-        }
-      };
-      // Ending one named session is idempotent and needs no coordination where there are no locks.
-      return from(webLocksAvailable() ? this.locked(end) : end());
+      // Every intention is stored before any request leaves.
+      targets.forEach((id) => this.owners.recordLogoutIntent(id));
+      // The new generation is what keeps this sign-out in place across tabs and reloads.
+      const unconfirmed: LogoutOutcome = barred ? 'unconfirmed' : 'unprotected';
+      return this.concluded(
+        Promise.all(targets.map((id) => this.logouts.end(id))).then((ended) =>
+          ended.every(Boolean) ? 'confirmed' : unconfirmed,
+        ),
+      );
     });
+  }
+
+  private concluded(outcome: Promise<LogoutOutcome>): Observable<LogoutOutcome> {
+    const started = this.epoch;
+    return from(
+      outcome.then((value) => {
+        if (started === this.epoch) {
+          this.#logoutStatus.set(value); // nothing newer has happened in this tab
+        }
+        return value;
+      }),
+    );
   }
 
   /**
@@ -466,6 +619,7 @@ export class AuthService {
     if (!keepPending) {
       this.#pending.set(null);
     }
+    this.#logoutStatus.set(null);
     // A refresh in flight is now obsolete: later callers must start their own, not join it.
     this.inFlightRefresh = null;
     return ++this.epoch;
@@ -494,81 +648,48 @@ export class AuthService {
     );
   }
 
-  private keepsChallenge(error: unknown): boolean {
-    return error instanceof HttpErrorResponse && RETAINS_CHALLENGE.has(error.status);
-  }
-
   /**
-   * Asks the server for a CSRF cookie (`POST /auth/csrf`), for a browser that has none. It opens no
-   * session. Fails with {@link CsrfUnavailableError}, never with the HTTP error, so its status is
-   * not mistaken for an answer about a session. A 429 is not asked again before `Retry-After`.
+   * Drops the in-memory session unless it is, verifiably, still the shared owner: another tab signed
+   * in or out, a logout is pending, or storage cannot be read. Writes nothing, so a newer owner is
+   * never touched. True when it dropped one.
    */
-  private async bootstrapCsrf(): Promise<void> {
-    if (Date.now() < this.csrfRetryAt) {
-      throw new CsrfUnavailableError();
-    }
-    try {
-      await firstValueFrom(issueCsrfToken(this.http, this.rootUrl));
-    } catch (error: unknown) {
-      if (error instanceof HttpErrorResponse && error.status === 429) {
-        const seconds = Number(error.headers.get('Retry-After'));
-        this.csrfRetryAt = Date.now() + (seconds > 0 ? seconds : 60) * 1000;
-      }
-      throw new CsrfUnavailableError();
-    }
-    if (!this.xsrf.getToken()) {
-      throw new CsrfUnavailableError();
-    }
-  }
-
-  /**
-   * `POST /auth/logout` for exactly `sessionId`, with its intention recorded first. True only for a
-   * confirmed revocation (204); every other outcome leaves the intention in place. Retried once, and
-   * only after a 403 `CSRF_REJECTED`, which changed nothing. Never throws. Callers hold the lock.
-   */
-  private async endSession(sessionId: string): Promise<boolean> {
-    this.owners.recordLogoutIntent(sessionId);
-    const send = async (): Promise<number> => {
-      if (!this.xsrf.getToken()) {
-        await this.bootstrapCsrf();
-      }
-      const params = { 'X-CSRF-Token': this.csrfToken(), 'X-Session-Id': sessionId };
-      return (await firstValueFrom(logout(this.http, this.rootUrl, params))).status;
-    };
-    try {
-      const status = await send().catch((error: unknown) => {
-        if (error instanceof HttpErrorResponse && isCsrfRejection(error)) {
-          return send();
-        }
-        throw error;
-      });
-      if (status !== 204) {
-        return false;
-      }
-      this.owners.confirmLogout(sessionId);
-      return true;
-    } catch {
+  private syncOwnership(): boolean {
+    const sessionId = this.session.sessionId();
+    if (sessionId === null) {
       return false;
     }
+    const owner = this.owners.read();
+    if (owner?.sessionId === sessionId && owner.userId === this.session.user()?.id) {
+      return false;
+    }
+    this.session.clear();
+    return true;
+  }
+
+  private keepsChallenge(error: unknown): boolean {
+    return error instanceof HttpErrorResponse && RETAINS_CHALLENGE.has(error.status);
   }
 
   /**
    * Runs one login or verification so that its response can only ever help the attempt that still
    * owns the tab, and so that its cookies cannot interleave with another writer.
    *
-   * A response that is stale (superseded, cancelled) or refused is not applied. If it is a 200 that
-   * names its session, that session is ended precisely ({@link endSession}); no other session is
-   * touched. A response that is lost, ambiguous or unreadable names nothing: no page owns that
+   * A response that is stale (superseded here or in another tab, or cancelled) or refused is not
+   * applied. If it is a 200 that names its session, an intention for exactly that session is recorded
+   * and its logout sent; no other session is touched, and the lock is not held for it. A response that is lost, ambiguous or unreadable names nothing: no page owns that
    * session, so none ever restores it, and the next sign-in's sweep revokes it (ADR-0038 sections 6
    * and 12). No earlier session is ended before the credentials leave (section 7), and nothing is
    * retried.
    *
-   * The request runs under {@link REFRESH_LOCK}, the lock refreshes and logout use, so the cookie
-   * jar changes one request at a time across every browser tab. A request that never completes holds
-   * the lock. A cancel that arrives while waiting for the lock means nothing is ever sent.
+   * The request runs under {@link REFRESH_LOCK}, the lock refreshes use, so sign-ins and rotations
+   * change the cookie jar one request at a time across every browser tab (a logout does not wait).
+   * A request that never completes holds the lock. A cancel or a newer intention that arrives while
+   * waiting for the lock means nothing is ever sent.
    */
   private attempt<R>(
     id: number,
+    generation: string | null,
+    claim: () => Soon<string | Error>,
     send: () => Observable<HttpResponse<unknown>>,
     spec: {
       readonly operation: AuthOperation;
@@ -578,33 +699,59 @@ export class AuthService {
        * Checked under the lock, right before sending, with the CSRF cookie then in the jar; a
        * returned error stops the attempt.
        */
-      readonly precheck?: (xsrfBefore: string | null) => Error | null;
+      readonly precheck?: (xsrfBefore: string | null, intent: string) => Error | null;
     },
     /** `landed` is the CSRF cookie in the jar when the response arrived. */
-    apply: (classified: ClassifiedAuthResponse, landed: string | null) => R,
+    apply: (classified: ClassifiedAuthResponse, landed: string | null, intent: string) => Soon<R>,
   ): Observable<R> {
     return new Observable<R>((subscriber) => {
       const progress = { settled: false };
       this.activeAttempts++;
-      // The caller hears the outcome first; the lock is released only after any cleanup, so a slow
-      // or failing cleanup logout never delays or changes what the person sees.
-      const fail = async (error: unknown, cleanup?: () => Promise<unknown>): Promise<void> => {
+      // The caller hears the outcome first. A cleanup records its intention at once and is not
+      // waited for, so a slow or failing one delays neither the person nor the next sign-in.
+      const fail = (error: unknown, cleanup?: () => void): void => {
         subscriber.error(error);
-        await cleanup?.();
+        cleanup?.();
+      };
+      /** Null while this attempt may still apply what it gets. */
+      const stale = (intent: string): Error | null => {
+        if (!this.owns(id)) {
+          return new AuthAttemptSupersededError();
+        }
+        const latest = this.owners.logoutGeneration();
+        if (latest === undefined) {
+          return new UnsupportedBrowserError();
+        }
+        if (latest !== generation) {
+          return new AuthAttemptSupersededError();
+        }
+        const state = this.owners.intentState(intent);
+        if (state === 'current') {
+          return null;
+        }
+        return state === 'superseded'
+          ? new AuthAttemptSupersededError()
+          : new UnsupportedBrowserError();
       };
 
       void this.locked(async () => {
+        const claimed = claim();
+        const intent = claimed instanceof Promise ? await claimed : claimed;
         if (!this.owns(id)) {
           // Cancelled while waiting for the lock: the credentials or the code are never sent.
           return fail(new AuthAttemptSupersededError());
         }
-        if (spec.clearSession) {
-          this.session.clear();
+        if (typeof intent !== 'string') {
+          progress.settled = true;
+          return fail(intent);
         }
-        const refusal = spec.precheck?.(this.xsrf.getToken());
+        const refusal = spec.precheck?.(this.xsrf.getToken(), intent) ?? stale(intent);
         if (refusal) {
           progress.settled = true;
           return fail(refusal);
+        }
+        if (spec.clearSession) {
+          this.session.clear();
         }
         let response: HttpResponse<unknown>;
         try {
@@ -617,15 +764,19 @@ export class AuthService {
           return fail(error);
         }
         const cleanup = this.cleanupFor(response);
-        if (!this.owns(id)) {
+        const obsolete = stale(intent);
+        if (obsolete) {
           // Stale: the body is dropped; the session it names is ended.
-          return fail(new AuthAttemptSupersededError(), cleanup);
+          progress.settled = true;
+          return fail(obsolete, cleanup);
         }
         let value: R;
         try {
           const classified = classifyAuthResponse(response.status, response.body, spec.operation);
+          // Not settled until applied: a caller that stops listening meanwhile still cancels.
+          const applied = apply(classified, this.xsrf.getToken(), intent);
+          value = applied instanceof Promise ? await applied : applied;
           progress.settled = true;
-          value = apply(classified, this.xsrf.getToken());
         } catch (error: unknown) {
           progress.settled = true;
           return fail(error, cleanup);
@@ -644,31 +795,91 @@ export class AuthService {
   }
 
   /** Ends the session an unused 200 opened, if the response says which one that is. */
-  private cleanupFor(response: HttpResponse<unknown>): (() => Promise<boolean>) | undefined {
+  private cleanupFor(response: HttpResponse<unknown>): (() => void) | undefined {
     const sessionId = (response.body as { sessionId?: unknown } | null)?.sessionId;
     return response.status === 200 && isSessionId(sessionId)
-      ? () => this.endSession(sessionId)
+      ? () => void this.logouts.end(sessionId)
       : undefined;
   }
 
   /**
-   * Takes ownership of a session this page just opened. The sweep's confirmations are applied first;
-   * an id it does not list is unknown, not ended, whatever `sweepComplete` says.
+   * Records this sign-in's intention, in turn with other tabs' ownership changes. The lock is asked
+   * for now; the returned function gives the id, or the reason the attempt no longer stands. An
+   * attempt that a logout has already overtaken records nothing, so it supersedes nobody. `check`
+   * runs before the intention is recorded, `claimed` right after.
    */
-  private adopt(response: SignInResponse): void {
-    for (const revoked of response.revokedSessionIds) {
-      this.owners.confirmLogout(revoked);
-    }
-    if (!this.owners.adopt(response.sessionId, response.user)) {
-      throw new UnsupportedBrowserError(); // storage failed: the session is not used
-    }
-    this.session.start(
-      response.accessToken,
-      response.expiresIn,
-      response.user,
-      Date.now(),
-      response.sessionId,
-    );
+  private claimIntent(
+    id: number,
+    generation: string | null,
+    check: () => Error | null = () => null,
+    claimed: (intent: string) => void = () => undefined,
+  ): () => Soon<string | Error> {
+    let result: string | Error | undefined;
+    const done = this.owners.exclusively(() => {
+      const claim = (): string | Error => {
+        if (!this.owns(id) || this.owners.logoutGeneration() !== generation) {
+          return new AuthAttemptSupersededError();
+        }
+        const refusal = check();
+        if (refusal) {
+          return refusal;
+        }
+        const intent = this.owners.beginIntent();
+        if (intent === null) {
+          return new UnsupportedBrowserError();
+        }
+        claimed(intent);
+        return intent;
+      };
+      return (result = claim());
+    });
+    return () => result ?? done;
+  }
+
+  /**
+   * Takes ownership of a session this page just opened, while its intention and logout generation
+   * still stand, and only then authenticates this tab. Then the sweep's confirmations are applied; an
+   * id it does not list is unknown, not ended, whatever `sweepComplete` says.
+   */
+  private adopt(
+    response: SignInResponse,
+    id: number,
+    intent: string,
+    generation: string | null,
+  ): Soon<void> {
+    let adopted = false;
+    const done = this.owners.exclusively(() => {
+      if (!this.owns(id)) {
+        throw new AuthAttemptSupersededError();
+      }
+      const result = this.owners.adopt(response.sessionId, response.user, intent, generation);
+      if (result === 'superseded') {
+        // A late response resolves no other session's intention (ADR-0038 section 7).
+        throw new AuthAttemptSupersededError();
+      }
+      for (const revoked of response.revokedSessionIds) {
+        this.owners.confirmLogout(revoked);
+      }
+      if (result === 'failed') {
+        throw new UnsupportedBrowserError(); // storage failed: the session is not used
+      }
+      // Immediately before using the token: a logout takes no lock.
+      if (
+        this.owners.read()?.sessionId !== response.sessionId ||
+        this.owners.logoutGeneration() !== generation
+      ) {
+        throw new AuthAttemptSupersededError();
+      }
+      this.session.start(
+        response.accessToken,
+        response.expiresIn,
+        response.user,
+        Date.now(),
+        response.sessionId,
+      );
+      adopted = true;
+    });
+    return adopted ? undefined : done;
   }
 
   private csrfToken(): string {
@@ -676,8 +887,13 @@ export class AuthService {
   }
 }
 
-/** The one refusal after which an idempotent logout may be sent again (ADR-0038 section 5). */
-function isCsrfRejection(error: HttpErrorResponse): boolean {
-  // The generated logout reads its answer as text, so a problem body arrives unparsed.
-  return error.status === 403 && String(JSON.stringify(error.error)).includes('CSRF_REJECTED');
+/**
+ * A refresh never raises privileges: ADMIN only for a session recorded and still held as ADMIN. A
+ * demotion (ADMIN to CUSTOMER, finding F-2) is accepted.
+ */
+function keepsRole(owner: SessionOwner, current: User | null, next: User): boolean {
+  if (next.role === 'ADMIN') {
+    return owner.role === 'ADMIN' && (current === null || current.role === 'ADMIN');
+  }
+  return next.role === 'CUSTOMER';
 }

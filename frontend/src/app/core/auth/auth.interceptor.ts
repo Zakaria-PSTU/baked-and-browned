@@ -35,6 +35,10 @@ const PUBLIC_AUTH = /\/auth\/(login|register|refresh|logout|csrf|mfa\/verify)$/;
  */
 export const authInterceptor: HttpInterceptorFn = (req, next) => {
   const rootUrl = inject(ApiConfiguration).rootUrl;
+  if (req.url === rootUrl + '/auth/logout') {
+    // Lets the browser finish a logout if the page goes away. It does not guarantee delivery.
+    return next(req.clone({ keepalive: true }));
+  }
   if (!req.url.startsWith(rootUrl + '/') || PUBLIC_AUTH.test(req.url)) {
     return next(req);
   }
