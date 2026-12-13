@@ -9,6 +9,11 @@ export interface AuthResponse {
    * Seconds the access token really lives (an administrator's is at most 900 and never past the end of the session)
    */
   expiresIn: number;
+
+  /**
+   * The session (refresh family), unchanged by rotation. Not a secret; send it as X-Session-Id.
+   */
+  sessionId: string;
   tokenType: 'Bearer';
   user: User;
 }

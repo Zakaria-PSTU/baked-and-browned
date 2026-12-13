@@ -8,14 +8,21 @@ import {
   Validators,
 } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
+import { UnsupportedBrowserError } from '../../core/auth/auth-attempt';
 import { AuthService } from '../../core/auth/auth.service';
+import { webLocksAvailable } from '../../core/auth/cross-tab-lock';
 import { checkoutReturnUrl } from '../../core/auth/safe-return-url';
+import { SessionOwnerStore } from '../../core/auth/session-owner';
 import { userMessage } from '../../core/http/problem';
 import { BD_MOBILE_PATTERN, normalizeBdMobile } from './phone';
 
 /** Contract `RegisterRequest` limits; the server validates them again. */
 export const PASSWORD_MIN = 12;
 export const PASSWORD_MAX = 128;
+
+/** ADR-0038 section 11. No browser is named: none has been verified yet. */
+const UNSUPPORTED_BROWSER =
+  'Secure sign-in requires browser features that are currently unavailable. Please use a supported, up-to-date browser with site storage enabled. You can still browse our menu without signing in.';
 
 function bdMobile(control: AbstractControl<string>): ValidationErrors | null {
   return control.value && !BD_MOBILE_PATTERN.test(normalizeBdMobile(control.value))
@@ -37,6 +44,7 @@ function passwordsMatch(group: AbstractControl): ValidationErrors | null {
 })
 export class RegisterPage {
   private readonly auth = inject(AuthService);
+  private readonly owners = inject(SessionOwnerStore);
   private readonly router = inject(Router);
 
   /** `?returnUrl=` (bound by the router); only checkout is followed. */
@@ -92,6 +100,11 @@ export class RegisterPage {
       this.form.markAllAsTouched();
       return;
     }
+    // Asked here as well as by the service, so that a later refusal is known to follow a creation.
+    if (!webLocksAvailable() || !this.owners.isAvailable()) {
+      this.error.set(UNSUPPORTED_BROWSER);
+      return;
+    }
     const value = this.form.getRawValue();
     this.submitting.set(true);
     this.error.set(null);
@@ -106,7 +119,11 @@ export class RegisterPage {
         next: () =>
           void this.router.navigateByUrl(checkoutReturnUrl(this.returnUrl()) ?? '/account'),
         error: (err: unknown) => {
-          this.error.set(userMessage(err, 'Could not create your account. Please try again.'));
+          this.error.set(
+            err instanceof UnsupportedBrowserError
+              ? `Your account was created, but you are not signed in. ${UNSUPPORTED_BROWSER}`
+              : userMessage(err, 'Could not create your account. Please try again.'),
+          );
           this.submitting.set(false);
         },
       });

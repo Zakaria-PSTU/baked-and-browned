@@ -77,5 +77,6 @@ export type { RefundCompletionRequest } from './models/refund-completion-request
 export type { RefundDecisionRequest } from './models/refund-decision-request';
 export type { RefundStatus } from './models/refund-status';
 export type { RegisterRequest } from './models/register-request';
+export type { SignInResponse } from './models/sign-in-response';
 export type { User } from './models/user';
 export type { Uuid } from './models/uuid';

@@ -7,6 +7,8 @@ export type { Login$Params as Login$Params } from './fn/auth/login';
 export { login as login } from './fn/auth/login';
 export type { VerifyMfa$Params as VerifyMfa$Params } from './fn/auth/verify-mfa';
 export { verifyMfa as verifyMfa } from './fn/auth/verify-mfa';
+export type { IssueCsrfToken$Params as IssueCsrfToken$Params } from './fn/auth/issue-csrf-token';
+export { issueCsrfToken as issueCsrfToken } from './fn/auth/issue-csrf-token';
 export type { Refresh$Params as Refresh$Params } from './fn/auth/refresh';
 export { refresh as refresh } from './fn/auth/refresh';
 export type { Logout$Params as Logout$Params } from './fn/auth/logout';

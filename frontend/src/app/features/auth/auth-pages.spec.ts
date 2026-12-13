@@ -5,6 +5,7 @@ import { Router, provideRouter } from '@angular/router';
 import type { MockInstance } from 'vitest';
 import { AuthService } from '../../core/auth/auth.service';
 import { AuthSession } from '../../core/auth/auth-session';
+import { SID, installLocks } from '../../core/auth/refresh-transport.testing';
 import { CartStore } from '../cart/cart-store';
 import { LoginPage } from './login-page';
 import { RegisterPage } from './register-page';
@@ -12,7 +13,16 @@ import { RegisterPage } from './register-page';
 const user = { id: 'u1', fullName: 'Nusrat', phone: '+8801712345678', role: 'CUSTOMER' as const };
 // The real timer, captured before any test fakes the global one.
 const realSetTimeout = globalThis.setTimeout;
-const authResponse = { accessToken: 't1', tokenType: 'Bearer', expiresIn: 900, user };
+/** A SignInResponse (contract 1.13.0). */
+const authResponse = {
+  accessToken: 't1',
+  tokenType: 'Bearer',
+  expiresIn: 900,
+  user,
+  sessionId: SID,
+  revokedSessionIds: [] as string[],
+  sweepComplete: true,
+};
 
 function setValue(root: HTMLElement, id: string, value: string): void {
   const input = root.querySelector<HTMLInputElement>(`#${id}`);
@@ -33,11 +43,13 @@ describe('auth pages', () => {
   let navigateByUrl: MockInstance<Router['navigateByUrl']>;
   /** The readable XSRF cookie; a test changes it to model another tab writing the cookie jar. */
   let csrf: string | null;
+  /** jsdom has no Web Locks. A test of their absence uninstalls this stand-in. */
+  let locks: ReturnType<typeof installLocks>;
 
   beforeEach(() => {
     csrf = null;
-    // Storage isolation: an earlier test's unresolved authentication marker (R2-F02: a 5xx sign-in is
-    // ambiguous) must not make a later sign-in queue behind it. Cleared before every test.
+    locks = installLocks();
+    // Storage isolation: no owner record or logout intention carries over between tests.
     localStorage.clear();
     sessionStorage.clear();
     TestBed.configureTestingModule({
@@ -52,7 +64,17 @@ describe('auth pages', () => {
     navigateByUrl = vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
   });
 
+  /** The one cleanup logout of a response nobody used: it names that response's session. */
+  function confirmCleanup(): void {
+    const logout = http.expectOne('/api/v1/auth/logout');
+    expect(logout.request.headers.get('X-Session-Id')).toBe(SID);
+    expect(logout.request.headers.get('X-CSRF-Token')).toBe(csrf);
+    logout.flush(null, { status: 204, statusText: 'No Content' });
+  }
+
   afterEach(() => {
+    vi.restoreAllMocks();
+    locks.uninstall();
     http.verify();
     localStorage.clear();
     sessionStorage.clear();
@@ -508,10 +530,7 @@ describe('auth pages', () => {
           req.error(new ProgressEvent('error'));
         }
         await settle();
-        for (const logout of http.match(LOGOUT)) {
-          logout.flush(null, { status: 204, statusText: 'No Content' });
-        }
-        await settle();
+        http.expectNone(LOGOUT); // an unanswered or failed verification names no session
         await render(fixture);
 
         expect(alertText(root)).toContain('could not confirm whether verification completed');
@@ -684,11 +703,10 @@ describe('auth pages', () => {
       await enter(fixture, root, '123456');
       const req = http.expectOne(VERIFY);
       fixture.destroy();
+      csrf = 'csrf-from-response'; // a 200 sets the cookie
       req.flush(adminSession);
       await settle();
-      for (const logout of http.match(LOGOUT)) {
-        logout.flush(null, { status: 204, statusText: 'No Content' });
-      }
+      confirmCleanup();
       await settle();
 
       expect(session().isAuthenticated()).toBe(false);
@@ -722,12 +740,15 @@ describe('auth pages', () => {
       submit(root);
       stale.flush(adminSession); // the old answer arrives while the new sign-in waits
       await settle();
-      for (let i = 0; i < 3; i++) {
-        for (const logout of http.match(LOGOUT)) {
-          logout.flush(null, { status: 204, statusText: 'No Content' });
-        }
-        await settle();
-      }
+      // This browser has no CSRF cookie, so the cleanup asks the server for one first.
+      const bootstrap = http.expectOne('/api/v1/auth/csrf');
+      http.expectNone(LOGOUT);
+      http.expectNone(LOGIN);
+      csrf = 'csrf-from-server';
+      bootstrap.flush(null, { status: 204, statusText: 'No Content' });
+      await settle();
+      confirmCleanup();
+      await settle();
       http.expectOne(LOGIN).flush(challengeBody(), accepted);
       await settle();
       await render(fixture);
@@ -749,8 +770,10 @@ describe('auth pages', () => {
       const req = http.expectOne('/api/v1/auth/login');
 
       fixture.destroy();
+      csrf = 'csrf-from-response'; // a 200 sets the cookie
       req.flush(authResponse);
       await new Promise((resolve) => setTimeout(resolve));
+      confirmCleanup();
 
       expect(TestBed.inject(AuthSession).isAuthenticated()).toBe(false);
       expect(navigateByUrl).not.toHaveBeenCalled();
@@ -934,5 +957,115 @@ describe('auth pages', () => {
         'An account with this phone number or email already exists.',
       );
     });
+  });
+
+  describe('unsupported browser (ADR-0038 section 11)', () => {
+    const EXPLANATION = 'Secure sign-in requires browser features that are currently unavailable.';
+    const LOGIN = '/api/v1/auth/login';
+    const alert = (root: HTMLElement) => root.querySelector('[role="alert"]')?.textContent ?? '';
+
+    const missing = {
+      'Web Locks': () => locks.uninstall(),
+      'working storage': () =>
+        void vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+          throw new DOMException('blocked', 'SecurityError');
+        }),
+    };
+    const capabilities = Object.keys(missing) as (keyof typeof missing)[];
+
+    function fillLogin(root: HTMLElement): void {
+      setValue(root, 'identifier', 'nusrat@example.com');
+      setValue(root, 'password', 'correct horse battery');
+    }
+
+    async function filledRegistration() {
+      const fixture = TestBed.createComponent(RegisterPage);
+      await fixture.whenStable();
+      const root = fixture.nativeElement as HTMLElement;
+      setValue(root, 'fullName', 'Nusrat Jahan');
+      setValue(root, 'phone', '01712345678');
+      setValue(root, 'password', 'correct horse battery');
+      setValue(root, 'confirmPassword', 'correct horse battery');
+      return { fixture, root };
+    }
+
+    it.each(capabilities)('log in without %s explains it and sends nothing', async (capability) => {
+      missing[capability]();
+      const fixture = TestBed.createComponent(LoginPage);
+      await fixture.whenStable();
+      const root = fixture.nativeElement as HTMLElement;
+      fillLogin(root);
+      submit(root);
+      await fixture.whenStable();
+
+      expect(alert(root)).toContain(EXPLANATION);
+      expect(alert(root)).toContain('You can still browse our menu without signing in.');
+      expect(alert(root)).not.toContain('Could not log in');
+      expect(root.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(false);
+      http.expectNone(LOGIN);
+      expect(navigateByUrl).not.toHaveBeenCalled();
+    });
+
+    it.each(capabilities)(
+      'losing %s on the code step explains it, not a rejected code, and sends no code',
+      async (capability) => {
+        const fixture = TestBed.createComponent(LoginPage);
+        await fixture.whenStable();
+        const root = fixture.nativeElement as HTMLElement;
+        fillLogin(root);
+        submit(root);
+        http
+          .expectOne(LOGIN)
+          .flush(
+            { mfaRequired: true, challengeToken: 'challenge-secret', expiresIn: 300 },
+            { status: 202, statusText: 'Accepted' },
+          );
+        await fixture.whenStable();
+
+        missing[capability]();
+        setValue(root, 'code', '123456');
+        submit(root);
+        await fixture.whenStable();
+
+        expect(alert(root)).toContain(EXPLANATION);
+        expect(alert(root)).not.toContain('not accepted');
+        expect(root.querySelector('#password')).not.toBeNull();
+        expect(TestBed.inject(AuthService).mfaChallengeExpiresAt()).toBeNull();
+        http.expectNone('/api/v1/auth/mfa/verify');
+      },
+    );
+
+    it.each(capabilities)(
+      'registering without %s explains it and creates no account',
+      async (capability) => {
+        const { fixture, root } = await filledRegistration();
+        missing[capability]();
+        submit(root);
+        await fixture.whenStable();
+
+        expect(alert(root)).toContain(EXPLANATION);
+        expect(alert(root)).not.toContain('account was created');
+        http.expectNone('/api/v1/auth/register');
+        http.expectNone(LOGIN);
+      },
+    );
+
+    it.each(capabilities)(
+      'losing %s after the account is created says so, and sends no credentials',
+      async (capability) => {
+        const { fixture, root } = await filledRegistration();
+        submit(root);
+        const req = http.expectOne('/api/v1/auth/register');
+        missing[capability]();
+        req.flush(user, { status: 201, statusText: 'Created' });
+        await fixture.whenStable();
+
+        expect(alert(root)).toContain('Your account was created, but you are not signed in.');
+        expect(alert(root)).toContain(EXPLANATION);
+        expect(alert(root)).not.toContain('Could not create your account');
+        http.expectNone(LOGIN);
+        expect(navigateByUrl).not.toHaveBeenCalled();
+      },
+    );
   });
 });

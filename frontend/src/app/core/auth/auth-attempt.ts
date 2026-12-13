@@ -1,4 +1,5 @@
-import type { AuthResponse, MfaChallengeResponse } from '../api/generated/models';
+import type { MfaChallengeResponse, SignInResponse } from '../api/generated/models';
+import { isSessionId } from './session-owner';
 
 /**
  * What a completed `POST /auth/login` means for the caller (ADR-0037 D4, 8C.1).
@@ -12,7 +13,7 @@ export type LoginOutcome =
 
 /** The server's answer to login/verify, after the HTTP status has been checked against the body. */
 export type ClassifiedAuthResponse =
-  | { readonly kind: 'session'; readonly response: AuthResponse }
+  | { readonly kind: 'session'; readonly response: SignInResponse }
   | { readonly kind: 'challenge'; readonly challenge: MfaChallengeResponse };
 
 /**
@@ -64,13 +65,23 @@ export class MfaChallengeObsoleteError extends Error {
 }
 
 /**
- * The previous cookie-backed session could not be ended before new credentials were sent
- * (ADR-0037 D4). Nothing was sent: sign-in fails closed.
+ * The browser lacks what session coordination needs (Web Locks and working storage, ADR-0038
+ * section 11). Nothing was sent. A client-side requirement, not server authorization.
  */
-export class PriorSessionNotEndedError extends Error {
+export class UnsupportedBrowserError extends Error {
   constructor() {
-    super('The previous session could not be ended, so no new sign-in was attempted.');
-    this.name = 'PriorSessionNotEndedError';
+    super(
+      'This browser cannot keep you signed in safely. Update it, or allow site storage, then try again.',
+    );
+    this.name = 'UnsupportedBrowserError';
+  }
+}
+
+/** No CSRF cookie and the server's bootstrap did not supply one. The protected request was not sent. */
+export class CsrfUnavailableError extends Error {
+  constructor() {
+    super('The security check could not be prepared. Try again shortly.');
+    this.name = 'CsrfUnavailableError';
   }
 }
 
@@ -120,8 +131,11 @@ function isUser(value: unknown): boolean {
   );
 }
 
-/** A well-formed AuthResponse whose user has exactly the role this operation may produce. */
-function isSessionFor(body: unknown, role: 'CUSTOMER' | 'ADMIN'): body is AuthResponse {
+/** At most ten candidates are swept per sign-in (ADR-0038 section 6). */
+const MAX_REVOKED_SESSIONS = 10;
+
+/** A well-formed SignInResponse whose user has exactly the role this operation may produce. */
+function isSessionFor(body: unknown, role: 'CUSTOMER' | 'ADMIN'): body is SignInResponse {
   return (
     isRecord(body) &&
     isNonEmptyString(body['accessToken']) &&
@@ -129,6 +143,11 @@ function isSessionFor(body: unknown, role: 'CUSTOMER' | 'ADMIN'): body is AuthRe
     isPositiveFinite(body['expiresIn']) &&
     isUser(body['user']) &&
     (body['user'] as { role: string }).role === role &&
+    isSessionId(body['sessionId']) &&
+    Array.isArray(body['revokedSessionIds']) &&
+    body['revokedSessionIds'].length <= MAX_REVOKED_SESSIONS &&
+    body['revokedSessionIds'].every(isSessionId) &&
+    typeof body['sweepComplete'] === 'boolean' &&
     !('mfaRequired' in body)
   );
 }

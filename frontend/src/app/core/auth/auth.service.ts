@@ -18,27 +18,35 @@ import {
   throwError,
 } from 'rxjs';
 import { ApiConfiguration } from '../api/generated/api-configuration';
-import { getCurrentUser, login, logout, register, verifyMfa } from '../api/generated/functions';
-import type { AuthResponse, RegisterRequest } from '../api/generated/models';
+import {
+  getCurrentUser,
+  issueCsrfToken,
+  login,
+  logout,
+  register,
+  verifyMfa,
+} from '../api/generated/functions';
+import type { RegisterRequest, SignInResponse } from '../api/generated/models';
 import {
   AuthAttemptSupersededError,
   AuthOperation,
   AuthStateConflictError,
   ClassifiedAuthResponse,
+  CsrfUnavailableError,
   LoginOutcome,
   MfaChallengeExpiredError,
   MfaChallengeObsoleteError,
   MfaVerificationInProgressError,
   NoPendingMfaChallengeError,
-  PriorSessionNotEndedError,
   UnexpectedAuthResponseError,
+  UnsupportedBrowserError,
   classifyAuthResponse,
 } from './auth-attempt';
 import { AuthSession, SessionUser } from './auth-session';
-import { TabMutex, withCrossTabLock } from './cross-tab-lock';
+import { webLocksAvailable, withCrossTabLock } from './cross-tab-lock';
 import { RefreshRecovery } from './refresh-recovery';
 import { REFRESH_TRANSPORT } from './refresh-transport';
-import { UncertainSessionMarker, decideRecovery } from './uncertain-session-marker';
+import { SessionOwnerStore, isSessionId } from './session-owner';
 
 /** Web Lock name serializing refreshes across tabs (see {@link withCrossTabLock}). */
 export const REFRESH_LOCK = 'bb-auth-refresh';
@@ -53,23 +61,9 @@ interface PendingChallenge {
    * a different value later means another writer has changed the jar since (8C.1 R2, F03).
    */
   readonly jarXsrf: string | null;
+  /** The ownership epoch then: a later one means a sign-in or logout happened since (ADR-0038). */
+  readonly epoch: number;
 }
-
-/**
- * R2-F02: the one classification of a failed authentication request. An HTTP answer **below 500**
- * (4xx refusals, including 401, 403, CSRF rejection and 429) is a definitive application answer:
- * the server refused before it wrote cookies or created or revoked anything. Everything else is
- * **ambiguous**: no answer at all (status 0), and every 5xx (500–599). A 5xx can come from the
- * application after a commit or from a proxy, and nothing in the browser proves that no cookie
- * was stored with it, so it is reconciled like a lost answer ({@link AuthService} `settle`).
- * Only the *classification* is shared; `MFA_UNAVAILABLE` (503) and other codes get no exception.
- */
-function isDefinitiveAnswer(error: unknown): boolean {
-  return error instanceof HttpErrorResponse && error.status > 0 && error.status < 500;
-}
-
-/** What {@link AuthService} did with an unresolved uncertain-session record. */
-type Settlement = 'clean' | 'ended' | 'failed';
 
 /** Statuses after which a challenge may still be answerable: nothing was spent or it may be retried. */
 const RETAINS_CHALLENGE = new Set([401, 422, 429, 503]);
@@ -79,8 +73,13 @@ const RETAINS_CHALLENGE = new Set([401, 422, 429, 503]);
  *
  * Refresh tokens rotate on every use and a reused one ends the session server-side, so
  * {@link refresh} is single-flight within the tab (concurrent callers share one request) and
- * serialized across tabs with a Web Lock where the browser has them (within the tab only, where it
- * does not; see {@link withCrossTabLock} for what that leaves open).
+ * serialized across tabs with a Web Lock.
+ *
+ * ADR-0038 (CP3-R1b.3a): each session has its own refresh cookie, so every refresh and logout names
+ * its `sessionId`, chosen **before** any wait and never replaced by a newer one. The only session
+ * this page restores is the recorded owner ({@link SessionOwnerStore}); a session no page adopted is
+ * never refreshed and is swept by the next sign-in. Without Web Locks and working storage nothing
+ * signs in or restores.
  *
  * QA-01 (ADR-0023 rev 4): the refresh is sent with `keepalive` ({@link REFRESH_TRANSPORT}), so a
  * navigation, reload or tab close no longer drops the rotated cookie, and the next page waits
@@ -94,13 +93,14 @@ export class AuthService {
   private readonly xsrf = inject(HttpXsrfTokenExtractor);
   private readonly transport = inject(REFRESH_TRANSPORT);
   private readonly recovery = inject(RefreshRecovery);
-  private readonly marker = inject(UncertainSessionMarker);
-  /** Serializes the cookie writers within this tab where Web Locks are unavailable (F04). */
-  private readonly tabMutex = new TabMutex();
+  private readonly owners = inject(SessionOwnerStore);
+  /** Epoch ms before which the CSRF bootstrap is not asked again (its `Retry-After`). */
+  private csrfRetryAt = 0;
   /** Logins and verifications queued, waiting for the lock or in flight (see {@link attempt}). */
   private activeAttempts = 0;
 
   private inFlightRefresh: Observable<string> | null = null;
+  private inFlightTarget: string | null = null;
 
   /**
    * ADR-0037 8C.1. The challenge an administrator's correct password earned (HTTP 202). Truly
@@ -130,14 +130,17 @@ export class AuthService {
    */
   login(identifier: string, password: string): Observable<LoginOutcome> {
     return defer(() => {
+      if (!this.supported()) {
+        return throwError(() => new UnsupportedBrowserError());
+      }
       const id = this.begin();
       return this.attempt(
         id,
         () => login(this.http, this.rootUrl, { body: { identifier, password } }),
-        { operation: 'login', endPriorSession: true },
+        { operation: 'login', clearSession: true },
         (classified, landed): LoginOutcome => {
           if (classified.kind === 'session') {
-            this.start(classified.response);
+            this.adopt(classified.response);
             return { kind: 'signed-in' };
           }
           if (this.session.isAuthenticated()) {
@@ -149,6 +152,7 @@ export class AuthService {
             token: challengeToken,
             expiresAt: Date.now() + expiresIn * 1000,
             jarXsrf: landed,
+            epoch: this.owners.epoch(),
           });
           return { kind: 'mfa-required', expiresInSeconds: expiresIn };
         },
@@ -164,6 +168,9 @@ export class AuthService {
    */
   verifyMfa(code: string): Observable<void> {
     return defer(() => {
+      if (!this.supported()) {
+        return throwError(() => new UnsupportedBrowserError());
+      }
       const pending = this.#pending();
       if (!pending) {
         return throwError(() => new NoPendingMfaChallengeError());
@@ -182,7 +189,7 @@ export class AuthService {
         () => verifyMfa(this.http, this.rootUrl, { body: { challengeToken: pending.token, code } }),
         {
           operation: 'verify',
-          endPriorSession: false,
+          clearSession: false,
           // Rechecked under the lock, right before sending: a proof queued behind another
           // writer must not go out after its challenge ran out, another session appeared, or the
           // shared cookie state moved on since the challenge was issued (F03, best effort).
@@ -196,7 +203,7 @@ export class AuthService {
             if (
               this.#pending() !== pending ||
               xsrfBefore !== pending.jarXsrf ||
-              this.marker.isSet()
+              this.owners.epoch() !== pending.epoch
             ) {
               return new MfaChallengeObsoleteError();
             }
@@ -206,7 +213,7 @@ export class AuthService {
         (classified) => {
           this.#pending.set(null);
           if (classified.kind === 'session') {
-            this.start(classified.response);
+            this.adopt(classified.response);
           }
         },
       ).pipe(
@@ -237,57 +244,83 @@ export class AuthService {
    * a challenge here is a contract violation, so it is dropped and reported.
    */
   register(request: RegisterRequest): Observable<void> {
-    return register(this.http, this.rootUrl, { body: request }).pipe(
-      switchMap(() => this.login(request.phone, request.password)),
-      map((outcome) => {
-        if (outcome.kind !== 'signed-in') {
-          this.invalidate();
-          throw new UnexpectedAuthResponseError(202);
-        }
-      }),
-    );
+    return defer(() => {
+      // Refused before the account is created: registering ends in a sign-in that would be refused.
+      if (!this.supported()) {
+        return throwError(() => new UnsupportedBrowserError());
+      }
+      return register(this.http, this.rootUrl, { body: request }).pipe(
+        switchMap(() => this.login(request.phone, request.password)),
+        map((outcome) => {
+          if (outcome.kind !== 'signed-in') {
+            this.invalidate();
+            throw new UnexpectedAuthResponseError(202);
+          }
+        }),
+      );
+    });
   }
 
   /**
-   * Rotates the refresh cookie and returns the new access token. A 401/403 means the session is
-   * over (expired, revoked or reused), so the local session is cleared too.
+   * Rotates this session's refresh cookie and returns the new access token. A 401/403 means the
+   * session is over (expired, revoked or reused), so the local session is cleared too; a 401 also
+   * gives up ownership of it.
+   *
+   * The target is the signed-in session, or, when resuming, the recorded owner. It is captured here,
+   * before any wait, and a response for any other `sessionId` is dropped.
    *
    * Ownership is captured here, before waiting for the lock, and checked again once the lock is
    * held and once the response is in. A refresh that a login, verification, cancel or logout
    * overtook is obsolete: it sends nothing (or discards what it got), installs nothing, emits no
    * token, and its failure clears nothing; it ends with {@link AuthAttemptSupersededError}. It is
-   * also refused outright while a sign-in is pending or in flight, and while the cookie jar's
-   * state is uncertain ({@link UncertainSessionMarker}), so it can never adopt a session by accident.
+   * also refused outright while a sign-in is pending or in flight, and for a session that has a
+   * logout intention, so it can never adopt a session by accident.
    *
    * 8C.1 R2 (F02): a refresh also belongs to the authentication **lifecycle** that asked for it
    * ({@link AuthSession.generation}). It rotates the token only inside that lifecycle; if the session
    * was cleared or replaced meanwhile (even by a sign-in of the same account), its token is dropped
-   * and its failure clears nothing. Ownership of the *cookie jar* is a separate matter and is only
-   * as strong as the Web Lock ({@link withCrossTabLock}): without Web Locks other tabs are not
-   * serialized with this one.
+   * and its failure clears nothing.
    */
   refresh(): Observable<string> {
-    if (this.refreshSuppressed()) {
+    if (!this.supported()) {
+      return throwError(() => new UnsupportedBrowserError());
+    }
+    const startedGeneration = this.session.generation();
+    const owner = startedGeneration === null ? this.owners.read() : null;
+    const target =
+      startedGeneration === null ? (owner?.sessionId ?? null) : this.session.sessionId();
+    if (target === null || this.refreshSuppressed(target)) {
       return throwError(() => new AuthAttemptSupersededError());
     }
-    if (this.inFlightRefresh) {
+    if (this.inFlightRefresh && this.inFlightTarget === target) {
       return this.inFlightRefresh;
     }
     const startedEpoch = this.epoch;
-    const startedGeneration = this.session.generation();
+    /** Still allowed to send, or to apply, a refresh of `target`. */
+    const stillWanted = (): boolean =>
+      startedEpoch === this.epoch &&
+      !this.refreshSuppressed(target) &&
+      // Resuming: another tab may have signed in or out since the owner was read.
+      (startedGeneration !== null || this.owners.read()?.sessionId === target);
     const shared: Observable<string> = defer(() =>
       this.locked(async () => {
         // A refresh interrupted by an earlier page may still be storing its rotated cookies.
         await this.recovery.awaitInterruptedRefresh(() => this.xsrf.getToken());
         // Waiting for the lock (and the recovery) took time: re-validate before sending anything.
-        if (startedEpoch !== this.epoch || this.refreshSuppressed()) {
+        if (!stillWanted()) {
           throw new AuthAttemptSupersededError();
+        }
+        if (!this.xsrf.getToken()) {
+          await this.bootstrapCsrf();
+          if (!stillWanted()) {
+            throw new AuthAttemptSupersededError();
+          }
         }
         // The CSRF cookie is read inside the lock: another tab may just have rotated it.
         const csrfToken = this.csrfToken();
         this.recovery.markInFlight(this.xsrf.getToken());
         try {
-          const response = await this.transport(csrfToken);
+          const response = await this.transport(csrfToken, target);
           this.recovery.clearInFlight();
           return response;
         } catch (error: unknown) {
@@ -302,18 +335,28 @@ export class AuthService {
     ).pipe(
       map((response) => {
         // The browser has already applied the rotated cookies; only the body can be dropped. A
-        // refresh never changes who is signed in, so one for another account is dropped too.
+        // refresh never changes who is signed in, so one for another account or session is dropped.
         const current = this.session.user();
         if (startedEpoch !== this.epoch || (current && current.id !== response.user.id)) {
           throw new AuthAttemptSupersededError();
         }
+        if (response.sessionId !== target || (owner && owner.userId !== response.user.id)) {
+          throw new UnexpectedAuthResponseError(200);
+        }
         if (startedGeneration === null) {
-          // Resuming from the cookie: only if nobody signed in while the request was out.
-          if (this.session.isAuthenticated()) {
+          // Resuming from the cookie: only if nobody signed in or out while the request was out.
+          if (this.session.isAuthenticated() || !stillWanted()) {
             throw new AuthAttemptSupersededError();
           }
-          this.start(response);
+          this.session.start(
+            response.accessToken,
+            response.expiresIn,
+            response.user,
+            Date.now(),
+            target,
+          );
         } else if (
+          this.owners.hasLogoutIntent(target) ||
           !this.session.rotate(
             response.accessToken,
             response.expiresIn,
@@ -332,6 +375,9 @@ export class AuthService {
         }
         if (error instanceof HttpErrorResponse && (error.status === 401 || error.status === 403)) {
           this.session.clear();
+          if (error.status === 401) {
+            this.owners.release(target); // a 403 (CSRF) says nothing about the session
+          }
         }
         return throwError(() => error);
       }),
@@ -343,25 +389,17 @@ export class AuthService {
       shareReplay({ bufferSize: 1, refCount: false }),
     );
     this.inFlightRefresh = shared;
+    this.inFlightTarget = target;
     return shared;
   }
 
   /**
-   * App start: resume the session from the refresh cookie, if there might be one. The readable
-   * XSRF-TOKEN cookie is issued alongside the HttpOnly refresh cookie, so without it there is no
-   * session to resume and no request is made. Never fails: anonymous is a valid outcome.
-   *
-   * If an earlier page left an unresolved record ({@link UncertainSessionMarker}: a sign-in,
-   * verification or logout that was interrupted, or a cleanup that failed), it is settled first
-   * ({@link settle}): a record the cookie jar shows to be harmless is resolved and the normal resume
-   * follows; otherwise the session it may have left is ended if possible and the page starts
-   * anonymous. A session an unresolved record may account for is never adopted.
+   * App start: resume the recorded owner session, if there is one. Without an owner record, or in a
+   * browser that cannot coordinate tabs, no request is made. Never fails: anonymous is a valid
+   * outcome, and public pages work either way.
    */
   async restore(): Promise<void> {
-    if (this.marker.isSet() && (await this.locked(() => this.settle())) !== 'clean') {
-      return;
-    }
-    if (!this.xsrf.getToken()) {
+    if (!this.supported() || !this.owners.read()) {
       return;
     }
     try {
@@ -372,28 +410,30 @@ export class AuthService {
   }
 
   /**
-   * Signs out. The local session is cleared at once; the server session is then ended under the
-   * same lock as every other cookie writer (so it cannot interleave with a login, verification or
-   * refresh in any tab), reading the CSRF cookie only once the lock is held. The request is
-   * recorded in the uncertain-session marker before it leaves and removed only when it is known to
-   * have worked, so a reload or a failure mid-logout never lets the next page sign back in.
+   * Signs out. The local session is cleared and ownership given up at once, so this browser does not
+   * restore it. The server session named **at this moment** is then ended under the same lock as the
+   * other cookie writers, reading the CSRF cookie only once the lock is held. The intention is
+   * recorded before the request leaves and removed only by the server's confirmation (204).
+   *
+   * CP3-R1b.3b still owes: recording it before any wait, sending outside the lock, retrying, and
+   * telling the person when the server has not confirmed.
    */
   logout(): Observable<void> {
     return defer(() => {
+      const target = this.session.sessionId() ?? this.owners.read()?.sessionId ?? null;
       // Anything in flight is stale from here on: a late 200 must not bring the session back.
       this.invalidate();
       this.session.clear();
-      return from(
-        this.locked(async () => {
-          if (this.interruptedWorkPending() && (await this.settle()) !== 'clean') {
-            return; // settling already tried to end the session (or could not): never a second try
-          }
-          const csrf = this.xsrf.getToken();
-          if (csrf) {
-            await this.sendLogout(csrf, 'logout');
-          }
-        }),
-      ).pipe(map(() => undefined));
+      if (target !== null) {
+        this.owners.release(target);
+      }
+      const end = async (): Promise<void> => {
+        if (target !== null) {
+          await this.endSession(target);
+        }
+      };
+      // Ending one named session is idempotent and needs no coordination where there are no locks.
+      return from(webLocksAvailable() ? this.locked(end) : end());
     });
   }
 
@@ -439,17 +479,19 @@ export class AuthService {
   }
 
   private locked<T>(work: () => Promise<T>): Promise<T> {
-    return withCrossTabLock(REFRESH_LOCK, work, this.tabMutex);
+    return withCrossTabLock(REFRESH_LOCK, work);
   }
 
-  /** True while a sign-in is pending or in flight, or the cookie jar may hold an unowned session. */
-  private refreshSuppressed(): boolean {
-    return this.#pending() !== null || this.activeAttempts > 0 || this.marker.isSet();
+  /** What authentication needs from the browser (ADR-0038 section 11). */
+  private supported(): boolean {
+    return webLocksAvailable() && this.owners.isAvailable();
   }
 
-  /** An earlier request left a record, or an earlier refresh may still be storing its cookies. */
-  private interruptedWorkPending(): boolean {
-    return this.marker.isSet() || this.recovery.isPending();
+  /** True while a sign-in is pending or in flight, or `sessionId` is to be logged out. */
+  private refreshSuppressed(sessionId: string): boolean {
+    return (
+      this.#pending() !== null || this.activeAttempts > 0 || this.owners.hasLogoutIntent(sessionId)
+    );
   }
 
   private keepsChallenge(error: unknown): boolean {
@@ -457,76 +499,81 @@ export class AuthService {
   }
 
   /**
-   * 8C.1 R2 (F01). Settles whatever an earlier page (or a cleanup that failed) left unresolved,
-   * before anything adopts or replaces the cookie jar's session. The caller holds the lock.
-   *
-   * 1. An interrupted refresh is waited for ({@link RefreshRecovery}), so its rotated cookie lands.
-   * 2. A record whose request may still be answered is waited for, but never past the recovery
-   *    budget ({@link UncertainSessionMarker.awaitLanding}).
-   * 3. The record is then judged by the CSRF cookie alone ({@link decideRecovery}): harmless → the
-   *    record is resolved (`clean`); otherwise the session it may have left is ended with a
-   *    `POST /auth/logout` (`ended`), and if that cannot be done the record stays (`failed`).
-   *
-   * Running out of the budget is **not** a verdict that nothing will land: it only stops waiting.
-   * A cookie that has not changed by then is judged harmless, so a response that arrives later than
-   * the budget is not caught (a documented limit). A record is never resolved just because time
-   * passed while the jar still holds a cookie the record accounts for: that session is ended, or
-   * the record is left in place and the caller treats the page as anonymous.
+   * Asks the server for a CSRF cookie (`POST /auth/csrf`), for a browser that has none. It opens no
+   * session. Fails with {@link CsrfUnavailableError}, never with the HTTP error, so its status is
+   * not mistaken for an answer about a session. A 429 is not asked again before `Retry-After`.
    */
-  private async settle(): Promise<Settlement> {
-    await this.recovery.awaitInterruptedRefresh(() => this.xsrf.getToken());
-    const record = this.marker.read();
-    if (!record) {
-      return 'clean';
+  private async bootstrapCsrf(): Promise<void> {
+    if (Date.now() < this.csrfRetryAt) {
+      throw new CsrfUnavailableError();
     }
-    await this.marker.awaitLanding(record, () => this.xsrf.getToken());
-    const current = this.marker.read();
-    if (current?.id !== record.id) {
-      // Resolved by its writer meanwhile (clean), or replaced by someone else's (not ours to judge).
-      return current === null ? 'clean' : 'failed';
+    try {
+      await firstValueFrom(issueCsrfToken(this.http, this.rootUrl));
+    } catch (error: unknown) {
+      if (error instanceof HttpErrorResponse && error.status === 429) {
+        const seconds = Number(error.headers.get('Retry-After'));
+        this.csrfRetryAt = Date.now() + (seconds > 0 ? seconds : 60) * 1000;
+      }
+      throw new CsrfUnavailableError();
     }
-    const cookie = this.xsrf.getToken();
-    if (!cookie || decideRecovery(record, cookie) === 'resolve') {
-      this.marker.resolve(record.id);
-      return 'clean';
+    if (!this.xsrf.getToken()) {
+      throw new CsrfUnavailableError();
     }
-    return (await this.sendLogout(cookie, 'cleanup')) ? 'ended' : 'failed';
+  }
+
+  /**
+   * `POST /auth/logout` for exactly `sessionId`, with its intention recorded first. True only for a
+   * confirmed revocation (204); every other outcome leaves the intention in place. Retried once, and
+   * only after a 403 `CSRF_REJECTED`, which changed nothing. Never throws. Callers hold the lock.
+   */
+  private async endSession(sessionId: string): Promise<boolean> {
+    this.owners.recordLogoutIntent(sessionId);
+    const send = async (): Promise<number> => {
+      if (!this.xsrf.getToken()) {
+        await this.bootstrapCsrf();
+      }
+      const params = { 'X-CSRF-Token': this.csrfToken(), 'X-Session-Id': sessionId };
+      return (await firstValueFrom(logout(this.http, this.rootUrl, params))).status;
+    };
+    try {
+      const status = await send().catch((error: unknown) => {
+        if (error instanceof HttpErrorResponse && isCsrfRejection(error)) {
+          return send();
+        }
+        throw error;
+      });
+      if (status !== 204) {
+        return false;
+      }
+      this.owners.confirmLogout(sessionId);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /**
    * Runs one login or verification so that its response can only ever help the attempt that still
    * owns the tab, and so that its cookies cannot interleave with another writer.
    *
-   * **Two different things can go stale, and they are handled differently:**
-   * 1. *The response body* (tokens, user, challenge) is simply not applied. Discarding it is free.
-   * 2. *The browser's Set-Cookie* for that response cannot be discarded: the browser applies it
-   *    whatever the page does, and a cancelled request (XHR abort) may still have had its
-   *    headers processed. Where a session may have been created that nobody owns, it is ended
-   *    with a best-effort `POST /auth/logout` ({@link endJarSession}); if that fails, the
-   *    {@link UncertainSessionMarker} keeps any page from adopting it. A 202 sets no cookie.
-   *    Cleanup only ever ends the session whose CSRF cookie the response just left: if the cookie
-   *    has changed since, a newer writer owns the jar and is never touched.
-   *
-   * 8C.1 R2 (F01): the request itself is recorded in that marker **before it is sent** and the
-   * record is removed only when the outcome is known to be safe (see {@link settle} for what a
-   * later page does with one that is still there). So a reload, a close or a crash while the
-   * request is out leaves a record the next page acts on, instead of silently adopting or losing
-   * the session the request may have created.
+   * A response that is stale (superseded, cancelled) or refused is not applied. If it is a 200 that
+   * names its session, that session is ended precisely ({@link endSession}); no other session is
+   * touched. A response that is lost, ambiguous or unreadable names nothing: no page owns that
+   * session, so none ever restores it, and the next sign-in's sweep revokes it (ADR-0038 sections 6
+   * and 12). No earlier session is ended before the credentials leave (section 7), and nothing is
+   * retried.
    *
    * The request runs under {@link REFRESH_LOCK}, the lock refreshes and logout use, so the cookie
-   * jar changes one request at a time across every browser tab where Web Locks exist, and within
-   * this tab where they do not. **Without Web Locks other tabs are not coordinated:** a sibling's
-   * live request can look interrupted and be cleaned up, and the F03 recheck of a pending challenge
-   * is best effort. A request that never completes holds the lock. A cancel that arrives while
-   * waiting for the lock means nothing is ever sent.
+   * jar changes one request at a time across every browser tab. A request that never completes holds
+   * the lock. A cancel that arrives while waiting for the lock means nothing is ever sent.
    */
   private attempt<R>(
     id: number,
     send: () => Observable<HttpResponse<unknown>>,
     spec: {
       readonly operation: AuthOperation;
-      /** Login only: end any previous cookie-backed session before the credentials leave (D4). */
-      readonly endPriorSession: boolean;
+      /** Login only: drop this tab's in-memory session before the credentials leave. */
+      readonly clearSession: boolean;
       /**
        * Checked under the lock, right before sending, with the CSRF cookie then in the jar; a
        * returned error stops the attempt.
@@ -551,65 +598,38 @@ export class AuthService {
           // Cancelled while waiting for the lock: the credentials or the code are never sent.
           return fail(new AuthAttemptSupersededError());
         }
-        if (spec.endPriorSession) {
-          const csrf = this.xsrf.getToken();
-          if (csrf || this.interruptedWorkPending()) {
-            const ended = await this.endPriorSession(csrf);
-            if (!this.owns(id)) {
-              return fail(new AuthAttemptSupersededError());
-            }
-            if (!ended) {
-              progress.settled = true;
-              return fail(new PriorSessionNotEndedError());
-            }
-          } else {
-            // No readable XSRF cookie and nothing unresolved: nothing can be ended or refreshed
-            // from a page. (No await, so an ordinary first sign-in sends without a delay.)
-            this.session.clear();
-          }
+        if (spec.clearSession) {
+          this.session.clear();
         }
-        const xsrfBefore = this.xsrf.getToken();
-        const refusal = spec.precheck?.(xsrfBefore);
+        const refusal = spec.precheck?.(this.xsrf.getToken());
         if (refusal) {
           progress.settled = true;
           return fail(refusal);
         }
-        // Recorded before the request leaves; removed only once its outcome is known to be safe.
-        const ticket = this.marker.begin(spec.operation, xsrfBefore);
         let response: HttpResponse<unknown>;
         try {
           response = await firstValueFrom(send());
         } catch (error: unknown) {
-          const cleanup = this.cleanupAfterError(error, xsrfBefore, ticket);
           if (!this.owns(id)) {
-            return fail(new AuthAttemptSupersededError(), cleanup);
+            return fail(new AuthAttemptSupersededError());
           }
           progress.settled = true;
-          return fail(error, cleanup);
+          return fail(error);
         }
-        const landed = this.xsrf.getToken();
-        const cleanup = () =>
-          this.cleanupAfterResponse(response.status, landed, xsrfBefore, ticket);
+        const cleanup = this.cleanupFor(response);
         if (!this.owns(id)) {
-          // Stale: the body is dropped; its cookies are dealt with by the cleanup.
+          // Stale: the body is dropped; the session it names is ended.
           return fail(new AuthAttemptSupersededError(), cleanup);
         }
-        let classified: ClassifiedAuthResponse;
+        let value: R;
         try {
-          classified = classifyAuthResponse(response.status, response.body, spec.operation);
+          const classified = classifyAuthResponse(response.status, response.body, spec.operation);
+          progress.settled = true;
+          value = apply(classified, this.xsrf.getToken());
         } catch (error: unknown) {
           progress.settled = true;
           return fail(error, cleanup);
         }
-        progress.settled = true;
-        let value: R;
-        try {
-          value = apply(classified, landed);
-        } catch (error: unknown) {
-          return fail(error, cleanup);
-        }
-        // Accepted and owned (a session now held by this page, or a challenge, which sets no cookie).
-        this.marker.resolve(ticket);
         subscriber.next(value);
         subscriber.complete();
       }).catch((error: unknown) => subscriber.error(error));
@@ -623,143 +643,41 @@ export class AuthService {
     });
   }
 
-  /**
-   * What an unusable response leaves in the cookie jar. A 200 always set cookies (contract); any
-   * other status only if the CSRF cookie visibly changed. Resolves `ticket` once the jar is known
-   * to hold nothing unowned.
-   */
-  private cleanupAfterResponse(
-    status: number,
-    landed: string | null,
-    xsrfBefore: string | null,
-    ticket: string,
-  ): Promise<boolean> {
-    return status === 200
-      ? this.endJarSession(landed, ticket)
-      : this.endIfCookiesChanged(xsrfBefore, ticket);
+  /** Ends the session an unused 200 opened, if the response says which one that is. */
+  private cleanupFor(response: HttpResponse<unknown>): (() => Promise<boolean>) | undefined {
+    const sessionId = (response.body as { sessionId?: unknown } | null)?.sessionId;
+    return response.status === 200 && isSessionId(sessionId)
+      ? () => this.endSession(sessionId)
+      : undefined;
   }
 
   /**
-   * A request that ended in an error. A definite HTTP refusal (below 500, see
-   * {@link isDefinitiveAnswer}) set no cookie, so its record is resolved at once. A 2xx the HTTP layer could not read (for example a body that is not JSON) was
-   * a success to the server, so its cookies are real. Status 0, **any 5xx**, or anything else is
-   * **ambiguous**: the record is *not* resolved just because no cookie change is visible yet; it is reconciled through
-   * {@link settle} (bounded wait, then judged by the CSRF cookie).
+   * Takes ownership of a session this page just opened. The sweep's confirmations are applied first;
+   * an id it does not list is unknown, not ended, whatever `sweepComplete` says.
    */
-  private cleanupAfterError(
-    error: unknown,
-    xsrfBefore: string | null,
-    ticket: string,
-  ): (() => Promise<boolean>) | undefined {
-    if (error instanceof HttpErrorResponse) {
-      if (error.status >= 200 && error.status < 300) {
-        return () =>
-          this.cleanupAfterResponse(error.status, this.xsrf.getToken(), xsrfBefore, ticket);
-      }
+  private adopt(response: SignInResponse): void {
+    for (const revoked of response.revokedSessionIds) {
+      this.owners.confirmLogout(revoked);
     }
-    if (isDefinitiveAnswer(error)) {
-      this.marker.resolve(ticket);
-      return undefined;
+    if (!this.owners.adopt(response.sessionId, response.user)) {
+      throw new UnsupportedBrowserError(); // storage failed: the session is not used
     }
-    return () => this.reconcileAmbiguous(xsrfBefore, ticket);
-  }
-
-  /**
-   * An unanswered request: a visible cookie change is cleaned up at once; otherwise the record stays
-   * unresolved (phase `sent`) and {@link settle} waits, within the existing recovery budget, for a
-   * cookie that may still become visible before judging it. If this page goes away meanwhile, the
-   * record is still there for the next one. Runs under the lock, after the caller has been told.
-   */
-  private async reconcileAmbiguous(xsrfBefore: string | null, ticket: string): Promise<boolean> {
-    const now = this.xsrf.getToken();
-    if (now !== xsrfBefore) {
-      return this.endJarSession(now, ticket);
-    }
-    return (await this.settle()) !== 'failed';
-  }
-
-  private endIfCookiesChanged(xsrfBefore: string | null, ticket: string): Promise<boolean> {
-    const now = this.xsrf.getToken();
-    if (now === xsrfBefore) {
-      this.marker.resolve(ticket);
-      return Promise.resolve(true);
-    }
-    return this.endJarSession(now, ticket);
-  }
-
-  /**
-   * ADR-0037 D4: before new credentials are sent, whatever cookie-backed session the jar holds is
-   * ended, under the lock, and the local session is cleared. Anything an earlier page left
-   * unresolved is settled first ({@link settle}), and a session that settling already ended is not
-   * ended twice. Resolves false (so sign-in fails closed) when that cannot be confirmed. Without a
-   * readable XSRF cookie nothing can be ended or refreshed from a page.
-   */
-  private async endPriorSession(csrf: string | null): Promise<boolean> {
-    let cookie = csrf;
-    if (this.interruptedWorkPending()) {
-      const settled = await this.settle();
-      if (settled === 'failed') {
-        return false;
-      }
-      if (settled === 'ended') {
-        this.session.clear();
-        return true;
-      }
-      cookie = this.xsrf.getToken(); // settling may have waited for the jar to change
-    }
-    if (cookie && !(await this.sendLogout(cookie, 'cleanup'))) {
-      return false;
-    }
-    this.session.clear();
-    return true;
-  }
-
-  /**
-   * Ends the session the cookie jar holds, but only if its CSRF cookie is still `expected`: if it
-   * has changed, a newer writer owns the jar and must not be revoked (`ticket` is resolved, the
-   * writer's own record is not touched). True when nothing is left to end. Never throws. Callers
-   * hold the lock, so this never takes it again.
-   */
-  private async endJarSession(expected: string | null, ticket: string): Promise<boolean> {
-    const csrf = this.xsrf.getToken();
-    if (!csrf || csrf !== expected) {
-      this.marker.resolve(ticket);
-      return true;
-    }
-    const ended = await this.sendLogout(csrf, 'cleanup');
-    if (ended) {
-      this.marker.resolve(ticket);
-    }
-    return ended;
-  }
-
-  /**
-   * `POST /auth/logout` with the CSRF header, recorded first (it replaces any earlier record: ending
-   * the session this request names supersedes it). Success removes the record. A definite HTTP
-   * refusal (4xx) marks it answered-but-unfinished (`failed`: nothing can land later). An
-   * **unanswered or ambiguous** failure (status 0, no HTTP answer, or any 5xx) leaves it `sent`: the logout may still have cookie effects,
-   * so recovery waits for them, within the budget, before judging the cookie again.
-   */
-  private async sendLogout(csrf: string, kind: 'logout' | 'cleanup'): Promise<boolean> {
-    const ticket = this.marker.begin(kind, csrf);
-    try {
-      await firstValueFrom(logout(this.http, this.rootUrl, { 'X-CSRF-Token': csrf }));
-      this.marker.resolve(ticket);
-      return true;
-    } catch (error: unknown) {
-      // The session may still be live in the jar, so no page may adopt it either way.
-      if (isDefinitiveAnswer(error)) {
-        this.marker.fail(ticket);
-      }
-      return false;
-    }
-  }
-
-  private start(response: AuthResponse): void {
-    this.session.start(response.accessToken, response.expiresIn, response.user);
+    this.session.start(
+      response.accessToken,
+      response.expiresIn,
+      response.user,
+      Date.now(),
+      response.sessionId,
+    );
   }
 
   private csrfToken(): string {
     return this.xsrf.getToken() ?? '';
   }
+}
+
+/** The one refusal after which an idempotent logout may be sent again (ADR-0038 section 5). */
+function isCsrfRejection(error: HttpErrorResponse): boolean {
+  // The generated logout reads its answer as text, so a problem body arrives unparsed.
+  return error.status === 403 && String(JSON.stringify(error.error)).includes('CSRF_REJECTED');
 }

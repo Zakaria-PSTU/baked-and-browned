@@ -14,14 +14,18 @@ import {
   MfaChallengeObsoleteError,
   MfaVerificationInProgressError,
   NoPendingMfaChallengeError,
-  PriorSessionNotEndedError,
   UnexpectedAuthResponseError,
 } from './auth-attempt';
 import { AuthService, REFRESH_LOCK } from './auth.service';
 import { AuthSession } from './auth-session';
-import { RECOVERY_BUDGET_MS } from './refresh-recovery';
-import { provideHttpClientRefreshTransport } from './refresh-transport.testing';
-import { UNCERTAIN_SESSION_KEY } from './uncertain-session-marker';
+import {
+  OTHER_SID,
+  SID,
+  THIRD_SID,
+  installLocks,
+  provideHttpClientRefreshTransport,
+} from './refresh-transport.testing';
+import { LOGOUT_KEY_PREFIX, OWNER_KEY, SessionOwnerStore } from './session-owner';
 
 /**
  * 8C.1 authentication race matrix (R1). The review evidence's `authentication-race-matrix.md`
@@ -30,11 +34,10 @@ import { UNCERTAIN_SESSION_KEY } from './uncertain-session-marker';
  * A stale or refused response has two parts, and these tests keep them apart:
  *  - its BODY: must not reach the session or the pending challenge (asserted on `AuthSession`);
  *  - its Set-Cookie: the browser applies it regardless, so what the app can do is end the session
- *    it created (asserted as a `POST /auth/logout` carrying the CSRF header) and, if that fails,
- *    leave a non-secret marker so no later page adopts it.
+ *    it created (asserted as a `POST /auth/logout` carrying that session's `X-Session-Id`) and, if
+ *    that fails, keep a logout intention so no page restores it (ADR-0038).
  *
- * Web Locks do not exist in the test environment, so the default tests exercise the in-tab
- * fallback; the `Web Locks` block installs a FIFO stand-in for `navigator.locks`.
+ * Web Locks do not exist in the test environment, so a FIFO stand-in is installed for every test.
  */
 
 const admin = { id: 'a1', fullName: 'Admin', phone: '+8801712345678', role: 'ADMIN' as const };
@@ -45,11 +48,18 @@ const customer = {
   role: 'CUSTOMER' as const,
 };
 const otherCustomer = { ...customer, id: 'u2', fullName: 'Rahim' };
-const sessionBody = (token: string, who: typeof admin | typeof customer = customer) => ({
+const sessionBody = (
+  token: string,
+  who: typeof admin | typeof customer = customer,
+  sessionId: string = SID,
+) => ({
   accessToken: token,
   tokenType: 'Bearer',
   expiresIn: 900,
   user: who,
+  sessionId,
+  revokedSessionIds: [] as string[],
+  sweepComplete: true,
 });
 const challengeBody = (token = 'challenge-secret') => ({
   mfaRequired: true,
@@ -69,6 +79,7 @@ const LOGIN = '/api/v1/auth/login';
 const VERIFY = '/api/v1/auth/mfa/verify';
 const LOGOUT = '/api/v1/auth/logout';
 const REFRESH = '/api/v1/auth/refresh';
+const CSRF = '/api/v1/auth/csrf';
 const ME = '/api/v1/auth/me';
 
 describe('AuthService: MFA login (8C.1 R1)', () => {
@@ -77,19 +88,16 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
   let http: HttpTestingController;
   /** The readable XSRF-TOKEN cookie. A fresh browser has none. */
   let csrfCookie: string | null;
-  /** Values the next reads return before falling back to `csrfCookie` (to model a newer writer). */
-  let csrfReads: string[];
+  let locks: ReturnType<typeof installLocks>;
 
   function boot(): void {
+    locks = installLocks(); // a fresh page: nothing left holding the lock
     TestBed.configureTestingModule({
       providers: [
         provideHttpClient(),
         provideHttpClientTesting(),
         provideHttpClientRefreshTransport(),
-        {
-          provide: HttpXsrfTokenExtractor,
-          useValue: { getToken: () => (csrfReads.length > 0 ? csrfReads.shift()! : csrfCookie) },
-        },
+        { provide: HttpXsrfTokenExtractor, useValue: { getToken: () => csrfCookie } },
       ],
     });
     auth = TestBed.inject(AuthService);
@@ -115,7 +123,6 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
 
   beforeEach(() => {
     csrfCookie = null;
-    csrfReads = [];
     localStorage.clear();
     boot();
   });
@@ -123,11 +130,26 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
   afterEach(() => {
     http.verify();
     vi.restoreAllMocks();
+    locks.uninstall();
   });
 
-  const markerSet = () => localStorage.getItem(UNCERTAIN_SESSION_KEY) !== null;
-  const markerRecord = (): Record<string, unknown> | null =>
-    JSON.parse(localStorage.getItem(UNCERTAIN_SESSION_KEY) ?? 'null');
+  const owners = () => TestBed.inject(SessionOwnerStore);
+  const intended = (sessionId: string = SID) =>
+    localStorage.getItem(LOGOUT_KEY_PREFIX + sessionId) !== null;
+  /** A recorded owner with nobody signed in: what a restore resumes. */
+  const owned = (sessionId: string = SID, who: typeof customer = customer) =>
+    expect(owners().adopt(sessionId, who)).toBe(true);
+  /** Signed in, in memory and as the recorded owner. */
+  const signedIn = (token: string, who: typeof customer = customer, sessionId: string = SID) => {
+    owned(sessionId, who);
+    session.start(token, 900, who, Date.now(), sessionId);
+  };
+  /** The one open logout, checked to name `sessionId`. */
+  const logoutOf = (sessionId: string): TestRequest => {
+    const request = http.expectOne(LOGOUT);
+    expect(request.request.headers.get('X-Session-Id')).toBe(sessionId);
+    return request;
+  };
   const ignoreErrors = { error: () => undefined };
 
   /** Starts a login that earns a challenge, answers it with 202 and returns the outcome. */
@@ -144,6 +166,7 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
     await tick();
     const logouts = http.match(LOGOUT);
     logouts.forEach((request) => request.flush(null, noContent));
+    await tick(); // the confirmation is applied after the response
     return logouts;
   }
 
@@ -247,7 +270,9 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
       const [cleanup, ...others] = await answerLogouts();
       expect(others).toHaveLength(0);
       expect(cleanup.request.headers.get('X-CSRF-Token')).toBe('csrf-from-admin-200');
-      expect(markerSet()).toBe(false);
+      expect(cleanup.request.headers.get('X-Session-Id')).toBe(SID);
+      expect(intended()).toBe(false); // confirmed: nothing left to remember
+      expect(owners().read()).toBeNull();
     });
 
     it('a verification 200 for a CUSTOMER is refused, the challenge dropped and its cookies ended', async () => {
@@ -269,7 +294,8 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
       ['a zero lifetime', { ...sessionBody('t'), expiresIn: 0 }],
       ['a user without an id', sessionBody('t', { ...customer, id: '' })],
       ['an unknown role', sessionBody('t', { ...customer, role: 'STAFF' as 'CUSTOMER' })],
-      ['a text body', 'not json{'],
+      ['no sweep report', { ...sessionBody('t'), sweepComplete: undefined }],
+      ['a non-canonical revoked id', { ...sessionBody('t'), revokedSessionIds: ['nope'] }],
     ])('a malformed 200 (%s) is refused and its cookies ended', async (_label, body) => {
       const done = firstValueFrom(auth.login('+8801812345678', 'a long password'));
       const req = http.expectOne(LOGIN);
@@ -280,17 +306,41 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
       expect(await answerLogouts()).toHaveLength(1);
     });
 
-    it('a 200 whose body cannot be read (HttpClient reports status 200 as an error) is a success to the server: its cookies are ended', async () => {
+    it.each([
+      ['no sessionId', { ...sessionBody('t'), sessionId: undefined }],
+      [
+        'an upper-case sessionId',
+        sessionBody('t', customer, 'AAAAAAAA-1111-4111-8111-111111111111'),
+      ],
+      ['a sessionId that is not a UUID', sessionBody('t', customer, 'session-1')],
+      ['a text body', 'not json{'],
+    ])(
+      'a 200 with %s is refused: nothing is adopted, and there is no session to name in a logout',
+      async (_label, body) => {
+        csrfCookie = 'csrf-0';
+        const done = firstValueFrom(auth.login('+8801812345678', 'a long password'));
+        http.expectOne(LOGIN).flush(body as object, { status: 200, statusText: 'OK' });
+        await expect(done).rejects.toBeInstanceOf(UnexpectedAuthResponseError);
+        await tick();
+        expect(session.isAuthenticated()).toBe(false);
+        expect(localStorage.getItem(OWNER_KEY)).toBeNull();
+        http.expectNone(LOGOUT);
+      },
+    );
+
+    it('an unreadable 200 is never adopted: it names no session, and no restore follows', async () => {
       const done = firstValueFrom(auth.login('+8801812345678', 'a long password'));
       const req = http.expectOne(LOGIN);
       csrfCookie = 'csrf-from-unparseable-200';
       req.error(new ProgressEvent('error'), { status: 200, statusText: 'OK' });
       await expect(done).rejects.toMatchObject({ status: 200 });
+      await tick();
+      http.expectNone(LOGOUT);
 
+      reload();
+      await auth.restore();
+      http.expectNone(REFRESH);
       expect(session.isAuthenticated()).toBe(false);
-      const [cleanup, ...others] = await answerLogouts();
-      expect(others).toHaveLength(0);
-      expect(cleanup.request.headers.get('X-CSRF-Token')).toBe('csrf-from-unparseable-200');
     });
 
     it('a refused 202 sets no cookie: nothing to end', async () => {
@@ -302,61 +352,39 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
     });
   });
 
-  describe('F02: a previous session is ended before new credentials are sent', () => {
-    it('with a cookie-backed session, logs it out under the lock first and only then sends the credentials', async () => {
-      session.start('old-token', 900, customer);
+  // ADR-0038 section 7 supersedes ADR-0037 D4: nothing is logged out before credentials are sent.
+  describe('F02: an earlier session is never ended by a sign-in attempt', () => {
+    it('sends the credentials at once and leaves the earlier owner alone when the password is wrong', async () => {
+      owned(OTHER_SID);
       csrfCookie = 'csrf-old';
+      const done = firstValueFrom(auth.login('+8801812345678', 'wrong'));
+      const { body, opts } = refusal(401, 'INVALID_CREDENTIALS');
+      http.expectNone(LOGOUT);
+      http.expectOne(LOGIN).flush(body, opts);
+      await expect(done).rejects.toMatchObject({ status: 401 });
+      expect(owners().read()?.sessionId).toBe(OTHER_SID);
+      expect(intended(OTHER_SID)).toBe(false);
+    });
 
-      const done = firstValueFrom(auth.login('+8801712345678', 'a long password'));
-      const prior = http.expectOne(LOGOUT);
-      expect(prior.request.headers.get('X-CSRF-Token')).toBe('csrf-old');
-      http.expectNone(LOGIN); // not before the previous session is confirmed gone
-
-      prior.flush(null, noContent);
+    it('a 202 and a failed code leave the earlier owner alone', async () => {
+      owned(OTHER_SID);
+      await challenged();
+      const done = firstValueFrom(auth.verifyMfa('000000'));
+      const { body, opts } = refusal(401, 'INVALID_MFA_PROOF');
+      http.expectOne(VERIFY).flush(body, opts);
+      await expect(done).rejects.toMatchObject({ status: 401 });
       await tick();
-      expect(session.isAuthenticated()).toBe(false); // local state cleared with it
-      csrfCookie = null; // the logout response cleared the cookies
+      http.expectNone(LOGOUT);
+      expect(owners().read()?.sessionId).toBe(OTHER_SID);
+    });
+
+    it('clears the in-memory session before the credentials leave', async () => {
+      signedIn('old-token');
+      const done = firstValueFrom(auth.login('+8801712345678', 'a long password'));
+      expect(session.isAuthenticated()).toBe(false);
       http.expectOne(LOGIN).flush(challengeBody(), accepted);
       expect(await done).toMatchObject({ kind: 'mfa-required' });
-      expect(session.isAuthenticated()).toBe(false);
-      expect(markerSet()).toBe(false);
     });
-
-    it('with only a cookie (no local session) it is ended too', async () => {
-      csrfCookie = 'csrf-old';
-      const done = firstValueFrom(auth.login('+8801812345678', 'a long password'));
-      http.expectOne(LOGOUT).flush(null, noContent);
-      await tick();
-      csrfCookie = null;
-      http.expectOne(LOGIN).flush(sessionBody('t1'));
-      await done;
-      expect(session.accessToken()).toBe('t1');
-    });
-
-    it.each([
-      ['a network failure', undefined],
-      ['a 403', 403],
-      ['a 500', 500],
-    ])(
-      'fails closed on %s ending it: no credentials are sent, a marker is left',
-      async (_l, status) => {
-        session.start('old-token', 900, customer);
-        csrfCookie = 'csrf-old';
-        const done = firstValueFrom(auth.login('+8801712345678', 'a long password'));
-        const prior = http.expectOne(LOGOUT);
-        if (status === undefined) {
-          prior.error(new ProgressEvent('error'));
-        } else {
-          prior.flush(null, { status, statusText: 'Refused' });
-        }
-        await expect(done).rejects.toBeInstanceOf(PriorSessionNotEndedError);
-        await tick();
-        http.expectNone(LOGIN);
-        expect(session.accessToken()).toBe('old-token'); // not signed out locally if not ended
-        expect(auth.mfaChallengeExpiresAt()).toBeNull();
-        expect(markerSet()).toBe(true);
-      },
-    );
 
     it('a challenge cannot coexist with an authenticated session: it is dropped, fail closed', async () => {
       const done = firstValueFrom(auth.login('+8801712345678', 'a long password'));
@@ -445,28 +473,21 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
       },
     );
 
-    it('a 503 keeps the challenge, but the retry waits for bounded reconciliation (5xx is ambiguous)', async () => {
+    it('a 503 keeps the challenge for a manual retry: nothing was spent, nothing is retried', async () => {
       await challenged();
-      vi.useFakeTimers();
-      try {
-        const done = firstValueFrom(auth.verifyMfa('000000'));
-        const { body, opts } = refusal(503, 'MFA_UNAVAILABLE');
-        http.expectOne(VERIFY).flush(body, opts);
-        await expect(done).rejects.toMatchObject({ status: 503 });
-        expect(auth.mfaChallengeExpiresAt()).not.toBeNull();
-        expect(markerRecord()).toMatchObject({ kind: 'verify', phase: 'sent' });
+      const done = firstValueFrom(auth.verifyMfa('000000'));
+      const { body, opts } = refusal(503, 'MFA_UNAVAILABLE');
+      http.expectOne(VERIFY).flush(body, opts);
+      await expect(done).rejects.toMatchObject({ status: 503 });
+      expect(auth.mfaChallengeExpiresAt()).not.toBeNull();
+      await tick();
+      http.expectNone(VERIFY);
+      http.expectNone(LOGOUT);
 
-        const again = firstValueFrom(auth.verifyMfa('123456')); // queued behind the reconciliation
-        await vi.advanceTimersByTimeAsync(RECOVERY_BUDGET_MS - 200);
-        http.expectNone(VERIFY);
-        await vi.advanceTimersByTimeAsync(300);
-        http.expectNone(LOGOUT);
-        http.expectOne(VERIFY).flush(sessionBody('admin-token', admin));
-        await again;
-        expect(session.isAuthenticated()).toBe(true);
-      } finally {
-        vi.useRealTimers();
-      }
+      const again = firstValueFrom(auth.verifyMfa('123456'));
+      http.expectOne(VERIFY).flush(sessionBody('admin-token', admin));
+      await again;
+      expect(session.isAuthenticated()).toBe(true);
     });
 
     it.each([400, 403, 500])('a %i drops the challenge: sign in again', async (status) => {
@@ -501,11 +522,10 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
       http.expectNone(LOGOUT);
       expect(auth.mfaChallengeExpiresAt()).toBeNull();
       expect(session.isAuthenticated()).toBe(false);
-      // Unanswered, so not resolved at once: bounded recovery settles it (see "R2 final" below).
-      expect(markerRecord()).toMatchObject({ kind: 'verify', phase: 'sent' });
+      expect(localStorage.getItem(OWNER_KEY)).toBeNull();
     });
 
-    it('a cut connection after the cookies changed ends that session, still never retrying the proof', async () => {
+    it('a cut connection after the cookies changed adopts nothing and ends no other session', async () => {
       await challenged();
       const done = firstValueFrom(auth.verifyMfa('123456'));
       const req = http.expectOne(VERIFY);
@@ -514,14 +534,12 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
       await expect(done).rejects.toMatchObject({ status: 0 });
       await tick();
 
-      const logout = http.expectOne(LOGOUT);
-      expect(logout.request.headers.get('X-CSRF-Token')).toBe('csrf-landed');
-      logout.flush(null, noContent);
-      await tick();
+      http.expectNone(LOGOUT); // no sessionId is known: the next sign-in's sweep ends it
       http.expectNone(VERIFY);
       expect(session.isAuthenticated()).toBe(false);
       expect(auth.mfaChallengeExpiresAt()).toBeNull();
-      expect(markerSet()).toBe(false);
+      await auth.restore();
+      http.expectNone(REFRESH);
     });
 
     it('a cut connection on login keeps no challenge and does not retry', async () => {
@@ -555,10 +573,10 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
       await tick();
       const cleanup = http.expectOne(LOGOUT); // cookie effect resolved
       expect(cleanup.request.headers.get('X-CSRF-Token')).toBe('csrf-from-late-200');
-      csrfCookie = null;
+      expect(cleanup.request.headers.get('X-Session-Id')).toBe(SID);
       cleanup.flush(null, noContent);
       await tick();
-      http.expectNone(LOGOUT); // the cookies are gone: the queued logout has nothing left to end
+      http.expectNone(LOGOUT); // nobody was signed in: the logout itself names no session
     });
 
     it('cancelling a verification (unsubscribe): the late 200 is dropped and ended', async () => {
@@ -631,8 +649,7 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
       expect(session.isAuthenticated()).toBe(false);
 
       await tick();
-      const cleanup = http.expectOne(LOGOUT); // the slow one's session is ended first
-      csrfCookie = null;
+      const cleanup = logoutOf(SID); // the slow one's session is ended first
       cleanup.flush(null, noContent);
       await tick();
       http.expectOne(LOGIN).flush(challengeBody('newer'), accepted);
@@ -662,7 +679,10 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
   });
 
   describe('F03: refresh ownership', () => {
+    beforeEach(() => (csrfCookie = 'csrf-0'));
+
     it('a refresh overtaken by a login is dropped: no session, and no token is emitted', async () => {
+      owned();
       const refreshing = firstValueFrom(auth.refresh());
       await tick();
       const refreshReq = http.expectOne(REFRESH);
@@ -682,27 +702,24 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
     });
 
     it('a refresh that was waiting for the lock re-validates and never sends once overtaken', async () => {
-      csrfCookie = 'csrf-0';
-      session.start('t1', 900, customer);
-      auth.logout().subscribe(); // holds the lock while its request is open
-      const logoutReq = http.expectOne(LOGOUT);
-      const refreshing = firstValueFrom(auth.refresh()); // queued behind the logout
+      signedIn('t1');
+      const holder = locks.hold(); // another tab is writing cookies
+      const refreshing = firstValueFrom(auth.refresh()); // queued behind it
       const settled = expect(refreshing).rejects.toBeInstanceOf(AuthAttemptSupersededError);
 
       auth.cancelMfa(); // ownership moves on while the refresh is still waiting
-      csrfCookie = null;
-      logoutReq.flush(null, noContent);
+      holder.release();
       await settled;
       await tick();
       http.expectNone(REFRESH);
     });
 
     it('refuses to refresh while a challenge is pending, and restore() does not refresh either', async () => {
+      owned();
       await challenged();
       await expect(firstValueFrom(auth.refresh())).rejects.toBeInstanceOf(
         AuthAttemptSupersededError,
       );
-      csrfCookie = 'csrf-0';
       await auth.restore();
       http.expectNone(REFRESH);
       expect(session.isAuthenticated()).toBe(false);
@@ -719,13 +736,13 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
     });
 
     it('an obsolete refresh that fails clears nothing of the newer state', async () => {
-      session.start('t1', 900, customer);
+      signedIn('t1');
       const refreshing = firstValueFrom(auth.refresh());
       await tick();
       const refreshReq = http.expectOne(REFRESH);
 
       auth.cancelMfa(); // newer state begins
-      session.start('newer-token', 900, otherCustomer);
+      session.start('newer-token', 900, otherCustomer, Date.now(), OTHER_SID);
       const { body, opts } = refusal(401, 'X');
       refreshReq.flush(body, opts);
 
@@ -734,13 +751,13 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
     });
 
     it('an obsolete refresh for another account is not adopted, and emits no token', async () => {
-      session.start('t1', 900, customer);
+      signedIn('t1');
       const refreshing = firstValueFrom(auth.refresh());
       await tick();
       const refreshReq = http.expectOne(REFRESH);
 
       auth.cancelMfa();
-      session.start('newer-token', 900, otherCustomer);
+      session.start('newer-token', 900, otherCustomer, Date.now(), OTHER_SID);
       refreshReq.flush(sessionBody('stale-token', customer));
 
       await expect(refreshing).rejects.toBeInstanceOf(AuthAttemptSupersededError);
@@ -749,7 +766,7 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
     });
 
     it('a refresh never switches accounts even when it is not obsolete', async () => {
-      session.start('t1', 900, customer);
+      signedIn('t1');
       const refreshing = firstValueFrom(auth.refresh());
       await tick();
       http.expectOne(REFRESH).flush(sessionBody('other-token', otherCustomer));
@@ -759,7 +776,7 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
     });
 
     it('a refresh in flight when the person logs out cannot bring the session back', async () => {
-      session.start('t1', 900, customer);
+      signedIn('t1');
       const refreshing = firstValueFrom(auth.refresh());
       await tick();
       const refreshReq = http.expectOne(REFRESH);
@@ -769,9 +786,12 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
       refreshReq.flush(sessionBody('late-refresh-token'));
       await expect(refreshing).rejects.toBeInstanceOf(AuthAttemptSupersededError);
       expect(session.isAuthenticated()).toBe(false);
+      await tick();
+      logoutOf(SID).flush(null, noContent); // queued behind the refresh, for the same session
     });
 
     it('an undisturbed refresh still installs its session', async () => {
+      owned();
       const refreshing = firstValueFrom(auth.refresh());
       await tick();
       http.expectOne(REFRESH).flush(sessionBody('t2'));
@@ -780,6 +800,7 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
     });
 
     it('a later refresh starts its own request instead of joining an obsolete one', async () => {
+      owned();
       const obsolete = firstValueFrom(auth.refresh());
       await tick();
       const first = http.expectOne(REFRESH);
@@ -796,18 +817,21 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
 
   describe('F04: logout shares the cookie-writer lock', () => {
     it('logout clears the local session immediately, then ends the server session', async () => {
-      session.start('t1', 900, customer);
+      signedIn('t1');
       csrfCookie = 'csrf-0';
       const done = firstValueFrom(auth.logout());
       expect(session.isAuthenticated()).toBe(false);
       const req = http.expectOne(LOGOUT);
       expect(req.request.headers.get('X-CSRF-Token')).toBe('csrf-0');
+      expect(req.request.headers.get('X-Session-Id')).toBe(SID);
       req.flush(null, noContent);
       await done;
-      expect(markerSet()).toBe(false);
+      expect(intended()).toBe(false);
+      expect(localStorage.getItem(OWNER_KEY)).toBeNull();
     });
 
-    it('without Web Locks, a logout waits for the login in flight instead of interleaving with it', async () => {
+    it('a logout waits for the login in flight, and each logout names its own session', async () => {
+      owned(OTHER_SID);
       const login = firstValueFrom(auth.login('+8801812345678', 'a long password'));
       const loginReq = http.expectOne(LOGIN);
       csrfCookie = 'csrf-0';
@@ -821,15 +845,14 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
       expect(session.isAuthenticated()).toBe(false);
 
       await tick();
-      const first = http.expectOne(LOGOUT); // the abandoned login's session
-      first.flush(null, noContent);
+      logoutOf(SID).flush(null, noContent); // the abandoned login's session
       await tick();
-      const second = http.expectOne(LOGOUT); // the person's own logout, after it
-      second.flush(null, noContent);
+      logoutOf(OTHER_SID).flush(null, noContent); // the session named when the person signed out
       await loggingOut;
     });
 
     it('the logout that runs second reads the CSRF cookie only once it holds the lock', async () => {
+      owned(OTHER_SID);
       await challenged();
       const verifying = firstValueFrom(auth.verifyMfa('123456'));
       const verify = http.expectOne(VERIFY);
@@ -841,474 +864,195 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
       await expect(verifying).rejects.toBeInstanceOf(AuthAttemptSupersededError);
       await tick();
       csrfCookie = 'csrf-after-cleanup';
-      http.expectOne(LOGOUT).flush(null, noContent); // the cleanup
+      logoutOf(SID).flush(null, noContent); // the cleanup
       await tick();
-      const own = http.expectOne(LOGOUT);
+      const own = logoutOf(OTHER_SID);
       expect(own.request.headers.get('X-CSRF-Token')).toBe('csrf-after-cleanup');
       own.flush(null, noContent);
       await loggingOut;
     });
 
-    it('a logout with no readable CSRF cookie has nothing to end and sends no request', async () => {
-      session.start('t1', 900, customer);
+    it('a logout with no readable CSRF cookie bootstraps one before naming the session', async () => {
+      signedIn('t1');
+      const done = firstValueFrom(auth.logout());
+      const bootstrap = http.expectOne(CSRF);
+      http.expectNone(LOGOUT);
+      csrfCookie = 'csrf-new';
+      bootstrap.flush(null, noContent);
+      await tick();
+      const req = logoutOf(SID);
+      expect(req.request.headers.get('X-CSRF-Token')).toBe('csrf-new');
+      req.flush(null, noContent);
+      await done;
+    });
+
+    it('a logout with nobody signed in and no owner sends nothing', async () => {
       await firstValueFrom(auth.logout());
       http.expectNone(LOGOUT);
-      expect(session.isAuthenticated()).toBe(false);
     });
   });
 
-  describe('F05: uncertain cookie state is never silently adopted', () => {
-    it('a failed cleanup leaves a non-secret marker; after a reload restore() ends the session instead of adopting it', async () => {
-      const done = firstValueFrom(auth.login('+8801812345678', 'a long password'));
-      const req = http.expectOne(LOGIN);
-      csrfCookie = 'csrf-from-refused';
-      req.flush(sessionBody('admin-token', admin)); // refused (wrong role): its cookies are live
-      await expect(done).rejects.toBeInstanceOf(UnexpectedAuthResponseError);
-      await tick();
-      http.expectOne(LOGOUT).flush(null, { status: 403, statusText: 'Forbidden' }); // cleanup fails
-      await tick();
+  describe('F05: a session to be logged out is never restored', () => {
+    const unconfirmed: [string, number, object | null][] = [
+      ['401 LOGOUT_UNCONFIRMED', 401, { code: 'LOGOUT_UNCONFIRMED' }],
+      ['403', 403, null],
+      ['429', 429, null],
+      ['500', 500, null],
+      ['503', 503, null],
+      ['200 instead of 204', 200, null],
+    ];
 
-      expect(markerSet()).toBe(true);
-      const record = JSON.parse(localStorage.getItem(UNCERTAIN_SESSION_KEY) ?? 'null');
-      // Only these five non-secret fields, and the cookie value the page can read anyway.
-      expect(Object.keys(record).sort()).toEqual(['id', 'kind', 'phase', 'ts', 'xsrf']);
-      expect(record).toMatchObject({
-        kind: 'cleanup',
-        phase: 'failed',
-        xsrf: 'csrf-from-refused',
-      });
-      expect(typeof record.ts).toBe('number');
-      expect(JSON.stringify({ ...localStorage })).not.toContain('admin-token');
-      expect(JSON.stringify({ ...localStorage })).not.toContain('a long password');
-
+    async function reloadedAndRestored(): Promise<void> {
       reload();
-      await Promise.all([
-        auth.restore(), // csrf cookie still there, as after a real reload
-        tick().then(() => {
-          http.expectNone(REFRESH);
-          const retry = http.expectOne(LOGOUT);
-          expect(retry.request.headers.get('X-CSRF-Token')).toBe('csrf-from-refused');
-          csrfCookie = null;
-          retry.flush(null, noContent);
-        }),
-      ]);
-      await tick();
-      expect(session.isAuthenticated()).toBe(false);
-      expect(markerSet()).toBe(false);
-    });
-
-    it('if ending it fails again after the reload, it stays anonymous and the marker stays', async () => {
-      localStorage.setItem(UNCERTAIN_SESSION_KEY, '{"ts":1}');
-      csrfCookie = 'csrf-abandoned';
-      const restoring = auth.restore();
-      await tick();
-      http.expectOne(LOGOUT).flush(null, { status: 403, statusText: 'Forbidden' });
-      await restoring;
-      http.expectNone(REFRESH);
-      expect(session.isAuthenticated()).toBe(false);
-      expect(markerSet()).toBe(true);
-    });
-
-    it('with no readable CSRF cookie there is nothing to adopt or end: the marker is dropped', async () => {
-      localStorage.setItem(UNCERTAIN_SESSION_KEY, '{"ts":1}');
-      await auth.restore();
-      http.expectNone(REFRESH);
-      http.expectNone(LOGOUT);
-      expect(markerSet()).toBe(false);
-    });
-
-    it('an unreadable 200 whose cleanup fails leaves the marker', async () => {
-      const done = firstValueFrom(auth.login('+8801812345678', 'a long password'));
-      const req = http.expectOne(LOGIN);
-      csrfCookie = 'csrf-from-unparseable-200';
-      req.error(new ProgressEvent('error'), { status: 200, statusText: 'OK' });
-      await expect(done).rejects.toMatchObject({ status: 200 });
-      await tick();
-      http.expectOne(LOGOUT).flush(null, { status: 403, statusText: 'Forbidden' });
-      await tick();
-      expect(markerSet()).toBe(true);
-    });
-
-    it('an ambiguous network failure after the cookies changed, with a failed cleanup, leaves the marker', async () => {
-      await challenged();
-      const done = firstValueFrom(auth.verifyMfa('123456'));
-      const req = http.expectOne(VERIFY);
-      csrfCookie = 'csrf-landed';
-      req.error(new ProgressEvent('error'));
-      await expect(done).rejects.toMatchObject({ status: 0 });
-      await tick();
-      http.expectOne(LOGOUT).error(new ProgressEvent('error'));
-      await tick();
-      expect(markerSet()).toBe(true);
-      http.expectNone(VERIFY); // the proof was not retried
-    });
-
-    it('an ordinary logout whose request fails leaves the marker: a reload does not sign back in', async () => {
-      session.start('t1', 900, customer);
       csrfCookie = 'csrf-0';
-      const done = firstValueFrom(auth.logout());
-      http.expectOne(LOGOUT).flush(null, { status: 403, statusText: 'Forbidden' });
-      await done;
-      expect(session.isAuthenticated()).toBe(false);
-      expect(markerSet()).toBe(true);
-
-      reload();
-      const restoring = auth.restore();
-      await tick();
-      http.expectNone(REFRESH);
-      http.expectOne(LOGOUT).flush(null, noContent);
-      await restoring;
-      expect(session.isAuthenticated()).toBe(false);
-      expect(markerSet()).toBe(false);
-    });
-
-    it('while the marker is set, refresh() refuses and a sign-in ends the session first', async () => {
-      localStorage.setItem(UNCERTAIN_SESSION_KEY, '{"ts":1}');
-      csrfCookie = 'csrf-abandoned';
+      await auth.restore();
       await expect(firstValueFrom(auth.refresh())).rejects.toBeInstanceOf(
         AuthAttemptSupersededError,
       );
       http.expectNone(REFRESH);
+      expect(session.isAuthenticated()).toBe(false);
+    }
+
+    it.each(unconfirmed)(
+      'a logout answered %s is not confirmed: the intention stays and nothing restores it',
+      async (_label, status, body) => {
+        signedIn('t1');
+        csrfCookie = 'csrf-0';
+        const done = firstValueFrom(auth.logout());
+        logoutOf(SID).flush(body, { status, statusText: 'x' });
+        await done;
+        expect(intended()).toBe(true);
+        await reloadedAndRestored();
+      },
+    );
+
+    it('an unanswered logout the page left behind is not confirmed either', async () => {
+      signedIn('t1');
+      csrfCookie = 'csrf-0';
+      auth.logout().subscribe(ignoreErrors);
+      logoutOf(SID); // the page goes away before the answer
+      crashReload();
+      csrfCookie = null; // a missing cookie is not a confirmation
+      expect(intended()).toBe(true);
+      await reloadedAndRestored();
+      expect(intended()).toBe(true);
+    });
+
+    it('a refused 200 whose cleanup fails keeps an intention for exactly that session', async () => {
+      const done = firstValueFrom(auth.login('+8801812345678', 'a long password'));
+      const req = http.expectOne(LOGIN);
+      csrfCookie = 'csrf-from-refused';
+      req.flush(sessionBody('admin-token', admin)); // refused (wrong role): its cookie is live
+      await expect(done).rejects.toBeInstanceOf(UnexpectedAuthResponseError);
+      await tick();
+      logoutOf(SID).flush(null, { status: 502, statusText: 'Bad Gateway' });
+      await tick();
+      expect(intended()).toBe(true);
+      const stored = JSON.stringify({ ...localStorage });
+      expect(stored).not.toContain('admin-token');
+      expect(stored).not.toContain('a long password');
+      expect(stored).not.toContain('csrf-from-refused');
+    });
+
+    it('a CSRF_REJECTED logout is sent once more with the current cookie, then left unconfirmed', async () => {
+      signedIn('t1');
+      csrfCookie = 'csrf-0';
+      const done = firstValueFrom(auth.logout());
+      const first = logoutOf(SID);
+      csrfCookie = 'csrf-1';
+      const { body, opts } = refusal(403, 'CSRF_REJECTED');
+      first.flush(JSON.stringify(body), opts);
+      await tick();
+      const second = logoutOf(SID);
+      expect(second.request.headers.get('X-CSRF-Token')).toBe('csrf-1');
+      second.flush(JSON.stringify(body), opts);
+      await done;
+      await tick();
+      http.expectNone(LOGOUT); // bounded: never a third
+      expect(intended()).toBe(true);
+    });
+
+    it('an unconfirmed logout does not stop a new sign-in, which leaves that intention alone', async () => {
+      signedIn('t1');
+      csrfCookie = 'csrf-0';
+      const done = firstValueFrom(auth.logout());
+      logoutOf(SID).error(new ProgressEvent('error'));
+      await done;
 
       const login = firstValueFrom(auth.login('+8801812345678', 'a long password'));
       await tick();
-      csrfCookie = null; // the server's logout clears the cookies
-      http.expectOne(LOGOUT).flush(null, noContent);
-      await tick();
-      // The abandoned session is ended; the sign-in is now the one request in doubt.
-      const inFlight = JSON.parse(localStorage.getItem(UNCERTAIN_SESSION_KEY) ?? 'null');
-      expect(inFlight).toMatchObject({ kind: 'login', phase: 'sent', xsrf: null });
-      http.expectOne(LOGIN).flush(sessionBody('t1'));
-      await login;
-      expect(markerSet()).toBe(false); // accepted and owned: resolved
-    });
-
-    it("cleanup never ends a newer writer's session: a changed CSRF cookie is left alone", async () => {
-      const done = firstValueFrom(auth.login('+8801812345678', 'a long password'));
-      const req = http.expectOne(LOGIN);
-      // After the response: the cleanup sees the response's own cookie, then a newer writer's.
-      csrfReads = ['csrf-landed-by-stale', 'csrf-written-by-newer'];
-      req.flush(sessionBody('admin-token', admin));
-      await expect(done).rejects.toBeInstanceOf(UnexpectedAuthResponseError);
-      await tick();
       http.expectNone(LOGOUT);
-      expect(markerSet()).toBe(false);
+      http.expectOne(LOGIN).flush(sessionBody('t2', customer, THIRD_SID));
+      await login;
+      expect(owners().read()?.sessionId).toBe(THIRD_SID);
+      expect(intended(SID)).toBe(true); // unknown, not resolved, though sweepComplete was true
     });
   });
 
   describe('F06: the challenge deadline is rechecked immediately before sending', () => {
     it('a verification that waited for the lock past the deadline is never sent', async () => {
       await challenged();
-      const locks = installLocks();
-      try {
-        const holder = locks.hold();
-        const verifying = firstValueFrom(auth.verifyMfa('123456'));
-        await tick();
-        http.expectNone(VERIFY); // queued behind another writer
+      const holder = locks.hold();
+      const verifying = firstValueFrom(auth.verifyMfa('123456'));
+      await tick();
+      http.expectNone(VERIFY); // queued behind another writer
 
-        vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 301_000);
-        holder.release();
-        await expect(verifying).rejects.toBeInstanceOf(MfaChallengeExpiredError);
-        await tick();
-        http.expectNone(VERIFY);
-        expect(auth.mfaChallengeExpiresAt()).toBeNull();
-      } finally {
-        locks.uninstall();
-      }
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 301_000);
+      holder.release();
+      await expect(verifying).rejects.toBeInstanceOf(MfaChallengeExpiredError);
+      await tick();
+      http.expectNone(VERIFY);
+      expect(auth.mfaChallengeExpiresAt()).toBeNull();
     });
   });
 
-  describe('R2 F01: a request that is interrupted leaves a record the next page acts on', () => {
-    afterEach(() => vi.useRealTimers());
-
-    it('the record exists while a sign-in is in flight and holds nothing secret', async () => {
-      const login = firstValueFrom(auth.login('+8801712345678', 'a long password'));
-      http.expectOne(LOGIN);
-      expect(markerRecord()).toMatchObject({ kind: 'login', phase: 'sent', xsrf: null });
-      expect(JSON.stringify({ ...localStorage })).not.toContain('a long password');
-      expect(JSON.stringify({ ...localStorage })).not.toContain('+8801712345678');
-
-      void login.catch(() => undefined);
-    });
-
-    it('the record exists while a verification is in flight and holds no code or challenge', async () => {
+  describe('R2 F01: a sign-in that is interrupted leaves nothing to adopt', () => {
+    it('nothing secret is stored while the credentials or the code are in flight', async () => {
       await challenged();
-      expect(markerSet()).toBe(false); // the 202 was accepted and owned: resolved
-      const verifying = firstValueFrom(auth.verifyMfa('123456'));
+      void firstValueFrom(auth.verifyMfa('123456')).catch(() => undefined);
       http.expectOne(VERIFY);
-      expect(markerRecord()).toMatchObject({ kind: 'verify', phase: 'sent', xsrf: null });
-      const stored = JSON.stringify({ ...localStorage });
-      expect(stored).not.toContain('123456');
-      expect(stored).not.toContain('challenge-secret');
-      void verifying.catch(() => undefined);
+      const stored = JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage });
+      for (const secret of ['a long password', '+8801712345678', '123456', 'challenge-secret']) {
+        expect(stored).not.toContain(secret);
+      }
     });
 
-    it.each([
-      ['an accepted session (200)', 200, sessionBody('t1')],
-      ['a challenge (202)', 202, challengeBody()],
-    ])('is resolved once %s is accepted and owned', async (_l, status, body) => {
-      const done = firstValueFrom(auth.login('+8801812345678', 'a long password'));
-      http.expectOne(LOGIN).flush(body, { status, statusText: 'x' });
-      await done;
-      expect(markerSet()).toBe(false);
-    });
+    it.each(['login', 'verification'])(
+      'a %s interrupted by a reload: whatever it created is never adopted',
+      async (step) => {
+        if (step === 'verification') {
+          await challenged();
+          auth.verifyMfa('123456').subscribe(ignoreErrors);
+          http.expectOne(VERIFY);
+        } else {
+          auth.login('+8801712345678', 'a long password').subscribe(ignoreErrors);
+          http.expectOne(LOGIN);
+        }
+        csrfCookie = 'csrf-landed'; // the browser stored the response's cookies after the page left
+        crashReload();
+        await auth.restore();
+        http.expectNone(REFRESH);
+        http.expectNone(LOGOUT);
+        expect(session.isAuthenticated()).toBe(false);
+      },
+    );
 
-    it('is resolved by a definite HTTP refusal: no cookie was set', async () => {
-      const done = firstValueFrom(auth.login('+8801712345678', 'wrong'));
-      const { body, opts } = refusal(401, 'INVALID_CREDENTIALS');
-      http.expectOne(LOGIN).flush(body, opts);
-      await expect(done).rejects.toMatchObject({ status: 401 });
-      expect(markerSet()).toBe(false);
-    });
-
-    it('is NOT resolved at once by a network failure that left the cookie as it was', async () => {
-      const done = firstValueFrom(auth.login('+8801712345678', 'a long password'));
-      http.expectOne(LOGIN).error(new ProgressEvent('error'));
-      await expect(done).rejects.toMatchObject({ status: 0 });
-      expect(markerRecord()).toMatchObject({ kind: 'login', phase: 'sent', xsrf: null });
-    });
-
-    it('stays when a network failure left a new cookie whose session could not be ended', async () => {
-      const done = firstValueFrom(auth.login('+8801712345678', 'a long password'));
-      const req = http.expectOne(LOGIN);
-      csrfCookie = 'csrf-landed';
-      req.error(new ProgressEvent('error'));
-      await expect(done).rejects.toMatchObject({ status: 0 });
-      await tick();
-      http.expectOne(LOGOUT).flush(null, { status: 403, statusText: 'Forbidden' });
-      await tick();
-      expect(markerRecord()).toMatchObject({
-        kind: 'cleanup',
-        phase: 'failed',
-        xsrf: 'csrf-landed',
-      });
-    });
-
-    it('a sign-in interrupted by a reload: the session it created is ended, never adopted', async () => {
+    it('after an interrupted sign-in only the earlier owner is resumed, by name', async () => {
+      owned(OTHER_SID);
       auth.login('+8801712345678', 'a long password').subscribe(ignoreErrors);
       http.expectOne(LOGIN);
-      csrfCookie = 'csrf-landed'; // the browser stored the response's cookies after the page left
+      csrfCookie = 'csrf-landed';
       crashReload();
-
       const restoring = auth.restore();
       await tick();
-      http.expectNone(REFRESH);
-      const cleanup = http.expectOne(LOGOUT);
-      expect(cleanup.request.headers.get('X-CSRF-Token')).toBe('csrf-landed');
-      csrfCookie = null;
-      cleanup.flush(null, noContent);
+      const req = http.expectOne(REFRESH);
+      expect(req.request.headers.get('X-Session-Id')).toBe(OTHER_SID);
+      req.flush(sessionBody('resumed', customer, OTHER_SID));
       await restoring;
-
-      expect(session.isAuthenticated()).toBe(false);
-      expect(markerSet()).toBe(false);
-      http.expectNone(REFRESH);
+      expect(session.accessToken()).toBe('resumed');
     });
 
-    it('a verification interrupted by a reload is treated the same way', async () => {
-      await challenged();
-      auth.verifyMfa('123456').subscribe(ignoreErrors);
-      http.expectOne(VERIFY);
-      expect(markerRecord()).toMatchObject({ kind: 'verify' });
-      csrfCookie = 'csrf-admin-landed';
-      crashReload();
-
-      const restoring = auth.restore();
-      await tick();
-      http.expectNone(REFRESH);
-      const cleanup = http.expectOne(LOGOUT);
-      expect(cleanup.request.headers.get('X-CSRF-Token')).toBe('csrf-admin-landed');
-      csrfCookie = null;
-      cleanup.flush(null, noContent);
-      await restoring;
-      expect(session.isAuthenticated()).toBe(false);
-      expect(markerSet()).toBe(false);
-    });
-
-    it('if the interrupted session cannot be ended, the page stays anonymous and the record stays', async () => {
-      auth.login('+8801712345678', 'a long password').subscribe(ignoreErrors);
-      http.expectOne(LOGIN);
-      csrfCookie = 'csrf-landed';
-      crashReload();
-
-      const restoring = auth.restore();
-      await tick();
-      http.expectOne(LOGOUT).flush(null, { status: 403, statusText: 'Forbidden' });
-      await restoring;
-      http.expectNone(REFRESH);
-      expect(session.isAuthenticated()).toBe(false);
-      expect(markerRecord()).toMatchObject({ kind: 'cleanup', phase: 'failed' });
-    });
-
-    it('waits for the cookie within the budget; when nothing lands it is resolved, with no cookie to refresh from', async () => {
-      vi.useFakeTimers();
-      auth.login('+8801712345678', 'a long password').subscribe(ignoreErrors);
-      http.expectOne(LOGIN);
-      crashReload();
-
-      let done = false;
-      const restoring = auth.restore().then(() => (done = true));
-      await vi.advanceTimersByTimeAsync(RECOVERY_BUDGET_MS - 200);
-      expect(done).toBe(false); // still waiting for a cookie that may yet land
-      expect(markerSet()).toBe(true);
-      http.expectNone(REFRESH);
-      http.expectNone(LOGOUT);
-
-      await vi.advanceTimersByTimeAsync(300);
-      await restoring;
-      expect(markerSet()).toBe(false);
-      expect(session.isAuthenticated()).toBe(false);
-      http.expectNone(REFRESH);
-      http.expectNone(LOGOUT);
-    });
-
-    it('a cookie that lands during the wait ends the session it belongs to', async () => {
-      vi.useFakeTimers();
-      auth.login('+8801712345678', 'a long password').subscribe(ignoreErrors);
-      http.expectOne(LOGIN);
-      crashReload();
-
-      const restoring = auth.restore();
-      await vi.advanceTimersByTimeAsync(1000);
-      http.expectNone(LOGOUT);
-      csrfCookie = 'csrf-late';
-      await vi.advanceTimersByTimeAsync(150);
-      const cleanup = http.expectOne(LOGOUT);
-      expect(cleanup.request.headers.get('X-CSRF-Token')).toBe('csrf-late');
-      csrfCookie = null;
-      cleanup.flush(null, noContent);
-      await vi.advanceTimersByTimeAsync(0);
-      await restoring;
-      http.expectNone(REFRESH);
-      expect(markerSet()).toBe(false);
-    });
-
-    it('the bounded wait never authorizes restoring a session the record still accounts for', async () => {
-      vi.useFakeTimers();
-      session.start('t1', 900, customer);
-      csrfCookie = 'csrf-0';
-      auth.logout().subscribe(ignoreErrors);
-      http.expectOne(LOGOUT); // the page goes away before the answer
-      expect(markerRecord()).toMatchObject({ kind: 'logout', phase: 'sent', xsrf: 'csrf-0' });
-      crashReload();
-
-      let done = false;
-      const restoring = auth.restore().then(() => (done = true));
-      await vi.advanceTimersByTimeAsync(RECOVERY_BUDGET_MS - 200);
-      expect(done).toBe(false);
-      http.expectNone(REFRESH);
-
-      // The budget runs out with the cookie unchanged: the session is still live, so it is ended
-      // again. It is never adopted, and if ending fails the page stays anonymous.
-      await vi.advanceTimersByTimeAsync(300);
-      const retry = http.expectOne(LOGOUT);
-      expect(retry.request.headers.get('X-CSRF-Token')).toBe('csrf-0');
-      retry.flush(null, { status: 403, statusText: 'Forbidden' });
-      await vi.advanceTimersByTimeAsync(0);
-      await restoring;
-      http.expectNone(REFRESH);
-      expect(session.isAuthenticated()).toBe(false);
-      expect(markerRecord()).toMatchObject({ phase: 'failed', xsrf: 'csrf-0' });
-    });
-
-    it('a logout whose cookies were already cleared needs nothing more', async () => {
-      session.start('t1', 900, customer);
-      csrfCookie = 'csrf-0';
-      auth.logout().subscribe(ignoreErrors);
-      http.expectOne(LOGOUT);
-      csrfCookie = null; // the response's Set-Cookie landed after the page left
-      crashReload();
-
-      await auth.restore();
-      http.expectNone(LOGOUT);
-      http.expectNone(REFRESH);
-      expect(markerSet()).toBe(false);
-      expect(session.isAuthenticated()).toBe(false);
-    });
-
-    it("a newer session in the jar is never ended by an older logout's record", async () => {
-      session.start('t1', 900, customer);
-      csrfCookie = 'csrf-0';
-      auth.logout().subscribe(ignoreErrors);
-      http.expectOne(LOGOUT);
-      csrfCookie = 'csrf-newer'; // another tab signed in after the logout
-      crashReload();
-
-      const restoring = auth.restore();
-      await tick();
-      http.expectNone(LOGOUT); // never terminated
-      expect(markerSet()).toBe(false);
-      http.expectOne(REFRESH).flush(sessionBody('t-newer')); // it is simply resumed
-      await restoring;
-      expect(session.accessToken()).toBe('t-newer');
-    });
-
-    it('a sign-in after an interrupted one ends that session first, once, then sends the credentials', async () => {
-      auth.login('+8801712345678', 'a long password').subscribe(ignoreErrors);
-      http.expectOne(LOGIN);
-      csrfCookie = 'csrf-landed';
-      crashReload();
-
-      const login = firstValueFrom(auth.login('+8801712345678', 'a long password'));
-      await tick();
-      http.expectNone(LOGIN); // not before the abandoned session is ended
-      const cleanup = http.expectOne(LOGOUT);
-      expect(cleanup.request.headers.get('X-CSRF-Token')).toBe('csrf-landed');
-      csrfCookie = null;
-      cleanup.flush(null, noContent);
-      await tick();
-      http.expectNone(LOGOUT); // ended once: no second prior-session logout
-      http.expectOne(LOGIN).flush(challengeBody(), accepted);
-      expect(await login).toMatchObject({ kind: 'mfa-required' });
-      expect(markerSet()).toBe(false);
-    });
-
-    it('a sign-in whose abandoned session cannot be ended fails closed and sends no credentials', async () => {
-      auth.login('+8801712345678', 'a long password').subscribe(ignoreErrors);
-      http.expectOne(LOGIN);
-      csrfCookie = 'csrf-landed';
-      crashReload();
-
-      const login = firstValueFrom(auth.login('+8801712345678', 'a long password'));
-      await tick();
-      http.expectOne(LOGOUT).flush(null, { status: 403, statusText: 'Forbidden' });
-      await expect(login).rejects.toBeInstanceOf(PriorSessionNotEndedError);
-      http.expectNone(LOGIN);
-      expect(markerRecord()).toMatchObject({ phase: 'failed' });
-    });
-
-    it('a logout after an interrupted request settles it and does not send a second logout', async () => {
-      auth.login('+8801712345678', 'a long password').subscribe(ignoreErrors);
-      http.expectOne(LOGIN);
-      csrfCookie = 'csrf-landed';
-      crashReload();
-
-      const loggingOut = firstValueFrom(auth.logout());
-      await tick();
-      const cleanup = http.expectOne(LOGOUT);
-      csrfCookie = null;
-      cleanup.flush(null, noContent);
-      await loggingOut;
-      await tick();
-      http.expectNone(LOGOUT);
-      expect(markerSet()).toBe(false);
-    });
-
-    it('a logout whose settling failed does not hammer the server with another request', async () => {
-      auth.login('+8801712345678', 'a long password').subscribe(ignoreErrors);
-      http.expectOne(LOGIN);
-      csrfCookie = 'csrf-landed';
-      crashReload();
-
-      const loggingOut = firstValueFrom(auth.logout());
-      await tick();
-      http.expectOne(LOGOUT).flush(null, { status: 403, statusText: 'Forbidden' });
-      await loggingOut;
-      await tick();
-      http.expectNone(LOGOUT);
-      expect(markerRecord()).toMatchObject({ phase: 'failed' });
-    });
-
-    it('an ordinary first sign-in (nothing unresolved, no cookie) still sends without delay', () => {
+    it('an ordinary first sign-in still sends without delay', () => {
       auth.login('+8801812345678', 'a long password').subscribe(ignoreErrors);
       http.expectOne(LOGIN); // synchronous: no await, no logout
       http.expectNone(LOGOUT);
@@ -1316,8 +1060,10 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
   });
 
   describe('R2 F02: work belongs to the authentication lifecycle that began it', () => {
+    beforeEach(() => (csrfCookie = 'csrf-0'));
+
     it('a refresh inside its own lifecycle rotates the token and keeps the generation', async () => {
-      session.start('t1', 900, customer);
+      signedIn('t1');
       const generation = session.generation();
       const refreshing = firstValueFrom(auth.refresh());
       await tick();
@@ -1328,7 +1074,7 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
     });
 
     it('a refresh is dropped when the same account signed in again meanwhile', async () => {
-      session.start('t1', 900, customer);
+      signedIn('t1');
       const refreshing = firstValueFrom(auth.refresh());
       await tick();
       const req = http.expectOne(REFRESH);
@@ -1342,7 +1088,7 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
     });
 
     it('a refresh is dropped when the session was cleared meanwhile, and installs nothing', async () => {
-      session.start('t1', 900, customer);
+      signedIn('t1');
       const refreshing = firstValueFrom(auth.refresh());
       await tick();
       const req = http.expectOne(REFRESH);
@@ -1353,7 +1099,7 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
     });
 
     it("an older lifecycle's refresh failure does not clear the newer session", async () => {
-      session.start('t1', 900, customer);
+      signedIn('t1');
       const refreshing = firstValueFrom(auth.refresh());
       await tick();
       const req = http.expectOne(REFRESH);
@@ -1366,6 +1112,7 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
     });
 
     it('a refresh that resumes from the cookie does not overwrite a session that started meanwhile', async () => {
+      owned();
       const refreshing = firstValueFrom(auth.refresh()); // nobody signed in: this is a resume
       await tick();
       const req = http.expectOne(REFRESH);
@@ -1376,6 +1123,7 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
     });
 
     it('a resume that nobody overtook starts a session (a new generation)', async () => {
+      owned();
       const refreshing = firstValueFrom(auth.refresh());
       await tick();
       http.expectOne(REFRESH).flush(sessionBody('resumed-token'));
@@ -1384,7 +1132,7 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
     });
 
     it('a failing refresh in its own lifecycle still ends the session', async () => {
-      session.start('t1', 900, customer);
+      signedIn('t1');
       const refreshing = firstValueFrom(auth.refresh());
       await tick();
       const { body, opts } = refusal(401, 'X');
@@ -1463,49 +1211,38 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
       );
     });
 
-    it('a verification is discarded when another tab left an unresolved record', async () => {
+    it('a verification is discarded when another tab took ownership after the challenge', async () => {
       await challenged();
-      localStorage.setItem(
-        UNCERTAIN_SESSION_KEY,
-        JSON.stringify({ id: 'x', ts: Date.now(), kind: 'login', xsrf: null, phase: 'sent' }),
-      );
+      owned(OTHER_SID);
       await expect(firstValueFrom(auth.verifyMfa('123456'))).rejects.toBeInstanceOf(
         MfaChallengeObsoleteError,
       );
       http.expectNone(VERIFY);
       http.expectNone(LOGOUT);
       expect(auth.mfaChallengeExpiresAt()).toBeNull();
-      expect(markerSet()).toBe(true); // not ours to resolve
+      expect(owners().read()?.sessionId).toBe(OTHER_SID); // not ours to touch
     });
 
     it('is rechecked under the lock: a change while the proof waited for another writer', async () => {
       await challenged();
-      const locks = installLocks();
-      try {
-        const holder = locks.hold(); // another tab is writing cookies
-        const verifying = firstValueFrom(auth.verifyMfa('123456'));
-        const settled = expect(verifying).rejects.toBeInstanceOf(MfaChallengeObsoleteError);
-        await tick();
-        http.expectNone(VERIFY);
+      const holder = locks.hold(); // another tab is writing cookies
+      const verifying = firstValueFrom(auth.verifyMfa('123456'));
+      const settled = expect(verifying).rejects.toBeInstanceOf(MfaChallengeObsoleteError);
+      await tick();
+      http.expectNone(VERIFY);
 
-        csrfCookie = 'csrf-written-by-other-tab';
-        holder.release();
-        await settled;
-        await tick();
-        http.expectNone(VERIFY);
-        http.expectNone(LOGOUT);
-        expect(auth.mfaChallengeExpiresAt()).toBeNull();
-      } finally {
-        locks.uninstall();
-      }
+      csrfCookie = 'csrf-written-by-other-tab';
+      holder.release();
+      await settled;
+      await tick();
+      http.expectNone(VERIFY);
+      http.expectNone(LOGOUT);
+      expect(auth.mfaChallengeExpiresAt()).toBeNull();
     });
 
     it('a challenge issued while a cookie was in the jar is still answerable while it is unchanged', async () => {
       csrfCookie = 'csrf-existing';
       const done = firstValueFrom(auth.login('+8801712345678', 'a long password'));
-      await tick();
-      csrfCookie = null; // the prior session is ended first (D4)
-      http.expectOne(LOGOUT).flush(null, noContent);
       await tick();
       http.expectOne(LOGIN).flush(challengeBody(), accepted);
       await done;
@@ -1525,345 +1262,43 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
       verify.flush(sessionBody('admin-token', admin));
       await verifying;
       expect(session.accessToken()).toBe('admin-token');
-      expect(markerSet()).toBe(false);
     });
   });
 
-  describe('R2 final: an unanswered request stays unresolved until bounded recovery settles it', () => {
-    afterEach(() => vi.useRealTimers());
-
-    it('a cookie that becomes visible within the budget after a network failure is ended', async () => {
-      vi.useFakeTimers();
+  describe('R2-F02: an ambiguous outcome adopts nothing, ends nothing else, retries nothing', () => {
+    it.each([0, 500, 502, 503, 504, 599])('login answered %i', async (status) => {
+      owned(OTHER_SID);
       const done = firstValueFrom(auth.login('+8801712345678', 'a long password'));
-      http.expectOne(LOGIN).error(new ProgressEvent('error'));
-      await expect(done).rejects.toMatchObject({ status: 0 }); // the caller hears at once
-      expect(markerRecord()).toMatchObject({ kind: 'login', phase: 'sent' });
-
-      await vi.advanceTimersByTimeAsync(1000);
-      http.expectNone(LOGOUT);
-      expect(markerSet()).toBe(true);
-      csrfCookie = 'csrf-late'; // the cookie shows up late
-      await vi.advanceTimersByTimeAsync(150);
-      const cleanup = http.expectOne(LOGOUT);
-      expect(cleanup.request.headers.get('X-CSRF-Token')).toBe('csrf-late');
-      csrfCookie = null;
-      cleanup.flush(null, noContent);
-      await vi.advanceTimersByTimeAsync(0);
-      expect(markerSet()).toBe(false);
+      const req = http.expectOne(LOGIN);
+      csrfCookie = 'csrf-maybe-landed';
+      if (status === 0) {
+        req.error(new ProgressEvent('error'));
+      } else {
+        req.flush({ title: 'x' }, { status, statusText: 'x' });
+      }
+      await expect(done).rejects.toMatchObject({ status });
+      await tick();
       http.expectNone(LOGIN);
+      http.expectNone(LOGOUT);
+      expect(owners().read()?.sessionId).toBe(OTHER_SID);
+      expect(locks.held()).toBe(false);
     });
 
-    it('nothing visible within the budget: only then is the record resolved (verification too)', async () => {
+    it.each([401, 403, 429])('a definitive %i refusal of a login or code', async (status) => {
       await challenged();
-      vi.useFakeTimers();
-      const done = firstValueFrom(auth.verifyMfa('123456'));
-      http.expectOne(VERIFY).error(new ProgressEvent('error'));
-      await expect(done).rejects.toMatchObject({ status: 0 });
-
-      await vi.advanceTimersByTimeAsync(RECOVERY_BUDGET_MS - 200);
-      expect(markerSet()).toBe(true);
-      await vi.advanceTimersByTimeAsync(300);
-      expect(markerSet()).toBe(false);
-      http.expectNone(LOGOUT);
-      http.expectNone(VERIFY); // the proof is never retried
-    });
-
-    it('a reload during that wait leaves the record for the next page, which ends a late cookie', async () => {
-      vi.useFakeTimers();
-      auth.login('+8801712345678', 'a long password').subscribe(ignoreErrors);
-      http.expectOne(LOGIN).error(new ProgressEvent('error'));
-      await vi.advanceTimersByTimeAsync(500);
-      expect(markerRecord()).toMatchObject({ kind: 'login', phase: 'sent' });
-      csrfCookie = 'csrf-landed';
-      crashReload();
-
-      const restoring = auth.restore();
-      await vi.advanceTimersByTimeAsync(0);
-      http.expectNone(REFRESH);
-      const cleanup = http.expectOne(LOGOUT);
-      expect(cleanup.request.headers.get('X-CSRF-Token')).toBe('csrf-landed');
-      csrfCookie = null;
-      cleanup.flush(null, noContent);
-      await vi.advanceTimersByTimeAsync(0);
-      await restoring;
-      expect(markerSet()).toBe(false);
-      expect(session.isAuthenticated()).toBe(false);
-    });
-
-    it('a definite 4xx refusal of a logout is final at once (phase failed), unlike a network or 5xx failure', async () => {
-      session.start('t1', 900, customer);
-      csrfCookie = 'csrf-0';
-      const done = firstValueFrom(auth.logout());
-      http.expectOne(LOGOUT).flush(null, { status: 403, statusText: 'Forbidden' });
-      await done;
-      expect(markerRecord()).toMatchObject({ kind: 'logout', phase: 'failed', xsrf: 'csrf-0' });
-    });
-
-    it('an unanswered logout stays "sent": it may still have cookie effects', async () => {
-      session.start('t1', 900, customer);
-      csrfCookie = 'csrf-0';
-      const done = firstValueFrom(auth.logout());
-      http.expectOne(LOGOUT).error(new ProgressEvent('error'));
-      await done;
-      expect(markerRecord()).toMatchObject({ kind: 'logout', phase: 'sent', xsrf: 'csrf-0' });
-    });
-
-    it('a sign-in after an unanswered logout waits the budget, ends the still-live session, then sends', async () => {
-      vi.useFakeTimers();
-      session.start('t1', 900, customer);
-      csrfCookie = 'csrf-0';
-      auth.logout().subscribe(ignoreErrors);
-      http.expectOne(LOGOUT).error(new ProgressEvent('error'));
-      await vi.advanceTimersByTimeAsync(0);
-
-      const login = firstValueFrom(auth.login('+8801812345678', 'a long password'));
-      await vi.advanceTimersByTimeAsync(RECOVERY_BUDGET_MS - 200);
-      http.expectNone(LOGOUT); // still waiting for the cookie to change
-      http.expectNone(LOGIN);
-
-      await vi.advanceTimersByTimeAsync(300); // budget over, the cookie is still the live one
-      const retry = http.expectOne(LOGOUT);
-      expect(retry.request.headers.get('X-CSRF-Token')).toBe('csrf-0');
-      csrfCookie = null;
-      retry.flush(null, noContent);
-      await vi.advanceTimersByTimeAsync(0);
-      http.expectNone(LOGOUT); // ended once
-      http.expectOne(LOGIN).flush(sessionBody('t2'));
-      await login;
-      expect(session.accessToken()).toBe('t2');
-      expect(markerSet()).toBe(false);
-    });
-
-    it('if the retry is refused, the sign-in fails closed and the record is final', async () => {
-      vi.useFakeTimers();
-      session.start('t1', 900, customer);
-      csrfCookie = 'csrf-0';
-      auth.logout().subscribe(ignoreErrors);
-      http.expectOne(LOGOUT).error(new ProgressEvent('error'));
-      await vi.advanceTimersByTimeAsync(0);
-
-      const login = firstValueFrom(auth.login('+8801812345678', 'a long password'));
-      const settled = expect(login).rejects.toBeInstanceOf(PriorSessionNotEndedError);
-      await vi.advanceTimersByTimeAsync(RECOVERY_BUDGET_MS + 100);
-      http.expectOne(LOGOUT).flush(null, { status: 403, statusText: 'Forbidden' });
-      await vi.advanceTimersByTimeAsync(0);
-      await settled;
-      http.expectNone(LOGIN);
-      expect(markerRecord()).toMatchObject({ phase: 'failed', xsrf: 'csrf-0' });
-    });
-  });
-
-  describe('R2-F02: every HTTP 5xx is an ambiguous outcome, never a definitive refusal', () => {
-    afterEach(() => vi.useRealTimers());
-    const serverError = (status: number) => ({ status, statusText: 'Server Error' });
-
-    it('login 500 with an immediately changed cookie: the caller sees the 500, the session is ended', async () => {
-      const done = firstValueFrom(auth.login('+8801712345678', 'a long password'));
-      const req = http.expectOne(LOGIN);
-      csrfCookie = 'csrf-from-500';
-      req.flush({ title: 'x' }, serverError(500));
-      await expect(done).rejects.toMatchObject({ status: 500 });
+      const verifying = firstValueFrom(auth.verifyMfa('000000'));
+      const { body, opts } = refusal(status, 'X');
+      http.expectOne(VERIFY).flush(body, opts);
+      await expect(verifying).rejects.toMatchObject({ status });
+      const login = firstValueFrom(auth.login('+8801712345678', 'wrong'));
       await tick();
-      const cleanup = http.expectOne(LOGOUT);
-      expect(cleanup.request.headers.get('X-CSRF-Token')).toBe('csrf-from-500');
-      csrfCookie = null;
-      cleanup.flush(null, noContent);
-      await tick();
-      expect(markerSet()).toBe(false);
-      http.expectNone(LOGIN); // credentials are never retried
-    });
-
-    it.each([502, 503, 504])(
-      'login %i with a late cookie inside the budget ends that session',
-      async (status) => {
-        vi.useFakeTimers();
-        const done = firstValueFrom(auth.login('+8801712345678', 'a long password'));
-        http.expectOne(LOGIN).flush({ title: 'x' }, serverError(status));
-        await expect(done).rejects.toMatchObject({ status });
-        expect(markerRecord()).toMatchObject({ kind: 'login', phase: 'sent', xsrf: null });
-
-        await vi.advanceTimersByTimeAsync(1000);
-        http.expectNone(LOGOUT);
-        csrfCookie = 'csrf-late';
-        await vi.advanceTimersByTimeAsync(150);
-        const cleanup = http.expectOne(LOGOUT);
-        expect(cleanup.request.headers.get('X-CSRF-Token')).toBe('csrf-late');
-        csrfCookie = null;
-        cleanup.flush(null, noContent);
-        await vi.advanceTimersByTimeAsync(0);
-        expect(markerSet()).toBe(false);
-        http.expectNone(LOGIN);
-      },
-    );
-
-    it.each([500, 599])(
-      'verification %i with no cookie effect: unresolved for the whole budget, then resolved; proof never retried',
-      async (status) => {
-        await challenged();
-        vi.useFakeTimers();
-        const done = firstValueFrom(auth.verifyMfa('123456'));
-        http.expectOne(VERIFY).flush({ title: 'x' }, serverError(status));
-        await expect(done).rejects.toMatchObject({ status });
-
-        await vi.advanceTimersByTimeAsync(RECOVERY_BUDGET_MS - 200);
-        expect(markerRecord()).toMatchObject({ kind: 'verify', phase: 'sent' });
-        await vi.advanceTimersByTimeAsync(300);
-        expect(markerSet()).toBe(false);
-        http.expectNone(LOGOUT);
-        http.expectNone(VERIFY);
-      },
-    );
-
-    it('verification 504 with a late cookie inside the budget ends the admin session it may have made', async () => {
-      await challenged();
-      vi.useFakeTimers();
-      const done = firstValueFrom(auth.verifyMfa('123456'));
-      http.expectOne(VERIFY).flush({ title: 'x' }, serverError(504));
-      await expect(done).rejects.toMatchObject({ status: 504 });
-      csrfCookie = 'csrf-admin-late';
-      await vi.advanceTimersByTimeAsync(150);
-      const cleanup = http.expectOne(LOGOUT);
-      expect(cleanup.request.headers.get('X-CSRF-Token')).toBe('csrf-admin-late');
-      csrfCookie = null;
-      cleanup.flush(null, noContent);
-      await vi.advanceTimersByTimeAsync(0);
-      expect(session.isAuthenticated()).toBe(false);
-      expect(markerSet()).toBe(false);
-    });
-
-    it("a newer writer's cookie after a 502 is not ended", async () => {
-      const done = firstValueFrom(auth.login('+8801712345678', 'a long password'));
-      const req = http.expectOne(LOGIN);
-      csrfReads = ['csrf-landed', 'csrf-written-by-newer'];
-      req.flush({ title: 'x' }, serverError(502));
-      await expect(done).rejects.toMatchObject({ status: 502 });
-      await tick();
+      http.expectOne(LOGIN).flush(body, opts);
+      await expect(login).rejects.toMatchObject({ status });
       http.expectNone(LOGOUT);
-      expect(markerSet()).toBe(false);
     });
-
-    it.each([500, 503])(
-      'logout %i keeps the record unresolved (sent), not failed',
-      async (status) => {
-        session.start('t1', 900, customer);
-        csrfCookie = 'csrf-0';
-        const done = firstValueFrom(auth.logout());
-        http.expectOne(LOGOUT).flush(null, serverError(status));
-        await done;
-        expect(markerRecord()).toMatchObject({ kind: 'logout', phase: 'sent', xsrf: 'csrf-0' });
-      },
-    );
-
-    it('a cleanup logout answered 502 keeps its record; a reload recovers it after the budget', async () => {
-      vi.useFakeTimers();
-      const done = firstValueFrom(auth.login('+8801812345678', 'a long password'));
-      const req = http.expectOne(LOGIN);
-      csrfCookie = 'csrf-from-refused';
-      req.flush(sessionBody('admin-token', admin)); // refused (wrong role): its cookies are live
-      await expect(done).rejects.toBeInstanceOf(UnexpectedAuthResponseError);
-      await vi.advanceTimersByTimeAsync(0);
-      http.expectOne(LOGOUT).flush(null, serverError(502));
-      await vi.advanceTimersByTimeAsync(0);
-      expect(markerRecord()).toMatchObject({
-        kind: 'cleanup',
-        phase: 'sent',
-        xsrf: 'csrf-from-refused',
-      });
-      crashReload();
-
-      const restoring = auth.restore();
-      await vi.advanceTimersByTimeAsync(RECOVERY_BUDGET_MS + 100);
-      http.expectNone(REFRESH);
-      const retry = http.expectOne(LOGOUT);
-      expect(retry.request.headers.get('X-CSRF-Token')).toBe('csrf-from-refused');
-      csrfCookie = null;
-      retry.flush(null, noContent);
-      await vi.advanceTimersByTimeAsync(0);
-      await restoring;
-      expect(markerSet()).toBe(false);
-      expect(session.isAuthenticated()).toBe(false);
-    });
-
-    it('a sign-in after a 503 logout sends no credentials until the prior session is reconciled', async () => {
-      vi.useFakeTimers();
-      session.start('t1', 900, customer);
-      csrfCookie = 'csrf-0';
-      auth.logout().subscribe(ignoreErrors);
-      http.expectOne(LOGOUT).flush(null, serverError(503));
-      await vi.advanceTimersByTimeAsync(0);
-
-      const login = firstValueFrom(auth.login('+8801812345678', 'a long password'));
-      await vi.advanceTimersByTimeAsync(RECOVERY_BUDGET_MS - 200);
-      http.expectNone(LOGIN);
-      http.expectNone(LOGOUT);
-      await vi.advanceTimersByTimeAsync(300);
-      const retry = http.expectOne(LOGOUT);
-      http.expectNone(LOGIN);
-      csrfCookie = null;
-      retry.flush(null, noContent);
-      await vi.advanceTimersByTimeAsync(0);
-      http.expectOne(LOGIN).flush(sessionBody('t2'));
-      await login;
-      expect(markerSet()).toBe(false);
-    });
-
-    it.each([
-      [403, 'failed'],
-      [504, 'sent'],
-    ])(
-      'if reconciliation is refused (%i) the sign-in fails closed and the record is %s',
-      async (status, phase) => {
-        vi.useFakeTimers();
-        session.start('t1', 900, customer);
-        csrfCookie = 'csrf-0';
-        auth.logout().subscribe(ignoreErrors);
-        http.expectOne(LOGOUT).flush(null, serverError(503));
-        await vi.advanceTimersByTimeAsync(0);
-
-        const login = firstValueFrom(auth.login('+8801812345678', 'a long password'));
-        const settled = expect(login).rejects.toBeInstanceOf(PriorSessionNotEndedError);
-        await vi.advanceTimersByTimeAsync(RECOVERY_BUDGET_MS + 100);
-        http.expectOne(LOGOUT).flush(null, { status, statusText: 'x' });
-        await vi.advanceTimersByTimeAsync(0);
-        await settled;
-        http.expectNone(LOGIN);
-        expect(markerRecord()).toMatchObject({ phase, xsrf: 'csrf-0' });
-      },
-    );
-
-    it.each([401, 403, 429])(
-      'a definitive %i refusal of a login is final at once: no wait, no cleanup',
-      async (status) => {
-        const done = firstValueFrom(auth.login('+8801712345678', 'wrong'));
-        const { body, opts } = refusal(status, 'X');
-        http.expectOne(LOGIN).flush(body, opts);
-        await expect(done).rejects.toMatchObject({ status });
-        expect(markerSet()).toBe(false);
-        http.expectNone(LOGOUT);
-      },
-    );
-
-    it.each([401, 403, 429])(
-      'a definitive %i refusal of a verification is final at once',
-      async (status) => {
-        await challenged();
-        const done = firstValueFrom(auth.verifyMfa('000000'));
-        const { body, opts } = refusal(status, 'X');
-        http.expectOne(VERIFY).flush(body, opts);
-        await expect(done).rejects.toMatchObject({ status });
-        expect(markerSet()).toBe(false);
-        http.expectNone(LOGOUT);
-      },
-    );
   });
 
   describe('Web Locks', () => {
-    let locks: ReturnType<typeof installLocks>;
-    beforeEach(() => {
-      locks = installLocks();
-    });
-    afterEach(() => locks.uninstall());
-
     it('login, verification and logout all run under the refresh lock, one at a time', async () => {
       const names: string[] = [];
       const navigatorLocks = (globalThis.navigator as Navigator).locks;
@@ -1887,7 +1322,7 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
       csrfCookie = 'csrf-0';
       const loggingOut = firstValueFrom(auth.logout());
       await tick();
-      http.expectOne(LOGOUT).flush(null, noContent);
+      logoutOf(SID).flush(null, noContent);
       await loggingOut;
 
       expect(names).toEqual([REFRESH_LOCK, REFRESH_LOCK, REFRESH_LOCK]);
@@ -1933,58 +1368,5 @@ describe('AuthService: MFA login (8C.1 R1)', () => {
       await tick();
       expect(locks.held()).toBe(false); // released after the cleanup finished
     });
-
-    it('ending the prior session inside the lock completes before the credentials are sent', async () => {
-      session.start('old-token', 900, customer);
-      csrfCookie = 'csrf-old';
-      const done = firstValueFrom(auth.login('+8801712345678', 'a long password'));
-      await tick();
-      http.expectOne(LOGOUT).flush(null, noContent);
-      csrfCookie = null;
-      await tick();
-      http.expectOne(LOGIN).flush(challengeBody(), accepted);
-      expect(await done).toMatchObject({ kind: 'mfa-required' });
-    });
   });
 });
-
-/** A FIFO stand-in for `navigator.locks`: one holder at a time, in request order. */
-function installLocks() {
-  const queue: { run: () => Promise<unknown> }[] = [];
-  let holding = false;
-  const pump = async (): Promise<void> => {
-    if (holding) return;
-    const next = queue.shift();
-    if (!next) return;
-    holding = true;
-    try {
-      await next.run();
-    } catch {
-      // The caller's promise carries the failure.
-    }
-    holding = false;
-    void pump();
-  };
-  const request = (_name: string, callback: () => Promise<unknown>) =>
-    new Promise((resolve, reject) => {
-      queue.push({ run: () => callback().then(resolve, reject) });
-      void pump();
-    });
-  Object.defineProperty(globalThis.navigator, 'locks', {
-    value: { request },
-    configurable: true,
-  });
-  return {
-    /** Another tab takes the lock until `release()`. */
-    hold() {
-      let release!: () => void;
-      const released = new Promise<void>((resolve) => (release = resolve));
-      void request('bb-auth-refresh', () => released);
-      return { release };
-    },
-    held: () => holding,
-    uninstall() {
-      Reflect.deleteProperty(globalThis.navigator, 'locks');
-    },
-  };
-}

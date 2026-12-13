@@ -10,9 +10,10 @@ import { AuthSession } from './auth-session';
 /**
  * Public auth operations: never send a bearer token, never refresh-and-retry them. `mfa/verify`
  * is one (ADR-0037 8C.1): its 401 means "wrong code", not "expired token", and refreshing and
- * replaying a one-time code would spend it twice.
+ * replaying a one-time code would spend it twice. `csrf` is one too (ADR-0038): a refresh asks for
+ * it, so making it wait for a refresh would deadlock.
  */
-const PUBLIC_AUTH = /\/auth\/(login|register|refresh|logout|mfa\/verify)$/;
+const PUBLIC_AUTH = /\/auth\/(login|register|refresh|logout|csrf|mfa\/verify)$/;
 
 /**
  * Adds `Authorization: Bearer` to our own API calls (never to other origins) and recovers from

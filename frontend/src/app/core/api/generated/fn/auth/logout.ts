@@ -7,15 +7,28 @@ import { filter, map } from 'rxjs/operators';
 import { StrictHttpResponse } from '../../strict-http-response';
 import { RequestBuilder } from '../../request-builder';
 
+import { Uuid } from '../../models/uuid';
 
 export interface Logout$Params {
+
+/**
+ * Must equal the XSRF-TOKEN cookie. Exactly one of this header, of that cookie (non-empty) and of an allowed Origin header; a repeated one is 403 CSRF_REJECTED.
+ */
   'X-CSRF-Token': string;
+
+/**
+ * The session to end. Every client of this contract MUST send it. It is omitted only to end a
+ * session still held in the legacy `refresh_token` cookie, until the legacy deadline
+ * (ADR-0038, section 14); without it, only that cookie is consulted.
+ */
+  'X-Session-Id'?: Uuid;
 }
 
 export function logout(http: HttpClient, rootUrl: string, params: Logout$Params, context?: HttpContext): Observable<StrictHttpResponse<void>> {
   const rb = new RequestBuilder(rootUrl, logout.PATH, 'post');
   if (params) {
     rb.header('X-CSRF-Token', params['X-CSRF-Token'], {});
+    rb.header('X-Session-Id', params['X-Session-Id'], {});
   }
 
   return http.request(

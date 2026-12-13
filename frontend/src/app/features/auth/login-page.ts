@@ -21,6 +21,7 @@ import {
   MfaVerificationInProgressError,
   NoPendingMfaChallengeError,
   UnexpectedAuthResponseError,
+  UnsupportedBrowserError,
 } from '../../core/auth/auth-attempt';
 import { AuthService } from '../../core/auth/auth.service';
 import { AuthSession } from '../../core/auth/auth-session';
@@ -39,6 +40,10 @@ const FALLBACK_COOLDOWN_SECONDS = 30;
 const MAX_WAIT_SECONDS = Number.MAX_SAFE_INTEGER / 1000;
 /** IMF-fixdate, the HTTP-date form servers send, e.g. Wed, 21 Oct 2037 07:28:00 GMT. */
 const HTTP_DATE = /^[A-Z][a-z]{2}, [0-9]{2} [A-Z][a-z]{2} [0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} GMT$/;
+
+/** ADR-0038 section 11. No browser is named: none has been verified yet. */
+const UNSUPPORTED_BROWSER =
+  'Secure sign-in requires browser features that are currently unavailable. Please use a supported, up-to-date browser with site storage enabled. You can still browse our menu without signing in.';
 
 const MESSAGES = {
   rejected: 'That code was not accepted. Enter the current code from your authenticator app.',
@@ -169,6 +174,8 @@ export class LoginPage {
             // Terminal for this attempt: a static message, never the server's text, and no password kept.
             this.form.controls.password.setValue('');
             this.error.set(MESSAGES.enrollment);
+          } else if (err instanceof UnsupportedBrowserError) {
+            this.error.set(UNSUPPORTED_BROWSER);
           } else if (!(err instanceof AuthAttemptSupersededError)) {
             this.error.set(userMessage(err, 'Could not log in. Please try again.'));
           }
@@ -234,6 +241,11 @@ export class LoginPage {
       if (err instanceof AuthAttemptSupersededError) {
         this.verifying.set(false);
       }
+      return;
+    }
+    // Before the retained-challenge branch: a refusal to send is not a rejected code.
+    if (err instanceof UnsupportedBrowserError) {
+      this.leaveVerification(UNSUPPORTED_BROWSER);
       return;
     }
     if (err instanceof MfaChallengeObsoleteError) {

@@ -101,6 +101,14 @@ describe('AuthSession', () => {
     });
   });
 
+  it('holds the server sessionId for the lifecycle, and rotation keeps it (ADR-0038)', () => {
+    session.start('t1', 900, user, 0, 'sid-1');
+    session.rotate('t2', 900, user, session.generation() as number);
+    expect(session.sessionId()).toBe('sid-1');
+    session.clear();
+    expect(session.sessionId()).toBeNull();
+  });
+
   it('never persists the token to web storage', () => {
     session.start('secret-token', 900, user);
     expect(JSON.stringify({ ...localStorage })).not.toContain('secret-token');

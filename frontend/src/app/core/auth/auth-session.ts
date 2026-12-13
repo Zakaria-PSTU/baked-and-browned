@@ -9,6 +9,8 @@ interface ActiveSession {
   /** Epoch milliseconds after which the access token should be treated as expired. */
   readonly expiresAt: number;
   readonly user: SessionUser;
+  /** The server's session (refresh family). An identifier, never a credential (ADR-0038). */
+  readonly sessionId: string | null;
   /** Which sign-in this session belongs to; see {@link AuthSession.generation}. */
   readonly generation: number;
 }
@@ -34,13 +36,20 @@ export class AuthSession {
   /**
    * Starts a new authentication lifecycle (a login, a verification, or the first adoption of a
    * cookie-backed session at app start) and gives it a fresh {@link generation}. `expiresIn` is in
-   * seconds.
+   * seconds. Without a `sessionId` the session can never be refreshed.
    */
-  start(accessToken: string, expiresIn: number, user: SessionUser, now = Date.now()): void {
+  start(
+    accessToken: string,
+    expiresIn: number,
+    user: SessionUser,
+    now = Date.now(),
+    sessionId: string | null = null,
+  ): void {
     this.state.set({
       accessToken,
       expiresAt: now + expiresIn * 1000 - EXPIRY_MARGIN_MS,
       user,
+      sessionId,
       generation: ++this.lastGeneration,
     });
   }
@@ -65,6 +74,7 @@ export class AuthSession {
       accessToken,
       expiresAt: now + expiresIn * 1000 - EXPIRY_MARGIN_MS,
       user,
+      sessionId: current.sessionId,
       generation,
     });
     return true;
@@ -78,6 +88,11 @@ export class AuthSession {
    */
   generation(): number | null {
     return this.state()?.generation ?? null;
+  }
+
+  /** The signed-in server session, or null. */
+  sessionId(): string | null {
+    return this.state()?.sessionId ?? null;
   }
 
   /** Replaces the user details (for example after `GET /auth/me`), keeping the token. */
