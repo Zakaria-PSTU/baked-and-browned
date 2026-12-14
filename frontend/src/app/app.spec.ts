@@ -7,6 +7,7 @@ import { App } from './app';
 import { AdminAccess } from './core/auth/admin-access';
 import { AuthService } from './core/auth/auth.service';
 import { AuthSession } from './core/auth/auth-session';
+import { LogoutReconciliation } from './core/auth/logout-reconciliation';
 import { OTHER_SID, SID } from './core/auth/refresh-transport.testing';
 import { LOGOUT_KEY_PREFIX, SessionOwnerStore } from './core/auth/session-owner';
 import { CatalogApi } from './features/catalog/catalog-api';
@@ -191,8 +192,10 @@ describe('App, after admin access is removed (F-2)', () => {
 describe('App, sign-out notice (CP3-R1b.3b-R1)', () => {
   const user = { id: 'u1', fullName: 'Nusrat', phone: '+8801712345678', role: 'CUSTOMER' as const };
   const CONFIRMED = 'Signed out successfully. Your server session has been ended.';
+  const PENDING =
+    'You have been signed out of this session. Server sign-out has not yet been confirmed.';
   const UNCONFIRMED =
-    'You are signed out on this device. Server sign-out has not yet been confirmed.';
+    'You have been signed out of this session. Server sign-out could not yet be confirmed.';
   const UNPROTECTED =
     'You are signed out in this tab, but your browser could not save the sign-out request. ' +
     'Server sign-out may still be incomplete.';
@@ -257,13 +260,41 @@ describe('App, sign-out notice (CP3-R1b.3b-R1)', () => {
     await fixture.whenStable();
   }
 
-  it('says nothing while signed in, or before the server has answered', async () => {
+  it('says nothing while signed in, and claims no confirmation before the server answers', async () => {
     const { fixture, root } = await signedInOnAccount();
     expect(notices(root)).toEqual([]);
     const request = await logOut(fixture);
     await fixture.whenStable();
-    expect(notices(root)).toEqual([]);
+    expect(notices(root)).toEqual([{ text: PENDING, role: 'status' }]);
+    expect(root.textContent).not.toContain('Signed out successfully');
     request.flush(null, noContent);
+    await settle(fixture);
+  });
+
+  it('leaves for the public page while the logout is still unanswered (R1c)', async () => {
+    const { fixture, root } = await signedInOnAccount();
+    const request = await logOut(fixture);
+    await settle(fixture);
+    expect(TestBed.inject(Router).url).toBe('/');
+    expect(TestBed.inject(AuthSession).isAuthenticated()).toBe(false);
+    expect(notices(root)).toEqual([{ text: PENDING, role: 'status' }]);
+    expect(request.cancelled).toBe(false);
+    request.flush(null, noContent);
+    await settle(fixture);
+    expect(notices(root)).toEqual([{ text: CONFIRMED, role: 'status' }]);
+  });
+
+  it('warns at once when the browser cannot save the sign-out (R1c)', async () => {
+    const { fixture, root } = await signedInOnAccount();
+    const blocked = () => {
+      throw new DOMException('blocked', 'SecurityError');
+    };
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(blocked);
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(blocked);
+    const request = await logOut(fixture);
+    await fixture.whenStable();
+    expect(notices(root)).toEqual([{ text: UNPROTECTED, role: 'alert' }]);
+    request.flush(null, failed);
     await settle(fixture);
   });
 
@@ -330,6 +361,19 @@ describe('App, sign-out notice (CP3-R1b.3b-R1)', () => {
     expect(notices(root)).toEqual([]);
   });
 
+  it('updates the warning once the same session is confirmed on a later trigger (R1c)', async () => {
+    const { fixture, root } = await signedInOnAccount();
+    (await logOut(fixture)).flush(null, failed);
+    await settle(fixture);
+
+    window.dispatchEvent(new Event('online'));
+    // Automatic retries are spaced, so ask the reconciliation directly.
+    void TestBed.inject(LogoutReconciliation).reconcile();
+    http.expectOne('/api/v1/auth/logout').flush(null, noContent);
+    await settle(fixture);
+    expect(notices(root)).toEqual([{ text: CONFIRMED, role: 'status' }]);
+  });
+
   it("an older logout's confirmation neither upgrades the current warning nor announces itself", async () => {
     // An earlier logout that is still unconfirmed, retried in the background.
     TestBed.inject(SessionOwnerStore).recordLogoutIntent(OTHER_SID);
@@ -346,7 +390,7 @@ describe('App, sign-out notice (CP3-R1b.3b-R1)', () => {
     expect(notices(root)).toEqual([{ text: UNCONFIRMED, role: 'alert' }]);
   });
 
-  it('drops "signed out on this device" once another tab has signed in', async () => {
+  it('drops the sign-out notice once another tab has signed in', async () => {
     const { fixture, root } = await signedInOnAccount();
     (await logOut(fixture)).flush(null, failed);
     await settle(fixture);

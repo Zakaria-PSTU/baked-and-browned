@@ -4,6 +4,7 @@ import { Router } from '@angular/router';
 import { catchError, of, switchMap, throwError } from 'rxjs';
 import { ApiConfiguration } from '../api/generated/api-configuration';
 import { AuthAttemptSupersededError } from './auth-attempt';
+import { AuthLockTimeoutError, AuthQueueExpiredError } from './auth-deadlines';
 import { AuthService } from './auth.service';
 import { AuthSession } from './auth-session';
 
@@ -81,7 +82,11 @@ export const authInterceptor: HttpInterceptorFn = (req, next) => {
           const fresh = current !== token ? of(current) : auth.refresh();
           return fresh.pipe(
             catchError((refreshError: unknown) => {
-              if (!(refreshError instanceof AuthAttemptSupersededError) && !replaced()) {
+              // A refresh that was never sent says nothing about the session.
+              const unsent =
+                refreshError instanceof AuthLockTimeoutError ||
+                refreshError instanceof AuthQueueExpiredError;
+              if (!unsent && !(refreshError instanceof AuthAttemptSupersededError) && !replaced()) {
                 session.clear();
                 void router.navigate(['/login'], { queryParams: { returnUrl: router.url } });
               }

@@ -1,5 +1,6 @@
 import { Injectable } from '@angular/core';
 import type { User } from '../api/generated/models';
+import { OWNER_LOCK_ACQUIRE_TIMEOUT } from './auth-deadlines';
 import { webLocksAvailable, withCrossTabLock } from './cross-tab-lock';
 
 /**
@@ -19,6 +20,8 @@ import { webLocksAvailable, withCrossTabLock } from './cross-tab-lock';
  *   had not yet heard of a newer sign-in), or null.
  * - `bb.auth.logout.<sessionId>`: the intention to log that session out. Its **presence** blocks
  *   restore and refresh, whatever it holds; only a server confirmation removes it. No expiry.
+ *   `confirmed: true` in it records a confirmation whose clean-up is still owed, so it is not sent
+ *   again.
  *
  * A read that fails is never taken to mean "nothing there": every such case fails closed.
  *
@@ -131,6 +134,8 @@ function newId(): string | null {
 export class SessionOwnerStore {
   /** Intentions of this tab, so a failed write still blocks here (a reload loses them). */
   private readonly unpersisted = new Set<string>();
+  /** Confirmed by the server, clean-up still owed. */
+  private readonly confirmed = new Set<string>();
 
   /** True when storage can be written and read back and random ids exist. */
   isAvailable(): boolean {
@@ -153,10 +158,13 @@ export class SessionOwnerStore {
   /**
    * Runs `work`, which must only touch storage, while no other tab is changing ownership. Without Web
    * Locks nothing can sign in, so the cleanup that is still possible there runs directly.
+   *
+   * If the lock is not granted in time, `work` never runs and this rejects with
+   * `AuthLockTimeoutError`: there is no unlocked fallback.
    */
   exclusively<T>(work: () => T): Promise<T> {
     return webLocksAvailable()
-      ? withCrossTabLock(OWNER_LOCK, async () => work())
+      ? withCrossTabLock(OWNER_LOCK, async () => work(), { timeout: OWNER_LOCK_ACQUIRE_TIMEOUT })
       : new Promise<T>((resolve) => resolve(work()));
   }
 
@@ -395,26 +403,73 @@ export class SessionOwnerStore {
     return [...ids];
   }
 
+  /** Pending intentions the server has not confirmed. */
+  unconfirmedLogouts(): string[] {
+    return this.pendingLogouts().filter((id) => !this.isLogoutConfirmed(id));
+  }
+
+  /**
+   * Keeps the fact of a confirmation when its clean-up could not run. The intention stays, so the
+   * session stays blocked. Writes one key only, so it needs no lock.
+   */
+  markLogoutConfirmed(sessionId: string): void {
+    this.confirmed.add(sessionId);
+    const key = LOGOUT_KEY_PREFIX + sessionId;
+    try {
+      if (this.get(key).status === 'ok') {
+        globalThis.localStorage.setItem(key, JSON.stringify({ sessionId, confirmed: true }));
+      }
+    } catch {
+      // Held in memory above.
+    }
+  }
+
+  isLogoutConfirmed(sessionId: string): boolean {
+    if (this.confirmed.has(sessionId)) {
+      return true;
+    }
+    const raw = this.get(LOGOUT_KEY_PREFIX + sessionId);
+    if (raw.status !== 'ok') {
+      return false;
+    }
+    try {
+      const stored = JSON.parse(raw.value) as { sessionId?: unknown; confirmed?: unknown } | null;
+      // Only a record that says so about this very session.
+      return stored?.confirmed === true && stored.sessionId === sessionId;
+    } catch {
+      return false;
+    }
+  }
+
   /**
    * The server confirmed that `sessionId` is revoked. The intention is removed only once no owner
    * record names that session, so removing it can never make the session restorable. Call it
    * {@link exclusively}.
+   *
+   * True when the clean-up is complete. Otherwise the confirmation is kept
+   * ({@link markLogoutConfirmed}) and the intention stays, to be cleaned up later.
    */
-  confirmLogout(sessionId: string): void {
+  confirmLogout(sessionId: string): boolean {
     this.release(sessionId);
     const owner = this.readOwner();
-    if (
-      owner.status === 'failed' ||
-      (owner.status === 'ok' && owner.value.sessionId === sessionId)
-    ) {
-      return;
+    const named =
+      owner.status === 'failed' || (owner.status === 'ok' && owner.value.sessionId === sessionId);
+    if (!named) {
+      const key = LOGOUT_KEY_PREFIX + sessionId;
+      try {
+        globalThis.localStorage.removeItem(key);
+      } catch {
+        // Judged by the read-back below.
+      }
+      if (this.get(key).status === 'absent') {
+        this.unpersisted.delete(sessionId);
+        this.confirmed.delete(sessionId);
+        return true;
+      }
     }
-    this.unpersisted.delete(sessionId);
-    try {
-      globalThis.localStorage.removeItem(LOGOUT_KEY_PREFIX + sessionId);
-    } catch {
-      // Stays recorded: blocking a revoked session is harmless.
-    }
+    // Blocking a revoked session is harmless; forgetting that it was confirmed is not.
+    this.markLogoutConfirmed(sessionId);
+    return false;
   }
 
   private readOwner(): Read<SessionOwner> {

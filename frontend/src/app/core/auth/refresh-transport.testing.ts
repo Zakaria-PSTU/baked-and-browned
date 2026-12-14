@@ -1,6 +1,6 @@
 import { HttpClient } from '@angular/common/http';
 import { Provider, inject } from '@angular/core';
-import { firstValueFrom } from 'rxjs';
+import { firstValueFrom, fromEvent, takeUntil } from 'rxjs';
 import { ApiConfiguration } from '../api/generated/api-configuration';
 import { refresh } from '../api/generated/functions';
 import { REFRESH_TRANSPORT, RefreshTransport } from './refresh-transport';
@@ -15,9 +15,11 @@ export function provideHttpClientRefreshTransport(): Provider {
     useFactory: (): RefreshTransport => {
       const http = inject(HttpClient);
       const rootUrl = inject(ApiConfiguration).rootUrl;
-      return async (csrfToken, sessionId) => {
+      return async (csrfToken, sessionId, signal) => {
         const params = { 'X-CSRF-Token': csrfToken, 'X-Session-Id': sessionId };
-        return (await firstValueFrom(refresh(http, rootUrl, params))).body;
+        const sent = refresh(http, rootUrl, params);
+        const request = signal ? sent.pipe(takeUntil(fromEvent(signal, 'abort'))) : sent;
+        return (await firstValueFrom(request)).body;
       };
     },
   };
@@ -30,7 +32,8 @@ export const THIRD_SID = '33333333-3333-4333-8333-333333333333';
 
 /**
  * Tests only: a stand-in for `navigator.locks`, which jsdom lacks. One holder per name, in request
- * order; uncontended work starts synchronously. `ifAvailable` is honoured.
+ * order; uncontended work starts synchronously. `ifAvailable` and `signal` are honoured: aborting
+ * withdraws a waiter and does nothing to a holder.
  */
 export function installLocks() {
   type Callback = (lock: { name: string } | null) => Promise<unknown>;
@@ -55,10 +58,25 @@ export function installLocks() {
     if (ifAvailable && (holding.has(name) || queues.get(name)?.length)) {
       return callback(null);
     }
+    const signal = typeof second !== 'function' ? second.signal : undefined;
     return new Promise((resolve, reject) => {
+      const aborted = () => new DOMException('The lock request was aborted.', 'AbortError');
+      if (signal?.aborted) {
+        reject(aborted());
+        return;
+      }
       const queue = queues.get(name) ?? [];
       queues.set(name, queue);
-      queue.push(() => callback({ name }).then(resolve, reject));
+      const run = () => {
+        signal?.removeEventListener('abort', withdraw);
+        return callback({ name }).then(resolve, reject);
+      };
+      const withdraw = () => {
+        queue.splice(queue.indexOf(run), 1);
+        reject(aborted());
+      };
+      signal?.addEventListener('abort', withdraw);
+      queue.push(run);
       void pump(name);
     });
   };

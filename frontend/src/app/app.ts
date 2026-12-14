@@ -5,7 +5,7 @@ import { filter, map } from 'rxjs';
 import { AdminAccess } from './core/auth/admin-access';
 import { AuthService } from './core/auth/auth.service';
 import { AuthSession } from './core/auth/auth-session';
-import type { LogoutOutcome } from './core/auth/logout-reconciliation';
+import { LOGOUT_MESSAGES } from './core/auth/logout-reconciliation';
 import { SessionOwnerStore } from './core/auth/session-owner';
 import { CartStore } from './features/cart/cart-store';
 import { BackToTop } from './layout/back-to-top';
@@ -13,15 +13,6 @@ import { HomeHero } from './layout/home-hero';
 import { SiteFooter } from './layout/site-footer';
 import { SiteHeader } from './layout/site-header';
 import { StorefrontView } from './layout/storefront-view';
-
-/** What the person is told after signing out; each claims only what its outcome shows. */
-const LOGOUT_NOTICES: Record<Exclude<LogoutOutcome, 'nothing'>, string> = {
-  confirmed: 'Signed out successfully. Your server session has been ended.',
-  unconfirmed: 'You are signed out on this device. Server sign-out has not yet been confirmed.',
-  unprotected:
-    'You are signed out in this tab, but your browser could not save the sign-out request. ' +
-    'Server sign-out may still be incomplete.',
-};
 
 function hasFooter(router: Router): boolean {
   let route = router.routerState.snapshot.root;
@@ -59,19 +50,23 @@ export class App {
   protected readonly cartCount = inject(CartStore).count;
 
   private readonly owners = inject(SessionOwnerStore);
-  /** The service's latest explicit logout, until dismissed. Reconciliation never changes it. */
+  /** What the service can say about signing out, until dismissed. */
   private readonly logoutOutcome = linkedSignal(() => this.auth.logoutStatus());
   /** Never shown over a signed-in session. */
   private readonly shownOutcome = computed(() => {
     const outcome = this.logoutOutcome();
     return this.user() || outcome === 'nothing' ? null : outcome;
   });
-  protected readonly logoutSuccess = computed(() =>
-    this.shownOutcome() === 'confirmed' ? LOGOUT_NOTICES.confirmed : null,
-  );
+  /** Announced politely: confirmed, or still waiting for the server. */
+  protected readonly logoutSuccess = computed(() => {
+    const outcome = this.shownOutcome();
+    return outcome === 'confirmed' || outcome === 'pending' ? LOGOUT_MESSAGES[outcome] : null;
+  });
   protected readonly logoutWarning = computed(() => {
     const outcome = this.shownOutcome();
-    return outcome && outcome !== 'confirmed' ? LOGOUT_NOTICES[outcome] : null;
+    return outcome && outcome !== 'confirmed' && outcome !== 'pending'
+      ? LOGOUT_MESSAGES[outcome]
+      : null;
   });
 
   private readonly url = toSignal(
@@ -114,7 +109,7 @@ export class App {
   }
 
   /**
-   * Another tab signed in: "signed out on this device" is no longer true. The unprotected warning
+   * Another tab signed in: a notice about signing out is out of date. The unprotected warning
    * speaks of this tab only, so it stays.
    */
   protected onStorage(): void {
@@ -124,7 +119,8 @@ export class App {
   }
 
   protected logout(): void {
-    // The local session is cleared even if the request fails; go home either way.
-    this.auth.logout().subscribe({ complete: () => void this.router.navigateByUrl('/') });
+    // Subscribing ends the local session at once; the server's answer is not waited for.
+    this.auth.logout().subscribe();
+    void this.router.navigateByUrl('/');
   }
 }

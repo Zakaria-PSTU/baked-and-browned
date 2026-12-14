@@ -9,6 +9,11 @@ import {
 } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 import { UnsupportedBrowserError } from '../../core/auth/auth-attempt';
+import {
+  AuthLockTimeoutError,
+  AuthQueueExpiredError,
+  AuthRequestTimeoutError,
+} from '../../core/auth/auth-deadlines';
 import { AuthService } from '../../core/auth/auth.service';
 import { webLocksAvailable } from '../../core/auth/cross-tab-lock';
 import { checkoutReturnUrl } from '../../core/auth/safe-return-url';
@@ -23,6 +28,18 @@ export const PASSWORD_MAX = 128;
 /** ADR-0038 section 11. No browser is named: none has been verified yet. */
 const UNSUPPORTED_BROWSER =
   'Secure sign-in requires browser features that are currently unavailable. Please use a supported, up-to-date browser with site storage enabled. You can still browse our menu without signing in.';
+
+/** Only the sign-in that follows registration has deadlines, so the account exists by then. */
+const CREATED_NOT_SIGNED_IN =
+  'Your account was created, but signing you in took too long. Please log in.';
+
+function isDeadline(err: unknown): boolean {
+  return (
+    err instanceof AuthLockTimeoutError ||
+    err instanceof AuthQueueExpiredError ||
+    err instanceof AuthRequestTimeoutError
+  );
+}
 
 function bdMobile(control: AbstractControl<string>): ValidationErrors | null {
   return control.value && !BD_MOBILE_PATTERN.test(normalizeBdMobile(control.value))
@@ -122,7 +139,9 @@ export class RegisterPage {
           this.error.set(
             err instanceof UnsupportedBrowserError
               ? `Your account was created, but you are not signed in. ${UNSUPPORTED_BROWSER}`
-              : userMessage(err, 'Could not create your account. Please try again.'),
+              : isDeadline(err)
+                ? CREATED_NOT_SIGNED_IN
+                : userMessage(err, 'Could not create your account. Please try again.'),
           );
           this.submitting.set(false);
         },

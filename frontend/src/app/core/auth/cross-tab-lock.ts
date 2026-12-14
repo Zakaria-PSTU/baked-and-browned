@@ -1,3 +1,10 @@
+import {
+  AUTH_LOCK_ACQUIRE_TIMEOUT,
+  AuthLockTimeoutError,
+  elapsed,
+  monotonicNow,
+} from './auth-deadlines';
+
 /** Whether tabs can be coordinated. Authentication is refused without it (ADR-0038 section 11). */
 export function webLocksAvailable(): boolean {
   return typeof (globalThis.navigator as Navigator | undefined)?.locks?.request === 'function';
@@ -13,16 +20,56 @@ export function webLocksAvailable(): boolean {
  * Where Web Locks are unavailable it rejects without running `work`: there is no per-tab fallback,
  * which could not coordinate the tabs that share the cookies.
  *
- * The lock is held for as long as the work runs: a request that never completes holds it, and
- * every later sign-in, verification or refresh waits behind it (a logout does not). The deadlines
- * are CP3-R1c.
+ * The lock is held for as long as the work runs, so the work must bound its own waits. Waiting for
+ * the lock is bounded here: after `timeout` the waiter is withdrawn, `work` never runs and the
+ * promise rejects with {@link AuthLockTimeoutError}. Aborting `signal` withdraws a waiter too. Neither
+ * affects work that already holds the lock.
  */
-export function withCrossTabLock<T>(name: string, work: () => Promise<T>): Promise<T> {
+export function withCrossTabLock<T>(
+  name: string,
+  work: () => Promise<T>,
+  options: { readonly timeout?: number; readonly signal?: AbortSignal } = {},
+): Promise<T> {
   const locks = (globalThis.navigator as Navigator | undefined)?.locks;
   if (!locks) {
     return Promise.reject(new Error('Web Locks are not available.'));
   }
-  return locks.request(name, () => work());
+  const { timeout = AUTH_LOCK_ACQUIRE_TIMEOUT, signal } = options;
+  const asked = monotonicNow();
+  const waiter = new AbortController();
+  let granted = false;
+  let timedOut = false;
+  const expire = (): void => {
+    timedOut = true;
+    waiter.abort();
+  };
+  const cancel = (): void => waiter.abort();
+  const timer = setTimeout(expire, timeout);
+  signal?.addEventListener('abort', cancel);
+  if (signal?.aborted) {
+    cancel();
+  }
+  const stopWaiting = (): void => {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', cancel);
+  };
+  return new Promise<T>((resolve, reject) => {
+    const failed = (error: unknown): void => {
+      stopWaiting();
+      reject(!granted && timedOut ? new AuthLockTimeoutError() : error);
+    };
+    locks
+      .request(name, { signal: waiter.signal }, () => {
+        stopWaiting();
+        // A throttled timer may not have fired yet: the clock decides.
+        if (elapsed(asked, timeout)) {
+          return Promise.reject(new AuthLockTimeoutError());
+        }
+        granted = true;
+        return work();
+      })
+      .then((value) => resolve(value as T), failed);
+  });
 }
 
 /**

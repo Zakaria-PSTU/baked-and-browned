@@ -14,6 +14,7 @@ import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import { AuthAttemptSupersededError, UnsupportedBrowserError } from './auth-attempt';
+import { AuthLockTimeoutError, OWNER_LOCK_ACQUIRE_TIMEOUT } from './auth-deadlines';
 import { authInterceptor } from './auth.interceptor';
 import { AuthService } from './auth.service';
 import { AuthSession } from './auth-session';
@@ -162,7 +163,7 @@ describe('Durable logout and cross-tab ownership (CP3-R1b.3b)', () => {
       expect(session.isAuthenticated()).toBe(false);
       const request = logoutOf(SID);
       expect(request.request.keepalive).toBe(true);
-      expect(auth.logoutStatus()).toBeNull(); // nothing is claimed yet
+      expect(auth.logoutStatus()).toBe('pending'); // no confirmation is claimed yet
 
       request.flush(null, noContent);
       expect(await done).toBe('confirmed');
@@ -217,7 +218,7 @@ describe('Durable logout and cross-tab ownership (CP3-R1b.3b)', () => {
       expect(await done).toBe('unconfirmed');
       expect(pending()).toBe(true);
       expect(LOGOUT_MESSAGES.unconfirmed).toBe(
-        'Signed out on this device. Server sign-out could not yet be confirmed.',
+        'You have been signed out of this session. Server sign-out could not yet be confirmed.',
       );
       expect(Object.values(LOGOUT_MESSAGES).join()).not.toContain(SID);
     });
@@ -1057,6 +1058,151 @@ describe('Durable logout and cross-tab ownership (CP3-R1b.3b)', () => {
         expect(session.isAuthenticated()).toBe(false);
         expect(pending()).toBe(true);
       });
+    });
+  });
+
+  describe('a confirmation whose clean-up is incomplete (V24)', () => {
+    const reconcile = () => TestBed.inject(LogoutReconciliation).reconcile();
+    const failRemovals = (prefix: string) => {
+      const remove = Storage.prototype.removeItem;
+      return vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(function (
+        this: Storage,
+        key: string,
+      ) {
+        return key.startsWith(prefix) ? blocked() : remove.call(this, key);
+      });
+    };
+    /** Signs out; the 204 arrives while `fault` is in force. */
+    async function confirmedDespite(fault: (record: string) => { mockRestore(): void }) {
+      signedIn();
+      const record = localStorage.getItem(OWNER_KEY)!;
+      const done = firstValueFrom(auth.logout());
+      const request = logoutOf(SID);
+      await tick();
+      const injected = fault(record);
+      request.flush(null, noContent);
+      expect(await done).toBe('confirmed');
+      expect(pending()).toBe(true);
+      expect(owners.isLogoutConfirmed(SID)).toBe(true);
+      expect(owners.unconfirmedLogouts()).toEqual([]);
+      return injected;
+    }
+    /** Once storage works again: cleaned up, with nothing sent. */
+    async function cleanedUpWithoutResending() {
+      await reconcile();
+      http.expectNone(LOGOUT);
+      expect(pending()).toBe(false);
+      expect(owners.read()?.sessionId).not.toBe(SID);
+    }
+
+    for (const [name, fault] of [
+      ['the owner record cannot be read', () => failReads(OWNER_KEY)],
+      ['the owner record cannot be removed', () => failRemovals(OWNER_KEY)],
+      ['the pending record cannot be removed', () => failRemovals(LOGOUT_KEY_PREFIX)],
+    ] as const) {
+      it(`is kept when ${name}, and cleaned up later without resending`, async () => {
+        const injected = await confirmedDespite((record) => {
+          // Release happened before the request left: put the owner record back in the way.
+          if (name !== 'the pending record cannot be removed') {
+            localStorage.setItem(OWNER_KEY, record);
+          }
+          return fault();
+        });
+        injected.mockRestore();
+        expect(owners.read()).toBeNull();
+        await cleanedUpWithoutResending();
+      });
+    }
+
+    it('never restores the session it is kept for, even after a reload', async () => {
+      const injected = await confirmedDespite((record) => {
+        localStorage.setItem(OWNER_KEY, record);
+        return failRemovals(OWNER_KEY);
+      });
+      injected.mockRestore();
+      expect(storedOwner()?.sessionId).toBe(SID);
+      reload();
+      expect(owners.read()).toBeNull();
+      expect(owners.isLogoutConfirmed(SID)).toBe(true);
+      await auth.restore();
+      http.expectNone(REFRESH);
+      await tick();
+      http.expectNone(LOGOUT);
+      expect(pending()).toBe(false);
+    });
+
+    it('is held in memory when it cannot be written', async () => {
+      const set = Storage.prototype.setItem;
+      const injected = await confirmedDespite(() => {
+        const removal = failRemovals(LOGOUT_KEY_PREFIX);
+        const writes = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+          this: Storage,
+          key: string,
+          value: string,
+        ) {
+          return key.startsWith(LOGOUT_KEY_PREFIX) ? blocked() : set.call(this, key, value);
+        });
+        return {
+          mockRestore: () => {
+            removal.mockRestore();
+            writes.mockRestore();
+          },
+        };
+      });
+      expect(localStorage.getItem(LOGOUT_KEY_PREFIX + SID)).not.toContain('confirmed');
+      injected.mockRestore();
+      await cleanedUpWithoutResending();
+    });
+
+    it('is believed only when the record names its own session', async () => {
+      localStorage.setItem(
+        LOGOUT_KEY_PREFIX + SID,
+        JSON.stringify({ sessionId: OTHER_SID, confirmed: true }),
+      );
+      expect(owners.isLogoutConfirmed(SID)).toBe(false);
+      void reconcile();
+      logoutOf(SID).flush(null, noContent);
+      await tick();
+      expect(pending()).toBe(false);
+    });
+
+    it("keeps the sign-in sweep's confirmation the same way", async () => {
+      owners.recordLogoutIntent(OTHER_SID);
+      const done = signIn();
+      // The sign-in also retries the older intention; that attempt is not what confirms it.
+      await answerAll(500);
+      const removal = failRemovals(LOGOUT_KEY_PREFIX);
+      http.expectOne(LOGIN).flush({ ...body('t2'), revokedSessionIds: [OTHER_SID] });
+      await done;
+      expect(pending(OTHER_SID)).toBe(true);
+      expect(owners.isLogoutConfirmed(OTHER_SID)).toBe(true);
+      removal.mockRestore();
+      await reconcile();
+      http.expectNone(LOGOUT);
+      expect(pending(OTHER_SID)).toBe(false);
+      expect(owners.read()?.sessionId).toBe(SID);
+    });
+
+    it("keeps the sweep's confirmation when the ownership lock is not to be had", async () => {
+      owners.recordLogoutIntent(OTHER_SID);
+      owners.recordLogoutIntent(THIRD_SID);
+      const done = signIn().catch((error: unknown) => error);
+      await answerAll(500);
+      const request = http.expectOne(LOGIN);
+      const holder = locks.hold(OWNER_LOCK);
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      request.flush({ ...body('t2'), revokedSessionIds: [OTHER_SID] });
+      await vi.advanceTimersByTimeAsync(OWNER_LOCK_ACQUIRE_TIMEOUT);
+      vi.useRealTimers();
+      expect(await done).toBeInstanceOf(AuthLockTimeoutError);
+      expect(session.isAuthenticated()).toBe(false);
+      expect(pending(OTHER_SID)).toBe(true);
+      expect(owners.isLogoutConfirmed(OTHER_SID)).toBe(true);
+      // Not in the sweep's list: unknown, not ended.
+      expect(owners.isLogoutConfirmed(THIRD_SID)).toBe(false);
+      logoutOf(SID).flush(null, noContent); // the session that could not be adopted
+      holder.release();
+      await tick();
     });
   });
 });

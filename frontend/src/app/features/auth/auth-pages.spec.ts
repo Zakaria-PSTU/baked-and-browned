@@ -1069,4 +1069,75 @@ describe('auth pages', () => {
       },
     );
   });
+
+  describe('deadline feedback (CP3-R1c)', () => {
+    const useFakeTimers = () =>
+      vi.useFakeTimers({
+        toFake: [
+          'setTimeout',
+          'clearTimeout',
+          'setInterval',
+          'clearInterval',
+          'Date',
+          'performance',
+        ],
+      });
+
+    async function submitted() {
+      const fixture = TestBed.createComponent(LoginPage);
+      await fixture.whenStable();
+      const root = fixture.nativeElement as HTMLElement;
+      setValue(root, 'identifier', '01712345678');
+      setValue(root, 'password', 'correct horse battery');
+      useFakeTimers();
+      submit(root);
+      return { fixture, root };
+    }
+
+    const alertAfter = async (
+      fixture: { detectChanges(): void },
+      root: HTMLElement,
+      milliseconds: number,
+    ) => {
+      await vi.advanceTimersByTimeAsync(milliseconds);
+      fixture.detectChanges();
+      return root.querySelector('[role="alert"]')?.textContent ?? '';
+    };
+
+    it('says the password was not sent when another tab kept sign-in busy', async () => {
+      const holder = locks.hold();
+      const { fixture, root } = await submitted();
+      expect(await alertAfter(fixture, root, 10_000)).toContain('your password was not sent');
+      holder.release();
+      await vi.advanceTimersByTimeAsync(0);
+      http.expectNone('/api/v1/auth/login');
+    });
+
+    it('does not claim to know the outcome of an unanswered sign-in', async () => {
+      csrf = 'csrf-1';
+      const { fixture, root } = await submitted();
+      const request = http.expectOne('/api/v1/auth/login');
+      expect(await alertAfter(fixture, root, 15_000)).toContain(
+        'It is not known whether you were signed in',
+      );
+      expect(request.cancelled).toBe(true);
+    });
+
+    it('says a new account exists when only the sign-in ran out of time', async () => {
+      const fixture = TestBed.createComponent(RegisterPage);
+      await fixture.whenStable();
+      const root = fixture.nativeElement as HTMLElement;
+      setValue(root, 'fullName', 'Nusrat Jahan');
+      setValue(root, 'phone', '017 1234 5678');
+      setValue(root, 'password', 'correct horse battery');
+      setValue(root, 'confirmPassword', 'correct horse battery');
+      useFakeTimers();
+      submit(root);
+      http.expectOne('/api/v1/auth/register').flush(user, { status: 201, statusText: 'Created' });
+      await vi.advanceTimersByTimeAsync(0);
+      http.expectOne('/api/v1/auth/login');
+      expect(await alertAfter(fixture, root, 15_000)).toContain('Your account was created');
+      expect(navigateByUrl).not.toHaveBeenCalled();
+    });
+  });
 });

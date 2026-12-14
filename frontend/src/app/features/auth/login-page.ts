@@ -23,6 +23,11 @@ import {
   UnexpectedAuthResponseError,
   UnsupportedBrowserError,
 } from '../../core/auth/auth-attempt';
+import {
+  AuthLockTimeoutError,
+  AuthQueueExpiredError,
+  AuthRequestTimeoutError,
+} from '../../core/auth/auth-deadlines';
 import { AuthService } from '../../core/auth/auth.service';
 import { AuthSession } from '../../core/auth/auth-session';
 import { checkoutReturnUrl, safeReturnUrl } from '../../core/auth/safe-return-url';
@@ -45,7 +50,14 @@ const HTTP_DATE = /^[A-Z][a-z]{2}, [0-9]{2} [A-Z][a-z]{2} [0-9]{4} [0-9]{2}:[0-9
 const UNSUPPORTED_BROWSER =
   'Secure sign-in requires browser features that are currently unavailable. Please use a supported, up-to-date browser with site storage enabled. You can still browse our menu without signing in.';
 
+const NOT_SENT =
+  'Sign-in could not start in time, so your password was not sent. Please try again.';
+const NO_ANSWER =
+  'The server did not respond in time. It is not known whether you were signed in. Please try again.';
+const NOT_COMPLETED = 'Sign-in could not be completed. Please try again.';
+
 const MESSAGES = {
+  unsent: 'Verification could not start in time, so your code was not sent. Please sign in again.',
   rejected: 'That code was not accepted. Enter the current code from your authenticator app.',
   rateLimited: 'Too many attempts. Please wait before trying again.',
   rateLimitedPastExpiry:
@@ -176,6 +188,12 @@ export class LoginPage {
             this.error.set(MESSAGES.enrollment);
           } else if (err instanceof UnsupportedBrowserError) {
             this.error.set(UNSUPPORTED_BROWSER);
+          } else if (err instanceof AuthQueueExpiredError) {
+            this.error.set(NOT_SENT);
+          } else if (err instanceof AuthRequestTimeoutError) {
+            this.error.set(NO_ANSWER);
+          } else if (err instanceof AuthLockTimeoutError) {
+            this.error.set(NOT_COMPLETED);
           } else if (!(err instanceof AuthAttemptSupersededError)) {
             this.error.set(userMessage(err, 'Could not log in. Please try again.'));
           }
@@ -254,6 +272,14 @@ export class LoginPage {
     }
     if (err instanceof MfaChallengeExpiredError || err instanceof NoPendingMfaChallengeError) {
       this.leaveVerification(MESSAGES.expired);
+      return;
+    }
+    if (err instanceof AuthQueueExpiredError) {
+      this.leaveVerification(MESSAGES.unsent);
+      return;
+    }
+    if (err instanceof AuthRequestTimeoutError) {
+      this.leaveVerification(MESSAGES.ambiguous);
       return;
     }
     const http = err instanceof HttpErrorResponse ? err : null;

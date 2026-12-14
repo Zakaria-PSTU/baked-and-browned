@@ -498,7 +498,7 @@ describe('withCrossTabLock', () => {
       configurable: true,
       value: {
         // Minimal exclusive lock: each request waits for the previous one to finish.
-        request: (name: string, callback: () => Promise<unknown>) => {
+        request: (name: string, _options: LockOptions, callback: () => Promise<unknown>) => {
           order.push(`acquire ${name}`);
           const run = tail.then(callback);
           tail = run.catch(() => undefined);

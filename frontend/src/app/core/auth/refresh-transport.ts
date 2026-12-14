@@ -7,9 +7,13 @@ import type { AuthResponse } from '../api/generated/models';
 /**
  * Sends `POST /auth/refresh` for the session `sessionId` with the given CSRF header. Resolves with the response body, or
  * rejects with an {@link HttpErrorResponse} carrying the HTTP status (0 for a network failure),
- * so callers handle it exactly like an `HttpClient` error.
+ * so callers handle it exactly like an `HttpClient` error. Aborting `signal` cancels the request.
  */
-export type RefreshTransport = (csrfToken: string, sessionId: string) => Promise<AuthResponse>;
+export type RefreshTransport = (
+  csrfToken: string,
+  sessionId: string,
+  signal?: AbortSignal,
+) => Promise<AuthResponse>;
 
 /**
  * How the refresh request is sent. In the app it is {@link keepaliveRefreshTransport}; tests may
@@ -31,13 +35,14 @@ export function keepaliveRefreshTransport(
   fetchFn: typeof fetch = (input, init) => globalThis.fetch(input, init),
 ): RefreshTransport {
   const url = rootUrl + refresh.PATH;
-  return async (csrfToken, sessionId) => {
+  return async (csrfToken, sessionId, signal) => {
     let response: Response;
     try {
       response = await fetchFn(url, {
         method: 'POST',
         keepalive: true,
         credentials: 'same-origin',
+        signal,
         headers: {
           Accept: 'application/json',
           'X-CSRF-Token': csrfToken,

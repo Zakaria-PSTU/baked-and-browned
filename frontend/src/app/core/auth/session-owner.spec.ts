@@ -415,3 +415,37 @@ describe('SessionOwnerStore (ADR-0038)', () => {
     });
   });
 });
+
+describe('SessionOwnerStore, confirmations (CP3-R1c-R1)', () => {
+  let store: SessionOwnerStore;
+  const key = 'bb.auth.logout.' + SID;
+
+  beforeEach(() => {
+    localStorage.clear();
+    store = TestBed.inject(SessionOwnerStore);
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('says whether the clean-up is complete, and keeps the confirmation when it is not', () => {
+    store.recordLogoutIntent(SID);
+    const removal = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
+      throw new DOMException('blocked', 'SecurityError');
+    });
+    expect(store.confirmLogout(SID)).toBe(false);
+    expect(store.hasLogoutIntent(SID)).toBe(true);
+    expect(store.isLogoutConfirmed(SID)).toBe(true);
+    removal.mockRestore();
+    expect(store.confirmLogout(SID)).toBe(true);
+    expect(localStorage.getItem(key)).toBeNull();
+    expect(store.isLogoutConfirmed(SID)).toBe(false);
+  });
+
+  it('believes a stored confirmation only for the session it names', () => {
+    localStorage.setItem(key, JSON.stringify({ sessionId: OTHER, confirmed: true }));
+    expect(store.isLogoutConfirmed(SID)).toBe(false);
+    localStorage.setItem(key, JSON.stringify({ confirmed: true }));
+    expect(store.isLogoutConfirmed(SID)).toBe(false);
+    localStorage.setItem(key, JSON.stringify({ sessionId: SID, confirmed: true }));
+    expect(store.isLogoutConfirmed(SID)).toBe(true);
+  });
+});
