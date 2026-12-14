@@ -7,6 +7,7 @@ import {
   inject,
   input,
   signal,
+  untracked,
 } from '@angular/core';
 import { rxResource } from '@angular/core/rxjs-interop';
 import { RouterLink } from '@angular/router';
@@ -53,6 +54,10 @@ export class ProductPage {
   private readonly cart = inject(CartStore);
 
   protected readonly selection = signal<Selection>(EMPTY_SELECTION);
+
+  /** Who the typed messages belong to (V28); null while nothing is typed. */
+  private textOwner: string | null = null;
+  protected readonly textDropped = signal(false);
 
   protected readonly quantity = signal(1);
 
@@ -125,7 +130,25 @@ export class ProductPage {
       this.touched.set(new Set());
       this.quantity.set(1);
       this.added.set(false);
+      this.textOwner = null;
+      this.textDropped.set(false);
     });
+    // This page is public and stays open when the sign-in changes: unsent messages do not.
+    effect(() => {
+      this.cart.owner();
+      untracked(() => this.dropForeignText());
+    });
+  }
+
+  /** True when messages typed under another owner were just removed. */
+  private dropForeignText(): boolean {
+    if (this.textOwner === null || this.textOwner === this.cart.currentOwner()) {
+      return false;
+    }
+    this.textOwner = null;
+    this.selection.update((s) => ({ ...s, texts: new Map() }));
+    this.textDropped.set(true);
+    return true;
   }
 
   protected chosen(optionId: string): boolean {
@@ -156,7 +179,14 @@ export class ProductPage {
   }
 
   protected type(group: CustomizationGroup, event: Event): void {
-    const value = (event.target as HTMLTextAreaElement).value;
+    const box = event.target as HTMLTextAreaElement;
+    if (this.dropForeignText()) {
+      // What is in the box still contains the previous owner's words.
+      box.value = '';
+    }
+    const value = box.value;
+    this.textOwner = this.cart.currentOwner();
+    this.textDropped.set(false);
     this.selection.update((s) => setText(s, group.id, value));
     this.added.set(false);
     this.touch(group);
@@ -183,6 +213,9 @@ export class ProductPage {
 
   protected addToCart(event: Event): void {
     event.preventDefault();
+    if (this.dropForeignText()) {
+      return;
+    }
     const p = this.product.value();
     const line = this.cartLine();
     if (!p || !line || this.cart.full()) {

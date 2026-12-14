@@ -862,7 +862,7 @@ describe('auth pages', () => {
       await fixture.whenStable();
     }
 
-    it('returns to checkout once registered and signed in, with the cart untouched', async () => {
+    it('returns to checkout once registered and signed in, keeping the cart but not guest text', async () => {
       localStorage.clear();
       const cart = TestBed.inject(CartStore);
       cart.add({
@@ -882,7 +882,17 @@ describe('auth pages', () => {
       await registerAndLogIn('/checkout');
 
       expect(navigateByUrl).toHaveBeenCalledExactlyOnceWith('/checkout');
-      expect(cart.items()).toEqual(before);
+      // V28: the guest's message does not move to the new account; everything else does.
+      expect(cart.items()).toEqual([
+        {
+          id: before[0].id,
+          slug: before[0].slug,
+          productName: before[0].productName,
+          choices: ['Size: 2 kg'],
+          line: { ...before[0].line, customTexts: {} },
+          needsText: true,
+        },
+      ]);
       localStorage.clear();
     });
 

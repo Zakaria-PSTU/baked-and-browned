@@ -1,6 +1,13 @@
 <section class="mx-auto max-w-3xl">
   <h1 class="text-center bb-heading">Your cart</h1>
 
+  @if (cart.cleanupUnconfirmed()) {
+    <p class="mt-4 bb-alert bb-alert-error" role="alert" data-testid="cleanup-warning">
+      We could not clear a personal message from this browser's storage. It is hidden here, but it
+      may still be saved. On a shared device, clear this site's data in your browser settings.
+    </p>
+  }
+
   @if (cart.items().length === 0) {
     <div class="py-10 text-center">
       <p class="text-muted">Your cart is empty.</p>
@@ -25,6 +32,12 @@
                   <li class="wrap-anywhere">{{ choice }}</li>
                 }
               </ul>
+            }
+            @if (item.needsText) {
+              <p class="text-sm text-red-700" data-testid="needs-text">
+                Your personal message was removed because the sign-in changed. Remove this item,
+                then add it again with your message.
+              </p>
             }
           </div>
           <div class="flex items-center gap-4">
