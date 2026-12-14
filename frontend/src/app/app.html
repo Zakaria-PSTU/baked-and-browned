@@ -4,66 +4,85 @@
   [class.bg-stone-50]="isAdminRoute()"
   [class.text-stone-900]="isAdminRoute()"
 >
-  @if (isAdminRoute()) {
-    <header
-      class="border-b bg-white"
-      [class.border-line]="!isAdminRoute()"
-      [class.border-stone-200]="isAdminRoute()"
-    >
-      <div class="bb-shell-bar mx-auto flex max-w-6xl items-center justify-between px-4 py-4">
-        <a routerLink="/" class="bb-wordmark text-xl font-semibold tracking-tight">{{
-          brandName
-        }}</a>
-        <nav aria-label="Account" class="flex items-center gap-4 text-sm">
-          <a
-            routerLink="/cart"
-            routerLinkActive="font-semibold"
-            class="hover:underline"
-            data-testid="cart-link"
-            >Cart
-            @if (cartCount() > 0) {
-              <span
-                class="bb-badge ml-1 rounded-full px-2 py-0.5 text-xs text-white"
-                [class.bg-amber-800]="isAdminRoute()"
-                >{{ cartCount() }}</span
-              >
-            }
-          </a>
-          @if (user(); as u) {
-            @if (isAdmin()) {
-              <a routerLink="/admin" routerLinkActive="font-semibold" class="hover:underline"
-                >Dashboard</a
-              >
-            }
+  <!-- Both headers can name the signed-in user, so they go with the protected content. -->
+  @if (!privacy.concealed()) {
+    @if (isAdminRoute()) {
+      <header
+        class="border-b bg-white"
+        [class.border-line]="!isAdminRoute()"
+        [class.border-stone-200]="isAdminRoute()"
+      >
+        <div class="bb-shell-bar mx-auto flex max-w-6xl items-center justify-between px-4 py-4">
+          <a routerLink="/" class="bb-wordmark text-xl font-semibold tracking-tight">{{
+            brandName
+          }}</a>
+          <nav aria-label="Account" class="flex items-center gap-4 text-sm">
             <a
-              routerLink="/orders"
+              routerLink="/cart"
               routerLinkActive="font-semibold"
-              [routerLinkActiveOptions]="{ exact: true }"
               class="hover:underline"
-              >My orders</a
-            >
-            <a routerLink="/account" routerLinkActive="font-semibold" class="hover:underline">{{
-              u.fullName
-            }}</a>
-            <button type="button" class="hover:underline" (click)="logout()">Log out</button>
-          } @else {
-            <a routerLink="/login" routerLinkActive="font-semibold" class="hover:underline"
-              >Log in</a
-            >
-            <a
-              routerLink="/register"
-              class="bb-nav-cta rounded-md px-3 py-1.5 font-medium"
-              [class.bg-amber-800]="isAdminRoute()"
-              [class.text-white]="isAdminRoute()"
-              [class.hover:bg-amber-900]="isAdminRoute()"
-              >Register</a
-            >
-          }
-        </nav>
-      </div>
-    </header>
-  } @else {
-    <bb-site-header (logoutRequested)="logout()" />
+              data-testid="cart-link"
+              >Cart
+              @if (cartCount() > 0) {
+                <span
+                  class="bb-badge ml-1 rounded-full px-2 py-0.5 text-xs text-white"
+                  [class.bg-amber-800]="isAdminRoute()"
+                  >{{ cartCount() }}</span
+                >
+              }
+            </a>
+            @if (user(); as u) {
+              @if (isAdmin()) {
+                <a routerLink="/admin" routerLinkActive="font-semibold" class="hover:underline"
+                  >Dashboard</a
+                >
+              }
+              <a
+                routerLink="/orders"
+                routerLinkActive="font-semibold"
+                [routerLinkActiveOptions]="{ exact: true }"
+                class="hover:underline"
+                >My orders</a
+              >
+              <a routerLink="/account" routerLinkActive="font-semibold" class="hover:underline">{{
+                u.fullName
+              }}</a>
+              <button type="button" class="hover:underline" (click)="logout()">Log out</button>
+            } @else {
+              <a routerLink="/login" routerLinkActive="font-semibold" class="hover:underline"
+                >Log in</a
+              >
+              <a
+                routerLink="/register"
+                class="bb-nav-cta rounded-md px-3 py-1.5 font-medium"
+                [class.bg-amber-800]="isAdminRoute()"
+                [class.text-white]="isAdminRoute()"
+                [class.hover:bg-amber-900]="isAdminRoute()"
+                >Register</a
+              >
+            }
+          </nav>
+        </div>
+      </header>
+    } @else {
+      <bb-site-header (logoutRequested)="logout()" />
+    }
+  }
+  @if (privacy.barrier(); as state) {
+    <div role="status" data-testid="privacy-barrier" class="mx-auto max-w-6xl px-4 py-4 text-sm">
+      @if (state === 'failed') {
+        <p>We could not confirm your sign-in, so your details are hidden.</p>
+        <p class="mt-2 flex gap-4">
+          <button type="button" class="font-medium underline" (click)="privacy.retry()">
+            Try again
+          </button>
+          <a routerLink="/" class="underline">Home</a>
+          <a routerLink="/menu" class="underline">Menu</a>
+        </p>
+      } @else {
+        <p>Checking your sign-in…</p>
+      }
+    </div>
   }
   <!--
     The home page runs edge to edge; its sections set their own widths. Elsewhere the extra space
@@ -82,26 +101,13 @@
     @if (showHero()) {
       <bb-home-hero />
     }
-    @if (adminAccessRemoved()) {
-      <div
-        role="alert"
-        data-testid="admin-access-removed"
-        class="mb-6 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900"
-      >
-        <p class="font-semibold">Admin access removed</p>
-        <p class="mt-1">
-          Your account no longer has admin access, so this page is read-only and nothing on it can
-          be changed. You are still signed in.
-          <a routerLink="/" class="font-medium underline">Go to the shop</a>
-        </p>
-      </div>
-    }
-    <div
-      [inert]="adminAccessRemoved()"
-      [class.admin-access-removed]="adminAccessRemoved()"
-      data-testid="page"
-    >
-      <router-outlet />
+    <div data-testid="page">
+      <!-- Removed, not hidden, whenever the session does not allow the page (ProtectedContent). -->
+      @for (key of [privacy.contentKey()]; track key) {
+        @if (privacy.showPage()) {
+          <router-outlet (activate)="privacy.activated()" />
+        }
+      }
     </div>
   </main>
   @if (showFooter()) {
@@ -128,6 +134,18 @@
         </div>
       }
     </div>
+    @if (privacy.adminAccessRemoved()) {
+      <div
+        role="alert"
+        data-testid="admin-access-removed"
+        class="pointer-events-auto max-w-xl rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900"
+      >
+        <p class="font-semibold">Admin access removed</p>
+        <p class="mt-1">
+          Your account no longer has admin access, so that page was closed. You are still signed in.
+        </p>
+      </div>
+    }
     @if (logoutWarning(); as message) {
       <div
         role="alert"

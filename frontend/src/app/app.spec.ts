@@ -6,6 +6,7 @@ import { Router, provideRouter } from '@angular/router';
 import { App } from './app';
 import { AdminAccess } from './core/auth/admin-access';
 import { AuthService } from './core/auth/auth.service';
+import { requireAdmin } from './core/auth/auth.guards';
 import { AuthSession } from './core/auth/auth-session';
 import { LogoutReconciliation } from './core/auth/logout-reconciliation';
 import { OTHER_SID, SID } from './core/auth/refresh-transport.testing';
@@ -112,7 +113,7 @@ describe('App, after admin access is removed (F-2)', () => {
       providers: [
         categoriesStub,
         provideRouter([
-          { path: 'admin', component: AdminStubPage },
+          { path: 'admin', canMatch: [requireAdmin], component: AdminStubPage },
           { path: '', component: ShopStubPage },
         ]),
         provideHttpClient(),
@@ -138,45 +139,19 @@ describe('App, after admin access is removed (F-2)', () => {
     return root;
   }
 
-  it('keeps the admin page visible but read-only, under an inline message, and still signed in', async () => {
+  it('closes the admin page, under a message on the shop, and stays signed in', async () => {
     const root = await demotedOn('/admin');
 
     const alert = root.querySelector('[data-testid="admin-access-removed"]');
     expect(alert?.getAttribute('role')).toBe('alert');
     expect(alert?.textContent).toContain('Admin access removed');
     expect(alert?.textContent).toContain('You are still signed in.');
-    const page = root.querySelector<HTMLElement>('[data-testid="page"]');
-    expect(page?.inert).toBe(true);
-    expect(page?.textContent).toContain('Approve');
+    expect(TestBed.inject(Router).url).toBe('/');
+    // The page is gone, not merely disabled: no data, stale error or action is left.
+    expect(root.textContent).not.toContain('Approve');
+    expect(root.querySelector('[data-testid="stale-error"]')).toBeNull();
     // Admin navigation is gone; the customer session is not.
     expect(root.querySelector('nav a[href="/admin"]')).toBeNull();
-    expect(root.querySelector('nav')?.textContent).toContain('Log out');
-    expect(TestBed.inject(AuthSession).isAuthenticated()).toBe(true);
-  });
-
-  it('replaces the page’s stale "try again" error with the admin access message', async () => {
-    const fixture = TestBed.createComponent(App);
-    await TestBed.inject(Router).navigateByUrl('/admin');
-    await fixture.whenStable();
-    const root = fixture.nativeElement as HTMLElement;
-    const stale = () => root.querySelector<HTMLElement>('[data-testid="stale-error"]');
-    // Before any demotion, a page's own error is shown as usual.
-    expect(getComputedStyle(stale()!).display).not.toBe('none');
-
-    TestBed.inject(AdminAccess).confirmAfterForbidden().subscribe();
-    TestBed.inject(HttpTestingController)
-      .expectOne('/api/v1/auth/me')
-      .flush({ ...admin, role: 'CUSTOMER' });
-    await fixture.whenStable();
-
-    // The stale error is hidden; only the shell's message, outside the page, is announced.
-    expect(getComputedStyle(stale()!).display).toBe('none');
-    const visibleAlerts = [...root.querySelectorAll<HTMLElement>('[role="alert"]')].filter(
-      (el) => getComputedStyle(el).display !== 'none',
-    );
-    expect(visibleAlerts.map((el) => el.dataset['testid'])).toEqual(['admin-access-removed']);
-    // Still read-only, still signed in.
-    expect(root.querySelector<HTMLElement>('[data-testid="page"]')?.inert).toBe(true);
     expect(TestBed.inject(AuthSession).isAuthenticated()).toBe(true);
   });
 
@@ -184,7 +159,7 @@ describe('App, after admin access is removed (F-2)', () => {
     const root = await demotedOn('/');
 
     expect(root.querySelector('[data-testid="admin-access-removed"]')).toBeNull();
-    expect(root.querySelector<HTMLElement>('[data-testid="page"]')?.inert).toBe(false);
+    expect(root.querySelector('[data-testid="page"]')?.textContent).toContain('Shop');
     expect(root.querySelector('nav a[href="/admin"]')).toBeNull();
   });
 });

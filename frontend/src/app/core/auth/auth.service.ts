@@ -8,10 +8,12 @@ import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core'
 import {
   Observable,
   catchError,
+  concat,
   defer,
   finalize,
   firstValueFrom,
   from,
+  ignoreElements,
   map,
   shareReplay,
   switchMap,
@@ -565,6 +567,41 @@ export class AuthService {
     this.inFlightRefresh = shared;
     this.inFlightTarget = target;
     return shared;
+  }
+
+  /**
+   * Drops the in-memory session unless it is, verifiably, still the shared owner (see
+   * {@link syncOwnership}); true while a session remains. Sends and writes nothing.
+   */
+  confirmOwnership(): boolean {
+    this.syncOwnership();
+    return this.session.isAuthenticated();
+  }
+
+  /**
+   * A {@link refresh} whose request is sent after this is subscribed: for a caller that needs the
+   * server's answer as of now, not one asked for earlier.
+   *
+   * A refresh already under way for this session is waited for, never run beside: its success is
+   * not this caller's answer, so another follows it; its failure is passed on and nothing more is
+   * sent, whether the session was refused or the outcome is unknown. `stillWanted` is asked before
+   * that second request.
+   */
+  refreshAfterCurrent(stillWanted: () => boolean): Observable<string> {
+    return defer(() => {
+      const earlier = this.inFlightRefresh;
+      if (!earlier || this.inFlightTarget !== this.session.sessionId()) {
+        return this.refresh();
+      }
+      const next = defer(() => {
+        // It has completed, but its own clean-up has not run yet: do not join it again.
+        if (this.inFlightRefresh === earlier) {
+          this.inFlightRefresh = null;
+        }
+        return stillWanted() ? this.refresh() : throwError(() => new AuthAttemptSupersededError());
+      });
+      return concat(earlier.pipe(ignoreElements()), next);
+    });
   }
 
   /**

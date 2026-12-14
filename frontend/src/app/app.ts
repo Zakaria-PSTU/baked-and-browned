@@ -2,10 +2,10 @@ import { ChangeDetectionStrategy, Component, computed, inject, linkedSignal } fr
 import { toSignal } from '@angular/core/rxjs-interop';
 import { NavigationEnd, Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { filter, map } from 'rxjs';
-import { AdminAccess } from './core/auth/admin-access';
 import { AuthService } from './core/auth/auth.service';
 import { AuthSession } from './core/auth/auth-session';
 import { LOGOUT_MESSAGES } from './core/auth/logout-reconciliation';
+import { ProtectedContent } from './core/auth/protected-content';
 import { SessionOwnerStore } from './core/auth/session-owner';
 import { CartStore } from './features/cart/cart-store';
 import { BackToTop } from './layout/back-to-top';
@@ -95,14 +95,8 @@ export class App {
   );
   protected readonly showFooter = computed(() => !this.isAdminRoute() && this.footerRoute());
 
-  /**
-   * F-2: the admin page on screen was opened before this user's admin access was removed. It stays
-   * visible but read-only, under an inline message, until the user leaves it.
-   */
-  private readonly adminAccess = inject(AdminAccess);
-  protected readonly adminAccessRemoved = computed(
-    () => this.adminAccess.removed() && this.url().startsWith('/admin'),
-  );
+  /** Whether the routed page and the signed-in identity may be in the DOM at all. */
+  protected readonly privacy = inject(ProtectedContent);
 
   protected dismissLogoutNotice(): void {
     this.logoutOutcome.set(null);
