@@ -1,7 +1,7 @@
 import { Injectable } from '@angular/core';
 
 /** `localStorage` key of the in-flight refresh marker. */
-export const IN_FLIGHT_KEY = 'bb.auth.refresh-in-flight.v1';
+export const IN_FLIGHT_KEY = 'bb.auth.refresh-in-flight.v2';
 
 /** How long after a refresh started a later page waits for its rotated cookies (ADR-0023 rev 4). */
 export const RECOVERY_BUDGET_MS = 5000;
@@ -12,7 +12,7 @@ export const RECOVERY_POLL_MS = 100;
 interface InFlightMarker {
   /** When the refresh was sent (epoch ms). */
   ts: number;
-  /** The readable XSRF-TOKEN value then; not a secret. Every successful refresh replaces it. */
+  /** The session's `bb_rot_<id>` evidence value then; not a secret. Only its sign-in or refresh response replaces it. */
   xsrf: string | null;
 }
 
@@ -68,10 +68,11 @@ export class RefreshRecovery {
     // rather than from the refresh's response, so it can no longer prove a rotation (which replaces
     // the value in place). Fails closed; sampled every poll, so a sub-poll clear is not excluded.
     let seenMissing = false;
+    // No evidence cookie when the refresh was sent means no later value can prove anything.
     const rotated = (): boolean => {
       const now = readXsrf();
       seenMissing ||= now === null;
-      return !seenMissing && now !== marker.xsrf;
+      return marker.xsrf !== null && !seenMissing && now !== marker.xsrf;
     };
     // A marker from the future (clock change) waits at most one budget.
     const deadline = Math.min(marker.ts, Date.now()) + RECOVERY_BUDGET_MS;

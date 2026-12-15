@@ -61,6 +61,7 @@ import {
 } from './logout-reconciliation';
 import { RefreshRecovery } from './refresh-recovery';
 import { REFRESH_TRANSPORT } from './refresh-transport';
+import { readRotationEvidence } from './rotation-evidence';
 import { LOGOUT_KEY_PREFIX, SessionOwner, SessionOwnerStore, isSessionId } from './session-owner';
 
 /** Web Lock name serializing refreshes across tabs (see {@link withCrossTabLock}). */
@@ -480,7 +481,9 @@ export class AuthService {
     const shared: Observable<string> = defer(() =>
       this.locked(async () => {
         // A refresh interrupted by an earlier page may still be storing its rotated cookies.
-        const recovered = await this.recovery.awaitInterruptedRefresh(() => this.xsrf.getToken());
+        const recovered = await this.recovery.awaitInterruptedRefresh(() =>
+          readRotationEvidence(target),
+        );
         // Waiting for the lock (and the recovery) took time: re-validate before sending anything.
         if (!stillWanted()) {
           throw abandon();
@@ -502,7 +505,7 @@ export class AuthService {
         expired();
         // The CSRF cookie is read inside the lock: another tab may just have rotated it.
         const csrfToken = this.csrfToken();
-        this.recovery.markInFlight(this.xsrf.getToken());
+        this.recovery.markInFlight(readRotationEvidence(target));
         try {
           const response = await withRequestDeadline((signal) =>
             this.transport(csrfToken, target, signal),

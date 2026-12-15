@@ -92,7 +92,13 @@ class SessionCookieContractIntegrationTests extends IdentityIntegrationTest {
 				.contains("HttpOnly", "Secure", "SameSite=Strict", "Path=/api/v1/auth", "Max-Age=")
 				.doesNotContain("Domain=", "Max-Age=0");
 			assertThat(familyOf(setCookieValue(result, cookieName(session)))).isEqualTo(session);
-			assertThat(cookieNames(result)).containsExactlyInAnyOrder(cookieName(session), "XSRF-TOKEN");
+			assertThat(cookieNames(result)).containsExactlyInAnyOrder(cookieName(session), rotName(cookieName(session)), "XSRF-TOKEN");
+			assertThat(setCookieHeader(result, rotName(cookieName(session))))
+				.as("readable, non-secret rotation evidence, scoped like the CSRF cookie (ADR-0023)")
+				.contains("Secure", "SameSite=Strict", "Path=/;", "Max-Age=")
+				.doesNotContain("HttpOnly", "Domain=", "Max-Age=0");
+			assertThat(setCookieValue(result, rotName(cookieName(session)))).matches("[A-Za-z0-9_-]{43}")
+				.isNotEqualTo(setCookieValue(result, cookieName(session)));
 			assertThat(ids(body, "revokedSessionIds")).as("nothing was carried").isEmpty();
 			assertThat(body.get("sweepComplete").asBoolean()).isTrue();
 			assertThat(setCookieHeader(result, "XSRF-TOKEN"))
@@ -198,7 +204,7 @@ class SessionCookieContractIntegrationTests extends IdentityIntegrationTest {
 		assertThat(status(reused)).isEqualTo(401);
 		assertFullyRevoked(session.id(), 2);
 		assertLive(other.id());
-		assertThat(cookieNames(reused)).containsExactly(session.name());
+		assertThat(cookieNames(reused)).containsExactlyInAnyOrder(session.name(), rotName(session.name()));
 		assertThat(setCookieHeader(reused, session.name())).contains("Max-Age=0");
 	}
 
@@ -214,7 +220,7 @@ class SessionCookieContractIntegrationTests extends IdentityIntegrationTest {
 		for (MvcResult result : List.of(first, second)) {
 			assertThat(status(result)).isEqualTo(204);
 			assertThat(cookieNames(result)).as("only the selected cookie, never XSRF-TOKEN")
-				.containsExactly(session.name());
+				.containsExactlyInAnyOrder(session.name(), rotName(session.name()));
 			assertThat(setCookieHeader(result, session.name())).contains("Max-Age=0", "Path=/api/v1/auth");
 		}
 		assertFullyRevoked(session.id(), 1);
@@ -412,7 +418,7 @@ class SessionCookieContractIntegrationTests extends IdentityIntegrationTest {
 			assertThat(body(result).get("sweepComplete").asBoolean()).isFalse();
 			assertThat(cookieNames(result)).as("only the new session's cookies")
 				.containsExactlyInAnyOrder(cookieName(UUID.fromString(body(result).get("sessionId").asString())),
-						"XSRF-TOKEN");
+						rotName(cookieName(UUID.fromString(body(result).get("sessionId").asString()))), "XSRF-TOKEN");
 		}
 		assertLive(named.id());
 		assertLive(presented.id());
@@ -428,16 +434,16 @@ class SessionCookieContractIntegrationTests extends IdentityIntegrationTest {
 
 		MvcResult rotated = refresh(older.id(), older.cookie(), newer.cookie());
 		assertThat(status(rotated)).isEqualTo(200);
-		assertThat(cookieNames(rotated)).containsExactlyInAnyOrder(older.name(), "XSRF-TOKEN");
+		assertThat(cookieNames(rotated)).containsExactlyInAnyOrder(older.name(), rotName(older.name()), "XSRF-TOKEN");
 
 		String current = setCookieValue(rotated, older.name());
 		MvcResult ended = logout(older.id(), older.cookie(current), newer.cookie());
 		assertThat(status(ended)).isEqualTo(204);
-		assertThat(cookieNames(ended)).containsExactly(older.name());
+		assertThat(cookieNames(ended)).containsExactlyInAnyOrder(older.name(), rotName(older.name()));
 
 		MvcResult refused = refresh(older.id(), older.cookie(current), newer.cookie());
 		assertThat(status(refused)).isEqualTo(401);
-		assertThat(cookieNames(refused)).containsExactly(older.name());
+		assertThat(cookieNames(refused)).containsExactlyInAnyOrder(older.name(), rotName(older.name()));
 
 		// A sign-in sent before `newer` existed in the jar cannot touch it, however late it is answered.
 		MvcResult signedIn = signIn(phone, PASSWORD);
@@ -739,7 +745,7 @@ class SessionCookieContractIntegrationTests extends IdentityIntegrationTest {
 		for (Seeded session : List.of(revoked, expired)) {
 			MvcResult refused = refresh(session.id(), session.cookie());
 			assertThat(status(refused)).isEqualTo(401);
-			assertThat(cookieNames(refused)).containsExactly(session.name());
+			assertThat(cookieNames(refused)).containsExactlyInAnyOrder(session.name(), rotName(session.name()));
 		}
 		MvcResult old = refresh(spent.id(), spent.cookie());
 		assertThat(status(old)).isEqualTo(401);
@@ -820,7 +826,7 @@ class SessionCookieContractIntegrationTests extends IdentityIntegrationTest {
 
 		assertThat(ids(body(capped), "revokedSessionIds")).isEmpty();
 		assertThat(body(capped).get("sweepComplete").asBoolean()).isFalse();
-		assertThat(cookieNames(capped)).as("nothing was confirmed, so no carried cookie is touched").hasSize(2)
+		assertThat(cookieNames(capped)).as("nothing was confirmed, so no carried cookie is touched").hasSize(3)
 			.doesNotContain(valid.name());
 		assertLive(valid.id());
 
@@ -850,6 +856,11 @@ class SessionCookieContractIntegrationTests extends IdentityIntegrationTest {
 			return new Cookie(name(), value);
 		}
 
+	}
+
+	/** The readable rotation-evidence cookie of the session whose refresh cookie is {@code refreshName} (ADR-0023). */
+	private static String rotName(String refreshName) {
+		return refreshName.replace("bb_rt_", "bb_rot_");
 	}
 
 	private static String cookieName(UUID session) {

@@ -31,6 +31,10 @@ import jakarta.servlet.http.HttpServletResponse;
  * <li>{@code XSRF-TOKEN}: a random CSRF token shared by every session, readable by the SPA (not
  * {@code HttpOnly}), which echoes it in {@code X-CSRF-Token}; rotated with every session and never
  * cleared.</li>
+ * <li>{@code bb_rot_<sessionId>}: a random, non-secret rotation marker for one session, readable by the
+ * SPA, replaced only by that session's sign-in or refresh response and cleared with the session. It is
+ * the browser-side evidence that a refresh response was stored (ADR-0023): unlike {@code XSRF-TOKEN}
+ * the CSRF bootstrap never writes it. It authenticates nothing and is never stored server-side.</li>
  * <li>{@value #LEGACY_COOKIE}: the former single refresh cookie; never set, only able to end its own
  * session until the legacy deadline.</li>
  * </ul>
@@ -39,6 +43,8 @@ import jakarta.servlet.http.HttpServletResponse;
 class AuthCookies {
 
 	static final String SESSION_PREFIX = "bb_rt_";
+
+	static final String ROTATION_PREFIX = "bb_rot_";
 
 	static final String LEGACY_COOKIE = "refresh_token";
 
@@ -120,11 +126,16 @@ class AuthCookies {
 	void setSession(HttpServletResponse response, UUID sessionId, String refreshToken, Duration maxAge) {
 		add(response, refreshCookie(SESSION_PREFIX + sessionId, refreshToken).maxAge(maxAge));
 		add(response, csrfCookie(OpaqueTokens.generate()).maxAge(maxAge));
+		add(response, rotationCookie(sessionId, OpaqueTokens.generate()).maxAge(maxAge));
 	}
 
 	/** {@code name} is {@link #LEGACY_COOKIE} or a validated session cookie name, never raw input. */
 	void clear(HttpServletResponse response, String name) {
 		add(response, refreshCookie(name, "").maxAge(Duration.ZERO));
+		if (name.startsWith(SESSION_PREFIX)) {
+			add(response, rotationCookie(UUID.fromString(name.substring(SESSION_PREFIX.length())), "")
+				.maxAge(Duration.ZERO));
+		}
 	}
 
 	void clearSession(HttpServletResponse response, UUID sessionId) {
@@ -176,6 +187,14 @@ class AuthCookies {
 
 	private ResponseCookie.ResponseCookieBuilder refreshCookie(String name, String value) {
 		return ResponseCookie.from(name, value).httpOnly(true).secure(secure).sameSite("Strict").path(REFRESH_PATH);
+	}
+
+	private ResponseCookie.ResponseCookieBuilder rotationCookie(UUID sessionId, String value) {
+		return ResponseCookie.from(ROTATION_PREFIX + sessionId, value)
+			.httpOnly(false)
+			.secure(secure)
+			.sameSite("Strict")
+			.path("/");
 	}
 
 	private ResponseCookie.ResponseCookieBuilder csrfCookie(String value) {

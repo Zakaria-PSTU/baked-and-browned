@@ -47,6 +47,12 @@ describe('AuthService', () => {
   let csrfCookie: string | null;
   let locks: ReturnType<typeof installLocks>;
 
+  /** The session's rotation evidence cookie (ADR-0023), as the API's refresh response would store it. */
+  const setRot = (value: string | null) => {
+    document.cookie =
+      value === null ? `bb_rot_${SID}=; Max-Age=0; path=/` : `bb_rot_${SID}=${value}; path=/`;
+  };
+
   const owners = () => TestBed.inject(SessionOwnerStore);
   const storedOwner = () => JSON.parse(localStorage.getItem(OWNER_KEY) ?? 'null');
   const owned = (sessionId = SID) =>
@@ -58,6 +64,7 @@ describe('AuthService', () => {
 
   beforeEach(() => {
     csrfCookie = 'csrf-1';
+    setRot('csrf-1');
     localStorage.clear();
     locks = installLocks();
     TestBed.configureTestingModule({
@@ -245,6 +252,7 @@ describe('AuthService', () => {
 
     // The browser stores the keepalive response's cookies.
     csrfCookie = 'csrf-2';
+    setRot('csrf-2');
     await new Promise((resolve) => setTimeout(resolve, 150));
     const req = http.expectOne('/api/v1/auth/refresh');
     expect(req.request.headers.get('X-CSRF-Token')).toBe('csrf-2');
@@ -354,8 +362,39 @@ describe('AuthService', () => {
       );
       await expect(firstValueFrom(auth.refresh())).rejects.toBeTruthy();
       csrfCookie = 'csrf-2';
+      setRot('csrf-2');
       await tick();
       http.expectNone('/api/v1/auth/refresh');
+    });
+
+    // F-R3-03: the CSRF cookie is shared with the bootstrap, so only the session's rotation cookie proves a stored refresh.
+    it('an unrelated CSRF bootstrap during recovery never sends the possibly spent cookie', async () => {
+      signedIn('t1');
+      localStorage.setItem(IN_FLIGHT_KEY, JSON.stringify({ ts: Date.now(), xsrf: 'csrf-1' }));
+      const result = firstValueFrom(auth.refresh());
+      const outcome = expect(result).rejects.toBeInstanceOf(RefreshRecoveryUnresolvedError);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      csrfCookie = null; // cleared and re-issued within one poll: the old rule could not see it
+      csrfCookie = 'csrf-bootstrap';
+      await new Promise((resolve) => setTimeout(resolve, 5200));
+      await outcome;
+      http.expectNone('/api/v1/auth/refresh');
+      expect(localStorage.getItem(IN_FLIGHT_KEY)).not.toBeNull();
+    }, 15_000);
+
+    it("another session's rotation cookie, or a missing one, is no evidence", async () => {
+      signedIn('t1');
+      setRot(null);
+      localStorage.setItem(
+        IN_FLIGHT_KEY,
+        JSON.stringify({ ts: Date.now() - 6000, xsrf: 'csrf-1' }),
+      );
+      document.cookie = `bb_rot_${OTHER_SID}=other; path=/`;
+      await expect(firstValueFrom(auth.refresh())).rejects.toBeInstanceOf(
+        RefreshRecoveryUnresolvedError,
+      );
+      http.expectNone('/api/v1/auth/refresh');
+      document.cookie = `bb_rot_${OTHER_SID}=; Max-Age=0; path=/`;
     });
 
     // V35: real newer ownership while the obsolete recovery is pending.
