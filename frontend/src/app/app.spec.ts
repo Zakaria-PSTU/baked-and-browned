@@ -12,6 +12,7 @@ import { LogoutReconciliation } from './core/auth/logout-reconciliation';
 import { OTHER_SID, SID } from './core/auth/refresh-transport.testing';
 import { LOGOUT_KEY_PREFIX, SessionOwnerStore } from './core/auth/session-owner';
 import { CatalogApi } from './features/catalog/catalog-api';
+import { ExternalNavigation } from './shared/external-navigation';
 import { of } from 'rxjs';
 
 /** The header loads categories. An empty, immediate answer keeps these shell tests settled. */
@@ -374,5 +375,38 @@ describe('App, sign-out notice (CP3-R1b.3b-R1)', () => {
     window.dispatchEvent(new StorageEvent('storage', { key: 'bb.auth.owner' }));
     await fixture.whenStable();
     expect(notices(root)).toEqual([]);
+  });
+
+  it('says so when a page cannot be loaded, and reloads only when asked', async () => {
+    const go = vi
+      .spyOn(TestBed.inject(ExternalNavigation), 'go')
+      .mockImplementation(() => undefined);
+    let loads = 0;
+    const router = TestBed.inject(Router);
+    router.resetConfig([
+      {
+        path: 'broken',
+        loadComponent: () => {
+          loads++;
+          return Promise.reject(new TypeError('Failed to fetch dynamically imported module: x.js'));
+        },
+      },
+    ]);
+    const fixture = TestBed.createComponent(App);
+    await fixture.whenStable();
+    const root = fixture.nativeElement as HTMLElement;
+    const notice = () => root.querySelector('[data-testid="page-load-error"]');
+
+    await router.navigateByUrl('/broken?a=1').catch(() => undefined);
+    await fixture.whenStable();
+
+    expect(notice()?.getAttribute('role')).toBe('alert');
+    expect(notice()?.textContent).toContain('That page could not be loaded.');
+    expect(notice()?.textContent).not.toContain('x.js');
+    expect(go).not.toHaveBeenCalled();
+    expect(loads).toBe(1);
+
+    notice()!.querySelector<HTMLButtonElement>('button')!.click();
+    expect(go).toHaveBeenCalledExactlyOnceWith(new URL('/broken?a=1', document.baseURI).href);
   });
 });

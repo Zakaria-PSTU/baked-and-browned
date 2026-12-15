@@ -3,7 +3,11 @@ import { HttpTestingController, provideHttpClientTesting } from '@angular/common
 import { TestBed } from '@angular/core/testing';
 import { firstValueFrom } from 'rxjs';
 import { AuthService } from './auth.service';
-import { CsrfUnavailableError, UnsupportedBrowserError } from './auth-attempt';
+import {
+  AuthAttemptSupersededError,
+  CsrfUnavailableError,
+  UnsupportedBrowserError,
+} from './auth-attempt';
 import { AuthSession } from './auth-session';
 import { withCrossTabLock } from './cross-tab-lock';
 import { IN_FLIGHT_KEY } from './refresh-recovery';
@@ -82,6 +86,41 @@ describe('AuthService', () => {
 
     expect(session.accessToken()).toBe('t1');
     expect(session.user()?.fullName).toBe('Nusrat');
+  });
+
+  describe('login with expected ownership', () => {
+    const attempt = () => ({
+      owner: owners().read()?.sessionId ?? null,
+      intent: owners().intent() ?? null,
+      generation: owners().logoutGeneration() ?? null,
+    });
+    const login = (expected?: ReturnType<typeof attempt>) =>
+      firstValueFrom(auth.login('+8801712345678', 'a long password', expected));
+
+    it('signs in while the browser is held as expected', async () => {
+      const done = login(attempt());
+      await tick();
+      http.expectOne('/api/v1/auth/login').flush(authResponse('t1'));
+      await done;
+      expect(session.accessToken()).toBe('t1');
+    });
+
+    it('sends nothing and records no intention once another sign-in has started', async () => {
+      const expected = attempt();
+      const theirs = owners().beginIntent();
+      await expect(login(expected)).rejects.toBeInstanceOf(AuthAttemptSupersededError);
+      http.expectNone('/api/v1/auth/login');
+      expect(owners().intent()).toBe(theirs);
+    });
+
+    it('leaves an explicit sign-in free to replace whoever is there', async () => {
+      owned(OTHER_SID);
+      const done = login();
+      await tick();
+      http.expectOne('/api/v1/auth/login').flush(authResponse('t1'));
+      await done;
+      expect(storedOwner().sessionId).toBe(SID);
+    });
   });
 
   it('registers, then logs in with the same credentials', async () => {

@@ -1,5 +1,6 @@
 import {
   ChangeDetectionStrategy,
+  ChangeDetectorRef,
   Component,
   DestroyRef,
   ElementRef,
@@ -14,6 +15,7 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { HttpErrorResponse } from '@angular/common/http';
 import { FormControl, FormGroup, ReactiveFormsModule, Validators } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
+import { Subscription } from 'rxjs';
 import {
   AuthAttemptSupersededError,
   MfaChallengeExpiredError,
@@ -31,6 +33,7 @@ import {
 import { AuthService } from '../../core/auth/auth.service';
 import { AuthSession } from '../../core/auth/auth-session';
 import { checkoutReturnUrl, safeReturnUrl } from '../../core/auth/safe-return-url';
+import { SessionOwnerStore } from '../../core/auth/session-owner';
 import { problemOf, userMessage } from '../../core/http/problem';
 import { normalizeBdMobile } from './phone';
 
@@ -58,7 +61,7 @@ const NOT_COMPLETED = 'Sign-in could not be completed. Please try again.';
 
 const MESSAGES = {
   unsent: 'Verification could not start in time, so your code was not sent. Please sign in again.',
-  rejected: 'That code was not accepted. Enter the current code from your authenticator app.',
+  rejected: 'That code was not accepted. Wait for the next code, or start again.',
   rateLimited: 'Too many attempts. Please wait before trying again.',
   rateLimitedPastExpiry:
     'Too many attempts. This verification will expire before you can try again; you will need to sign in again.',
@@ -77,6 +80,7 @@ const MESSAGES = {
   imports: [ReactiveFormsModule, RouterLink],
   templateUrl: './login-page.html',
   changeDetection: ChangeDetectionStrategy.OnPush,
+  host: { '(window:pagehide)': 'onPageHide()', '(window:storage)': 'onStorage()' },
 })
 export class LoginPage {
   private readonly auth = inject(AuthService);
@@ -85,6 +89,8 @@ export class LoginPage {
   private readonly destroyRef = inject(DestroyRef);
   private readonly injector = inject(Injector);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly view = inject(ChangeDetectorRef);
+  private readonly owners = inject(SessionOwnerStore);
 
   /** `?returnUrl=` (bound by the router); only in-app paths are followed. */
   readonly returnUrl = input<string | undefined>();
@@ -132,13 +138,17 @@ export class LoginPage {
   private signedIn = false;
   private expiryTimer: ReturnType<typeof setTimeout> | null = null;
   private tickTimer: ReturnType<typeof setInterval> | null = null;
+  /** The login or verification in flight, so that hiding the page can cancel it. */
+  private request: Subscription | null = null;
+  /** Who this browser was signed in as when the page's input was typed. */
+  private ownership = this.currentOwnership();
 
   constructor() {
     this.destroyRef.onDestroy(() => {
       this.flow++;
       this.clearTimers();
-      this.code.setValue('');
-      this.form.controls.password.setValue('');
+      this.code.reset();
+      this.form.reset();
       // Abandoning the verification step drops the challenge. Never after success: cancelling
       // then would needlessly invalidate the session that was just accepted.
       if (!this.signedIn && this.auth.mfaChallengeExpiresAt() !== null) {
@@ -158,7 +168,7 @@ export class LoginPage {
     this.submitting.set(true);
     this.error.set(null);
     // Leaving the page cancels the attempt: its late response is dropped and its session ended.
-    this.auth
+    this.request = this.auth
       .login(normalized, password)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
@@ -220,7 +230,7 @@ export class LoginPage {
     this.verifying.set(true);
     // The proof is sent once per press and never retried automatically; it is cleared now.
     this.code.setValue('');
-    this.auth
+    this.request = this.auth
       .verifyMfa(proof)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
@@ -248,6 +258,42 @@ export class LoginPage {
   /** "Back to sign in": drops the challenge through the service and shows the credentials again. */
   protected cancel(): void {
     this.leaveVerification(null);
+  }
+
+  /**
+   * The page may be cached as it is now: empty it, and update the DOM before returning. Whatever is
+   * in flight is cancelled, so no late answer can sign in or navigate. Browser autofill and OS
+   * snapshots are outside what the application controls.
+   */
+  protected onPageHide(): void {
+    if (this.signedIn) {
+      this.code.reset();
+      this.form.reset();
+    } else {
+      this.request?.unsubscribe();
+      this.discard(null);
+      this.form.reset();
+    }
+    this.view.detectChanges();
+  }
+
+  /** Another tab signed in or out: input typed before that is not kept for whoever is here now. */
+  protected onStorage(): void {
+    const ownership = this.currentOwnership();
+    if (ownership === this.ownership) {
+      return;
+    }
+    this.ownership = ownership;
+    if (this.step() === 'verify') {
+      this.leaveVerification(MESSAGES.obsolete);
+    } else {
+      this.code.reset();
+      this.form.reset();
+    }
+  }
+
+  private currentOwnership(): string {
+    return `${this.owners.read()?.sessionId}|${this.owners.logoutGeneration()}`;
   }
 
   private onVerifyError(err: unknown): void {
@@ -301,6 +347,7 @@ export class LoginPage {
       } else if (http?.status === 503) {
         this.error.set(MESSAGES.unavailable);
       } else {
+        this.codeInvalid.set(true);
         this.error.set(MESSAGES.rejected);
       }
       this.focus('#code');
@@ -321,15 +368,21 @@ export class LoginPage {
     );
   }
 
-  /** Back to the credentials step: no proof, password or pending challenge is left behind. */
+  /** Back to the credentials step, ready for the password. */
   private leaveVerification(message: string | null): void {
+    this.discard(message);
+    this.focus('#password');
+  }
+
+  /** No proof, password or pending challenge is left behind. */
+  private discard(message: string | null): void {
     this.flow++;
     this.clearTimers();
     this.cooldownEndsAt.set(null);
     this.waitOutlastsChallenge.set(false);
-    this.code.setValue('');
+    this.code.reset();
     this.codeInvalid.set(false);
-    this.form.controls.password.setValue('');
+    this.form.controls.password.reset();
     // Only when the service still holds one: it already dropped the challenge after an ambiguous failure.
     if (this.auth.mfaChallengeExpiresAt() !== null) {
       this.auth.cancelMfa();
@@ -338,7 +391,6 @@ export class LoginPage {
     this.submitting.set(false);
     this.error.set(message);
     this.step.set('credentials');
-    this.focus('#password');
   }
 
   /**

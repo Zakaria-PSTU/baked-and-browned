@@ -134,6 +134,18 @@
         </div>
       }
     </div>
+    @if (failedAddress()) {
+      <div
+        role="alert"
+        data-testid="page-load-error"
+        class="pointer-events-auto flex max-w-xl items-start gap-4 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900"
+      >
+        <p>That page could not be loaded. Check your connection, then reload.</p>
+        <button type="button" class="font-medium underline" (click)="reloadFailedPage()">
+          Reload
+        </button>
+      </div>
+    }
     @if (privacy.adminAccessRemoved()) {
       <div
         role="alert"

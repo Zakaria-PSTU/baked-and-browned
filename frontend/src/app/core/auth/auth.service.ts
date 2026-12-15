@@ -87,6 +87,16 @@ interface PendingChallenge {
 /** Statuses after which a challenge may still be answerable: nothing was spent or it may be retried. */
 const RETAINS_CHALLENGE = new Set([401, 422, 429, 503]);
 
+/** Who held the browser at an earlier moment. */
+export interface ExpectedOwnership {
+  /** The owning session, or null for none. */
+  readonly owner: string | null;
+  /** The latest sign-in intention, or null for none. */
+  readonly intent: string | null;
+  /** The logout generation, or null before any logout. */
+  readonly generation: string | null;
+}
+
 /**
  * Login, registration, logout and access-token refresh against `/api/v1/auth`.
  *
@@ -193,8 +203,18 @@ export class AuthService {
    *
    * Unsubscribing cancels the attempt (see {@link attempt}); the credentials are not kept.
    */
-  login(identifier: string, password: string): Observable<LoginOutcome> {
-    return this.signIn(identifier, password);
+  /**
+   * `expected` is for a sign-in that follows from something begun earlier (registration): it goes
+   * ahead only if the browser is still held as it was then, checked in the same lock that records
+   * this sign-in's intention. Otherwise nothing is sent and no intention is recorded. An explicit
+   * sign-in passes none and replaces whoever is there.
+   */
+  login(
+    identifier: string,
+    password: string,
+    expected?: ExpectedOwnership,
+  ): Observable<LoginOutcome> {
+    return this.signIn(identifier, password, expected?.generation, expected);
   }
 
   /** `since` is the logout generation of an operation that began earlier (registration). */
@@ -202,6 +222,7 @@ export class AuthService {
     identifier: string,
     password: string,
     since?: string | null,
+    expected?: ExpectedOwnership,
   ): Observable<LoginOutcome> {
     return defer(() => {
       if (!this.supported()) {
@@ -215,7 +236,7 @@ export class AuthService {
       }
       const id = this.begin();
       // Asked for now, so sign-ins record their intentions in the order they were made.
-      const claim = this.claimIntent(id, generation);
+      const claim = this.claimIntent(id, generation, expected && (() => this.unmet(expected)));
       return this.attempt(
         id,
         generation,
@@ -780,6 +801,16 @@ export class AuthService {
   /** What authentication needs from the browser (ADR-0038 section 11). */
   private supported(): boolean {
     return webLocksAvailable() && this.owners.isAvailable();
+  }
+
+  /** Why `expected` no longer holds, or null. Call it under the ownership lock. */
+  private unmet(expected: ExpectedOwnership): Error | null {
+    // The logout generation is compared by the claim itself.
+    return this.owners.isIntact() &&
+      this.owners.intent() === expected.intent &&
+      (this.owners.read()?.sessionId ?? null) === expected.owner
+      ? null
+      : new AuthAttemptSupersededError();
   }
 
   /** True while a sign-in is pending or in flight, or `sessionId` is to be logged out. */

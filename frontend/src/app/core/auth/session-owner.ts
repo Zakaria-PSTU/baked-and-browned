@@ -191,6 +191,13 @@ export class SessionOwnerStore {
     return current ? owner.value : null;
   }
 
+  /** True when every ownership record can be read and, where present, is well formed. */
+  isIntact(): boolean {
+    return [this.readOwner(), this.readMarker(), this.readBarrier()].every(
+      (read) => read.status === 'ok' || read.status === 'absent',
+    );
+  }
+
   /** The current logout generation: null before any logout, undefined when it cannot be told. */
   logoutGeneration(): string | null | undefined {
     const barrier = this.readBarrier();

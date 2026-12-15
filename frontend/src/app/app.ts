@@ -1,11 +1,27 @@
-import { ChangeDetectionStrategy, Component, computed, inject, linkedSignal } from '@angular/core';
-import { toSignal } from '@angular/core/rxjs-interop';
-import { NavigationEnd, Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  inject,
+  linkedSignal,
+  signal,
+} from '@angular/core';
+import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
+import {
+  NavigationEnd,
+  NavigationError,
+  NavigationStart,
+  Router,
+  RouterLink,
+  RouterLinkActive,
+  RouterOutlet,
+} from '@angular/router';
 import { filter, map } from 'rxjs';
 import { AuthService } from './core/auth/auth.service';
 import { AuthSession } from './core/auth/auth-session';
 import { LOGOUT_MESSAGES } from './core/auth/logout-reconciliation';
 import { ProtectedContent } from './core/auth/protected-content';
+import { safeReturnUrl } from './core/auth/safe-return-url';
 import { SessionOwnerStore } from './core/auth/session-owner';
 import { CartStore } from './features/cart/cart-store';
 import { BackToTop } from './layout/back-to-top';
@@ -13,6 +29,7 @@ import { HomeHero } from './layout/home-hero';
 import { SiteFooter } from './layout/site-footer';
 import { SiteHeader } from './layout/site-header';
 import { StorefrontView } from './layout/storefront-view';
+import { ExternalNavigation } from './shared/external-navigation';
 
 function hasFooter(router: Router): boolean {
   let route = router.routerState.snapshot.root;
@@ -97,6 +114,29 @@ export class App {
 
   /** Whether the routed page and the signed-in identity may be in the DOM at all. */
   protected readonly privacy = inject(ProtectedContent);
+
+  /** The address of a page that could not be opened (usually its code did not download). */
+  protected readonly failedAddress = signal<string | null>(null);
+  private readonly fullNavigation = inject(ExternalNavigation);
+
+  constructor() {
+    this.router.events.pipe(takeUntilDestroyed()).subscribe((event) => {
+      if (event instanceof NavigationError) {
+        this.failedAddress.set(event.url);
+      } else if (event instanceof NavigationStart || event instanceof NavigationEnd) {
+        this.failedAddress.set(null);
+      }
+    });
+  }
+
+  /**
+   * Loads the address afresh: a browser does not fetch a failed module again in the same document.
+   * Only on request, so it cannot loop, and nothing typed or sent before is sent again.
+   */
+  protected reloadFailedPage(): void {
+    const path = safeReturnUrl(this.failedAddress());
+    this.fullNavigation.go(new URL(path, document.baseURI).href);
+  }
 
   protected dismissLogoutNotice(): void {
     this.logoutOutcome.set(null);
