@@ -1,5 +1,9 @@
 import { Injectable } from '@angular/core';
-import { RECOVERY_BUDGET_MS, RECOVERY_POLL_MS } from './refresh-recovery';
+/** How long after a request was sent a later page may wait for its cookies (ADR-0023 rev 4). */
+export const RECOVERY_BUDGET_MS = 5000;
+
+/** How often the CSRF cookie is polled while waiting. */
+export const RECOVERY_POLL_MS = 100;
 
 /** `localStorage` key of the uncertain-session marker. */
 export const UNCERTAIN_SESSION_KEY = 'bb.auth.uncertain-session.v1';

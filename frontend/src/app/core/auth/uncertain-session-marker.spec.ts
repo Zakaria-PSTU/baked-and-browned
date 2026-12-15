@@ -1,5 +1,5 @@
 import { TestBed } from '@angular/core/testing';
-import { RECOVERY_BUDGET_MS } from './refresh-recovery';
+import { RECOVERY_BUDGET_MS } from './uncertain-session-marker';
 import {
   UNCERTAIN_SESSION_KEY,
   UncertainRecord,

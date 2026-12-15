@@ -11,7 +11,7 @@ import {
 } from './auth-attempt';
 import { AuthSession } from './auth-session';
 import { withCrossTabLock } from './cross-tab-lock';
-import { IN_FLIGHT_KEY } from './refresh-recovery';
+import { inFlightKey } from './refresh-recovery';
 import {
   OTHER_SID,
   SID,
@@ -216,12 +216,10 @@ describe('AuthService', () => {
     const result = firstValueFrom(auth.refresh());
     await tick();
     const req = http.expectOne('/api/v1/auth/refresh');
-    expect(JSON.parse(localStorage.getItem(IN_FLIGHT_KEY) ?? 'null')).toMatchObject({
-      xsrf: 'csrf-1',
-    });
+    expect(localStorage.getItem(inFlightKey(SID))).not.toBeNull();
     req.flush(authResponse('t2'));
     await result;
-    expect(localStorage.getItem(IN_FLIGHT_KEY)).toBeNull();
+    expect(localStorage.getItem(inFlightKey(SID))).toBeNull();
   });
 
   it('clears the marker when the refresh fails', async () => {
@@ -230,7 +228,7 @@ describe('AuthService', () => {
     await tick();
     http.expectOne('/api/v1/auth/refresh').flush(null, { status: 401, statusText: 'Unauthorized' });
     await expect(result).rejects.toBeTruthy();
-    expect(localStorage.getItem(IN_FLIGHT_KEY)).toBeNull();
+    expect(localStorage.getItem(inFlightKey(SID))).toBeNull();
   });
 
   it('keeps the marker when no response reached the page (aborted by an unload)', async () => {
@@ -239,61 +237,59 @@ describe('AuthService', () => {
     await tick();
     http.expectOne('/api/v1/auth/refresh').error(new ProgressEvent('error'));
     await expect(result).rejects.toBeTruthy();
-    expect(localStorage.getItem(IN_FLIGHT_KEY)).not.toBeNull();
+    expect(localStorage.getItem(inFlightKey(SID))).not.toBeNull();
   });
 
-  it('after an interrupted refresh, waits for the rotated CSRF cookie and sends it', async () => {
-    owned();
-    // The previous page sent a refresh with csrf-1 and unloaded before the response.
-    localStorage.setItem(IN_FLIGHT_KEY, JSON.stringify({ ts: Date.now(), xsrf: 'csrf-1' }));
-    const result = firstValueFrom(auth.refresh());
-    await new Promise((resolve) => setTimeout(resolve, 250));
-    http.expectNone('/api/v1/auth/refresh');
-
-    // The browser stores the keepalive response's cookies.
-    csrfCookie = 'csrf-2';
-    setRot('csrf-2');
-    await new Promise((resolve) => setTimeout(resolve, 150));
-    const req = http.expectOne('/api/v1/auth/refresh');
-    expect(req.request.headers.get('X-CSRF-Token')).toBe('csrf-2');
-    req.flush(authResponse('t2'));
-    expect(await result).toBe('t2');
-    expect(localStorage.getItem(IN_FLIGHT_KEY)).toBeNull();
-  });
-
-  describe('F-R3-02: unresolved interrupted-refresh recovery fails closed', () => {
+  // V36 (ADR-0023 amendment): the HttpOnly refresh cookie cannot be inspected, so a rotation
+  // confirmation (new bb_rot value) never proves the browser holds the new refresh credential.
+  describe('V36: an interrupted refresh fails closed, whatever the confirmation cookie says', () => {
     afterEach(() => {
       http.match(() => true); // an unanswered request must not leak into other tests
     });
 
-    const expiredMarker = () =>
-      localStorage.setItem(
-        IN_FLIGHT_KEY,
-        JSON.stringify({ ts: Date.now() - 6000, xsrf: 'csrf-1' }),
+    const interrupted = (age = 0) =>
+      localStorage.setItem(inFlightKey(SID), JSON.stringify({ ts: Date.now() - age }));
+
+    // new confirmation / missing confirmation / unchanged confirmation: the credential is unknowable.
+    it.each([
+      ['a new rotation confirmation arrived (new credential, or the spent one kept)', 'rot-new'],
+      ['the confirmation is missing', null],
+      ['the confirmation is unchanged', 'rot-old'],
+    ])('%s: nothing is sent', async (_name, rot) => {
+      signedIn('t1');
+      setRot('rot-old');
+      interrupted();
+      setRot(rot);
+      await expect(firstValueFrom(auth.refresh())).rejects.toBeInstanceOf(
+        RefreshRecoveryUnresolvedError,
       );
+      http.expectNone('/api/v1/auth/refresh');
+      expect(localStorage.getItem(inFlightKey(SID))).not.toBeNull();
+    });
 
     it('sends nothing, ends the local session and keeps the marker', async () => {
       signedIn('t1');
-      expiredMarker();
-      const result = firstValueFrom(auth.refresh());
-      await expect(result).rejects.toBeInstanceOf(RefreshRecoveryUnresolvedError);
+      interrupted(6000);
+      await expect(firstValueFrom(auth.refresh())).rejects.toBeInstanceOf(
+        RefreshRecoveryUnresolvedError,
+      );
       http.expectNone('/api/v1/auth/refresh');
       expect(session.isAuthenticated()).toBe(false);
       expect(storedOwner()).toBeNull();
-      expect(localStorage.getItem(IN_FLIGHT_KEY)).not.toBeNull();
+      expect(localStorage.getItem(inFlightKey(SID))).not.toBeNull();
     });
 
     it('does not claim server revocation: no logout request, no logout intention', async () => {
       signedIn('t1');
-      expiredMarker();
+      interrupted();
       await expect(firstValueFrom(auth.refresh())).rejects.toBeTruthy();
       http.expectNone('/api/v1/auth/logout');
       expect(owners().hasLogoutIntent(SID)).toBe(false);
     });
 
-    it('a restore with the unresolved marker stays anonymous and sends nothing', async () => {
+    it('a restore with the interrupted marker stays anonymous and sends nothing', async () => {
       owned();
-      expiredMarker();
+      interrupted();
       await auth.restore();
       http.expectNone('/api/v1/auth/refresh');
       expect(session.isAuthenticated()).toBe(false);
@@ -302,7 +298,7 @@ describe('AuthService', () => {
     it('a durable logout intention wins: the refresh is abandoned and the intention survives', async () => {
       signedIn('t1');
       owners().recordLogoutIntent(SID);
-      expiredMarker();
+      interrupted();
       await expect(firstValueFrom(auth.refresh())).rejects.toBeInstanceOf(
         AuthAttemptSupersededError,
       );
@@ -312,7 +308,7 @@ describe('AuthService', () => {
 
     it('when the owner record is gone (another tab signed out or in) the obsolete refresh is abandoned, not failed closed', async () => {
       signedIn('t1');
-      expiredMarker();
+      interrupted();
       owners().release(SID);
       await expect(firstValueFrom(auth.refresh())).rejects.toBeInstanceOf(
         AuthAttemptSupersededError,
@@ -320,34 +316,27 @@ describe('AuthService', () => {
       http.expectNone('/api/v1/auth/refresh');
     });
 
-    // V34 at service level: age never clears an unresolved marker; safety does not depend on the release.
+    // V34 at service level: age never clears the marker; safety does not depend on the release.
     it.each([5100, 15_001, 60_000])('fails closed for a %i ms old marker', async (age) => {
       signedIn('t1');
-      localStorage.setItem(IN_FLIGHT_KEY, JSON.stringify({ ts: Date.now() - age, xsrf: 'csrf-1' }));
+      interrupted(age);
       await expect(firstValueFrom(auth.refresh())).rejects.toBeInstanceOf(
         RefreshRecoveryUnresolvedError,
       );
       http.expectNone('/api/v1/auth/refresh');
     });
 
-    it('still fails closed on a reload after 15 s when the owner release failed', async () => {
+    it('still fails closed on a reload when the owner release failed', async () => {
       signedIn('t1');
       vi.spyOn(owners(), 'release').mockImplementation(() => {
         throw new Error('storage');
       });
-      localStorage.setItem(
-        IN_FLIGHT_KEY,
-        JSON.stringify({ ts: Date.now() - 6000, xsrf: 'csrf-1' }),
-      );
+      interrupted(6000);
       await expect(firstValueFrom(auth.refresh())).rejects.toBeInstanceOf(
         RefreshRecoveryUnresolvedError,
       );
       expect(storedOwner()).not.toBeNull(); // the owner record is still there
       session.start('t1', 900, user, Date.now(), SID); // the reloaded page resumes it
-      localStorage.setItem(
-        IN_FLIGHT_KEY,
-        JSON.stringify({ ts: Date.now() - 20_000, xsrf: 'csrf-1' }),
-      );
       await expect(firstValueFrom(auth.refresh())).rejects.toBeInstanceOf(
         RefreshRecoveryUnresolvedError,
       );
@@ -356,50 +345,40 @@ describe('AuthService', () => {
 
     it('a cookie that changes after the failure cannot resume the failed operation', async () => {
       signedIn('t1');
-      localStorage.setItem(
-        IN_FLIGHT_KEY,
-        JSON.stringify({ ts: Date.now() - 6000, xsrf: 'csrf-1' }),
-      );
+      interrupted(6000);
       await expect(firstValueFrom(auth.refresh())).rejects.toBeTruthy();
       csrfCookie = 'csrf-2';
-      setRot('csrf-2');
+      setRot('rot-2');
       await tick();
       http.expectNone('/api/v1/auth/refresh');
     });
 
-    // F-R3-03: the CSRF cookie is shared with the bootstrap, so only the session's rotation cookie proves a stored refresh.
-    it('an unrelated CSRF bootstrap during recovery never sends the possibly spent cookie', async () => {
+    it('an unrelated CSRF bootstrap never sends the possibly spent cookie', async () => {
       signedIn('t1');
-      localStorage.setItem(IN_FLIGHT_KEY, JSON.stringify({ ts: Date.now(), xsrf: 'csrf-1' }));
-      const result = firstValueFrom(auth.refresh());
-      const outcome = expect(result).rejects.toBeInstanceOf(RefreshRecoveryUnresolvedError);
-      await new Promise((resolve) => setTimeout(resolve, 150));
-      csrfCookie = null; // cleared and re-issued within one poll: the old rule could not see it
-      csrfCookie = 'csrf-bootstrap';
-      await new Promise((resolve) => setTimeout(resolve, 5200));
-      await outcome;
-      http.expectNone('/api/v1/auth/refresh');
-      expect(localStorage.getItem(IN_FLIGHT_KEY)).not.toBeNull();
-    }, 15_000);
-
-    it("another session's rotation cookie, or a missing one, is no evidence", async () => {
-      signedIn('t1');
-      setRot(null);
-      localStorage.setItem(
-        IN_FLIGHT_KEY,
-        JSON.stringify({ ts: Date.now() - 6000, xsrf: 'csrf-1' }),
-      );
-      document.cookie = `bb_rot_${OTHER_SID}=other; path=/`;
-      await expect(firstValueFrom(auth.refresh())).rejects.toBeInstanceOf(
+      interrupted();
+      const outcome = expect(firstValueFrom(auth.refresh())).rejects.toBeInstanceOf(
         RefreshRecoveryUnresolvedError,
       );
+      csrfCookie = null;
+      csrfCookie = 'csrf-bootstrap';
+      await outcome;
       http.expectNone('/api/v1/auth/refresh');
-      document.cookie = `bb_rot_${OTHER_SID}=; Max-Age=0; path=/`;
+      expect(localStorage.getItem(inFlightKey(SID))).not.toBeNull();
+    });
+
+    it("another session's marker does not block this session's refresh, and survives it", async () => {
+      signedIn('t1');
+      localStorage.setItem(inFlightKey(OTHER_SID), JSON.stringify({ ts: Date.now() }));
+      const result = firstValueFrom(auth.refresh());
+      await tick();
+      http.expectOne('/api/v1/auth/refresh').flush(authResponse('t2'));
+      expect(await result).toBe('t2');
+      expect(localStorage.getItem(inFlightKey(OTHER_SID))).not.toBeNull();
     });
 
     // V35: real newer ownership while the obsolete recovery is pending.
     describe('a newer owner appears while recovery is pending', () => {
-      const NEWER = JSON.stringify({ ts: Date.now() + 1, xsrf: 'csrf-n' });
+      const NEWER = JSON.stringify({ ts: Date.now() + 1 });
       const newerState = [
         [
           'a different customer signs in',
@@ -415,17 +394,27 @@ describe('AuthService', () => {
       it.each(newerState)('%s', async (_name, establish) => {
         signedIn('t1');
         owners().recordLogoutIntent('sid-gone'); // an earlier durable logout intention
-        localStorage.setItem(IN_FLIGHT_KEY, NEWER);
+        localStorage.setItem(inFlightKey(SID), NEWER);
         const result = firstValueFrom(auth.refresh());
         establish();
         const ownerBefore = localStorage.getItem(OWNER_KEY);
         const generationBefore = localStorage.getItem(GENERATION_KEY);
-        await expect(result).rejects.toBeInstanceOf(AuthAttemptSupersededError);
+        // The check is synchronous now, so a late newer owner may be seen as superseded or as unresolved;
+        // either way nothing is sent and the newer owner is untouched.
+        const error: unknown = await result.catch((e: unknown) => e);
+        expect(
+          error instanceof AuthAttemptSupersededError ||
+            error instanceof RefreshRecoveryUnresolvedError,
+        ).toBe(true);
         http.expectNone('/api/v1/auth/refresh');
         http.expectNone('/api/v1/auth/logout');
-        expect(localStorage.getItem(IN_FLIGHT_KEY)).toBe(NEWER);
-        expect(localStorage.getItem(OWNER_KEY)).toBe(ownerBefore); // not cleared or released
-        expect(localStorage.getItem(GENERATION_KEY)).toBe(generationBefore);
+        expect(localStorage.getItem(inFlightKey(SID))).toBe(NEWER);
+        if (!_name.includes('logout generation')) {
+          // A newer owner's record is never cleared or released. (After a logout-generation change the
+          // unresolved path may release this obsolete session's own record: no newer owner exists.)
+          expect(localStorage.getItem(OWNER_KEY)).toBe(ownerBefore);
+          expect(localStorage.getItem(GENERATION_KEY)).toBe(generationBefore);
+        }
         expect(owners().hasLogoutIntent('sid-gone')).toBe(true);
       });
     });
@@ -435,20 +424,6 @@ describe('AuthService', () => {
       const result = firstValueFrom(auth.refresh());
       await tick();
       http.expectOne('/api/v1/auth/refresh').flush(authResponse('t2'));
-      expect(await result).toBe('t2');
-    });
-
-    it('a changed cookie within the budget sends exactly one refresh with it', async () => {
-      signedIn('t1');
-      localStorage.setItem(
-        IN_FLIGHT_KEY,
-        JSON.stringify({ ts: Date.now() - 6000, xsrf: 'csrf-0' }),
-      );
-      const result = firstValueFrom(auth.refresh());
-      await tick();
-      const req = http.expectOne('/api/v1/auth/refresh');
-      expect(req.request.headers.get('X-CSRF-Token')).toBe('csrf-1');
-      req.flush(authResponse('t2'));
       expect(await result).toBe('t2');
     });
   });

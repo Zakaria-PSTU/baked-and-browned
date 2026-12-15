@@ -61,7 +61,6 @@ import {
 } from './logout-reconciliation';
 import { RefreshRecovery } from './refresh-recovery';
 import { REFRESH_TRANSPORT } from './refresh-transport';
-import { readRotationEvidence } from './rotation-evidence';
 import { LOGOUT_KEY_PREFIX, SessionOwner, SessionOwnerStore, isSessionId } from './session-owner';
 
 /** Web Lock name serializing refreshes across tabs (see {@link withCrossTabLock}). */
@@ -116,9 +115,9 @@ export interface ExpectedOwnership {
  * latest user intention (the store's `intent`) and the logout generation the operation started
  * under. An operation applies its result only while the last three are still its own.
  *
- * QA-01 (ADR-0023 rev 4): the refresh is sent with `keepalive` ({@link REFRESH_TRANSPORT}), so a
- * navigation, reload or tab close no longer drops the rotated cookie, and the next page waits
- * briefly for that cookie ({@link RefreshRecovery}) before it refreshes.
+ * QA-01 (ADR-0023 rev 4, amendment V36): the refresh is sent with `keepalive`, so a navigation, reload
+ * or tab close does not drop it, but the next page never sends the refresh of a session whose
+ * previous refresh was interrupted ({@link RefreshRecovery}); the user signs in again.
  */
 @Injectable({ providedIn: 'root' })
 export class AuthService {
@@ -480,19 +479,17 @@ export class AuthService {
     };
     const shared: Observable<string> = defer(() =>
       this.locked(async () => {
-        // A refresh interrupted by an earlier page may still be storing its rotated cookies.
-        const recovered = await this.recovery.awaitInterruptedRefresh(() =>
-          readRotationEvidence(target),
-        );
+        // A refresh interrupted by an earlier page may or may not have stored its rotated cookies,
+        // and the HttpOnly refresh cookie cannot be inspected (V36): never send it then.
+        const interrupted = this.recovery.isInterrupted(target);
         // Waiting for the lock (and the recovery) took time: re-validate before sending anything.
         if (!stillWanted()) {
           throw abandon();
         }
-        if (recovered === 'unresolved') {
-          // The cookie may be spent: sending it would be read as theft (F-R3-02).
+        if (interrupted) {
+          // The cookie may be spent: sending it would be read as theft (F-R3-02, V36).
           throw new RefreshRecoveryUnresolvedError();
         }
-        this.recovery.consumeAwaited(); // only now: an obsolete caller leaves the marker alone
         if (!this.xsrf.getToken()) {
           await this.csrf.run().catch((error: unknown) => {
             expired();
@@ -505,12 +502,12 @@ export class AuthService {
         expired();
         // The CSRF cookie is read inside the lock: another tab may just have rotated it.
         const csrfToken = this.csrfToken();
-        this.recovery.markInFlight(readRotationEvidence(target));
+        this.recovery.markInFlight(target);
         try {
           const response = await withRequestDeadline((signal) =>
             this.transport(csrfToken, target, signal),
           );
-          this.recovery.clearInFlight();
+          this.recovery.clearInFlight(target);
           return response;
         } catch (error: unknown) {
           // Status 0 or a timeout: no response reached this page. An unload aborts the page's promise
@@ -520,7 +517,7 @@ export class AuthService {
             error instanceof AuthRequestTimeoutError ||
             (error instanceof HttpErrorResponse && error.status === 0);
           if (!unanswered) {
-            this.recovery.clearInFlight();
+            this.recovery.clearInFlight(target);
           }
           throw error;
         }

@@ -449,10 +449,10 @@ class RefreshConcurrencyIntegrationTests extends IdentityIntegrationTest {
 	private static void assertClearsOnly(MvcResult result, int expectedStatus, Session session) {
 		assertThat(result.getResponse().getStatus()).isEqualTo(expectedStatus);
 		String name = session.refreshCookie().getName();
-		assertThat(result.getResponse().getHeaders(HttpHeaders.SET_COOKIE)).hasSize(2)
-			.anySatisfy(header -> assertThat(header).startsWith(name + "=;").contains("Max-Age=0"))
-			.anySatisfy(header -> assertThat(header).startsWith(name.replace("bb_rt_", "bb_rot_") + "=;")
-				.contains("Max-Age=0"));
+		assertThat(result.getResponse().getHeaders(HttpHeaders.SET_COOKIE)).singleElement()
+			.asString()
+			.startsWith(name + "=;")
+			.contains("Max-Age=0");
 	}
 
 	private String sid(Session session) {

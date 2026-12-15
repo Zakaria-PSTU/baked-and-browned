@@ -21,7 +21,7 @@ import { AuthService } from './auth.service';
 import { AuthSession } from './auth-session';
 import { withCrossTabLock } from './cross-tab-lock';
 import { CsrfBootstrap, LOGOUT_MESSAGES, LogoutReconciliation } from './logout-reconciliation';
-import { IN_FLIGHT_KEY } from './refresh-recovery';
+import { inFlightKey } from './refresh-recovery';
 import {
   OTHER_SID,
   SID,
@@ -419,7 +419,7 @@ describe('Bounded authentication lifecycle (CP3-R1c)', () => {
       await pass(0);
       expect(outcome.error).toBeInstanceOf(AuthRequestTimeoutError);
       expect(session.accessToken()).toBe('t1');
-      expect(localStorage.getItem(IN_FLIGHT_KEY)).not.toBeNull();
+      expect(localStorage.getItem(inFlightKey(SID))).not.toBeNull();
     });
 
     it('still accepts a login just before the deadline', async () => {
@@ -548,7 +548,7 @@ describe('Bounded authentication lifecycle (CP3-R1c)', () => {
       expect(request.cancelled).toBe(true);
       expect(session.accessToken()).toBe('t1');
       expect(owners.read()?.sessionId).toBe(SID);
-      expect(localStorage.getItem(IN_FLIGHT_KEY)).not.toBeNull();
+      expect(localStorage.getItem(inFlightKey(SID))).not.toBeNull();
       expect(locks.held()).toBe(false);
       await pass(60_000);
       http.expectNone(REFRESH);
