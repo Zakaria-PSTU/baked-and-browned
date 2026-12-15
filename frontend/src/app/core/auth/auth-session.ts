@@ -32,6 +32,8 @@ export class AuthSession {
   readonly user = computed(() => this.state()?.user ?? null);
   readonly isAuthenticated = computed(() => this.state() !== null);
   readonly isAdmin = computed(() => this.state()?.user.role === 'ADMIN');
+  /** Memoized by value: dependants re-run only when the sign-in changes, not on a profile update or rotation. */
+  private readonly generationValue = computed(() => this.state()?.generation ?? null);
 
   /**
    * Starts a new authentication lifecycle (a login, a verification, or the first adoption of a
@@ -87,7 +89,7 @@ export class AuthSession {
    * It is local to this tab and holds no secret.
    */
   generation(): number | null {
-    return this.state()?.generation ?? null;
+    return this.generationValue();
   }
 
   /** The signed-in server session, or null. */

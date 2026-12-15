@@ -10,6 +10,7 @@ import { AdminAccess } from './admin-access';
 import { requireAdmin, requireSignedIn, requireSignedOut } from './auth.guards';
 import { AuthService } from './auth.service';
 import { AuthSession, SessionUser } from './auth-session';
+import { ProtectedContent } from './protected-content';
 import {
   OTHER_SID,
   SID,
@@ -148,6 +149,39 @@ describe('protected-content privacy (R2a)', () => {
 
     expect(page.secret()).toBeNull();
     expect(url()).toBe('/login?returnUrl=%2Faccount');
+  });
+
+  it('F-R3-01: a same-session profile update or token rotation keeps the page it was shown on', async () => {
+    signIn(customer);
+    const page = await open('/account');
+    const created = SecretPage.created;
+    const key = TestBed.inject(ProtectedContent).contentKey();
+    const session = TestBed.inject(AuthSession);
+
+    session.updateUser({ ...customer, fullName: 'Renamed Customer' });
+    await page.settle();
+    session.rotate(
+      'token-3',
+      900,
+      { ...customer, fullName: 'Renamed Again' },
+      session.generation()!,
+    );
+    await page.settle();
+
+    expect(TestBed.inject(ProtectedContent).contentKey()).toBe(key);
+    expect(SecretPage.created).toBe(created);
+    expect(page.secret()).toContain('u1');
+  });
+
+  it('F-R3-01: a new sign-in of the same customer still builds the page anew', async () => {
+    signIn(customer);
+    const page = await open('/account');
+    const created = SecretPage.created;
+
+    TestBed.inject(AuthSession).start('token-9', 900, customer, Date.now(), OTHER_SID);
+    await page.settle();
+
+    expect(SecretPage.created).toBe(created + 1);
   });
 
   it('permits a customer their own pages and an administrator the admin pages', async () => {
