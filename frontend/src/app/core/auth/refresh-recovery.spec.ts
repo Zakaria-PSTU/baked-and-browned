@@ -143,6 +143,18 @@ describe('RefreshRecovery', () => {
     expect(localStorage.getItem(IN_FLIGHT_KEY)).not.toBeNull();
   });
 
+  it('a cookie seen missing during the wait never counts as rotation, even when a new value then appears (CSRF bootstrap challenge)', async () => {
+    recovery.markInFlight('csrf-1');
+    const waiting = recovery.awaitInterruptedRefresh(readXsrf);
+    await vi.advanceTimersByTimeAsync(500);
+    xsrf = null; // cleared, then re-issued by an unrelated bootstrap
+    await vi.advanceTimersByTimeAsync(500);
+    xsrf = 'csrf-bootstrap';
+    await vi.advanceTimersByTimeAsync(RECOVERY_BUDGET_MS);
+    expect(await waiting).toBe('unresolved');
+    expect(localStorage.getItem(IN_FLIGHT_KEY)).not.toBeNull();
+  });
+
   it('removes only the marker it read: a newer marker written meanwhile survives', async () => {
     recovery.markInFlight('csrf-1');
     const waiting = recovery.awaitInterruptedRefresh(readXsrf);

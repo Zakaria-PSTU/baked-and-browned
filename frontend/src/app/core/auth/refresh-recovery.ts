@@ -46,7 +46,7 @@ export class RefreshRecovery {
   /**
    * If an earlier refresh was interrupted, waits until the readable CSRF cookie holds a value other
    * than the one it was sent with (its rotation was stored), but no longer than
-   * {@link RECOVERY_BUDGET_MS} after it was sent. A missing cookie proves nothing.
+   * {@link RECOVERY_BUDGET_MS} after it was sent. A missing cookie proves nothing, and a value that appears after one was seen missing is not proof either.
    *
    * - `clear`: nothing to recover, or the rotation was stored. The marker is removed by `consumeAwaited()`.
    * - `unresolved`: the cookie is unchanged. It may be spent, so the caller must not send it
@@ -64,9 +64,14 @@ export class RefreshRecovery {
       return 'clear';
     }
     const raw = this.readRaw();
+    // Once the cookie has been seen missing, a later value may come from an unrelated CSRF bootstrap
+    // rather than from the refresh's response, so it can no longer prove a rotation (which replaces
+    // the value in place). Fails closed; sampled every poll, so a sub-poll clear is not excluded.
+    let seenMissing = false;
     const rotated = (): boolean => {
       const now = readXsrf();
-      return now !== null && now !== marker.xsrf;
+      seenMissing ||= now === null;
+      return !seenMissing && now !== marker.xsrf;
     };
     // A marker from the future (clock change) waits at most one budget.
     const deadline = Math.min(marker.ts, Date.now()) + RECOVERY_BUDGET_MS;
