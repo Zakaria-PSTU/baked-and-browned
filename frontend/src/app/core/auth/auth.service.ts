@@ -34,6 +34,7 @@ import {
   NoPendingMfaChallengeError,
   UnexpectedAuthResponseError,
   UnsupportedBrowserError,
+  RefreshRecoveryUnresolvedError,
   classifyAuthResponse,
 } from './auth-attempt';
 import {
@@ -479,11 +480,16 @@ export class AuthService {
     const shared: Observable<string> = defer(() =>
       this.locked(async () => {
         // A refresh interrupted by an earlier page may still be storing its rotated cookies.
-        await this.recovery.awaitInterruptedRefresh(() => this.xsrf.getToken());
+        const recovered = await this.recovery.awaitInterruptedRefresh(() => this.xsrf.getToken());
         // Waiting for the lock (and the recovery) took time: re-validate before sending anything.
         if (!stillWanted()) {
           throw abandon();
         }
+        if (recovered === 'unresolved') {
+          // The cookie may be spent: sending it would be read as theft (F-R3-02).
+          throw new RefreshRecoveryUnresolvedError();
+        }
+        this.recovery.consumeAwaited(); // only now: an obsolete caller leaves the marker alone
         if (!this.xsrf.getToken()) {
           await this.csrf.run().catch((error: unknown) => {
             expired();
@@ -566,6 +572,11 @@ export class AuthService {
         ) {
           // Obsolete: whatever happened to it says nothing about the newer state.
           return throwError(() => new AuthAttemptSupersededError());
+        }
+        if (error instanceof RefreshRecoveryUnresolvedError) {
+          // Local sign-out only; nothing was sent, so nothing is known about the server session.
+          this.session.clear();
+          void this.owners.exclusively(() => this.owners.release(target)).catch(() => undefined);
         }
         if (error instanceof HttpErrorResponse && (error.status === 401 || error.status === 403)) {
           this.session.clear();

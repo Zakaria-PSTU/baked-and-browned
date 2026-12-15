@@ -5,6 +5,7 @@ import { firstValueFrom } from 'rxjs';
 import { AuthService } from './auth.service';
 import {
   AuthAttemptSupersededError,
+  RefreshRecoveryUnresolvedError,
   CsrfUnavailableError,
   UnsupportedBrowserError,
 } from './auth-attempt';
@@ -17,7 +18,13 @@ import {
   installLocks,
   provideHttpClientRefreshTransport,
 } from './refresh-transport.testing';
-import { EPOCH_KEY, LOGOUT_KEY_PREFIX, OWNER_KEY, SessionOwnerStore } from './session-owner';
+import {
+  EPOCH_KEY,
+  GENERATION_KEY,
+  LOGOUT_KEY_PREFIX,
+  OWNER_KEY,
+  SessionOwnerStore,
+} from './session-owner';
 
 const user = { id: 'u1', fullName: 'Nusrat', phone: '+8801712345678', role: 'CUSTOMER' as const };
 const authResponse = (token: string) => ({
@@ -244,6 +251,167 @@ describe('AuthService', () => {
     req.flush(authResponse('t2'));
     expect(await result).toBe('t2');
     expect(localStorage.getItem(IN_FLIGHT_KEY)).toBeNull();
+  });
+
+  describe('F-R3-02: unresolved interrupted-refresh recovery fails closed', () => {
+    afterEach(() => {
+      http.match(() => true); // an unanswered request must not leak into other tests
+    });
+
+    const expiredMarker = () =>
+      localStorage.setItem(
+        IN_FLIGHT_KEY,
+        JSON.stringify({ ts: Date.now() - 6000, xsrf: 'csrf-1' }),
+      );
+
+    it('sends nothing, ends the local session and keeps the marker', async () => {
+      signedIn('t1');
+      expiredMarker();
+      const result = firstValueFrom(auth.refresh());
+      await expect(result).rejects.toBeInstanceOf(RefreshRecoveryUnresolvedError);
+      http.expectNone('/api/v1/auth/refresh');
+      expect(session.isAuthenticated()).toBe(false);
+      expect(storedOwner()).toBeNull();
+      expect(localStorage.getItem(IN_FLIGHT_KEY)).not.toBeNull();
+    });
+
+    it('does not claim server revocation: no logout request, no logout intention', async () => {
+      signedIn('t1');
+      expiredMarker();
+      await expect(firstValueFrom(auth.refresh())).rejects.toBeTruthy();
+      http.expectNone('/api/v1/auth/logout');
+      expect(owners().hasLogoutIntent(SID)).toBe(false);
+    });
+
+    it('a restore with the unresolved marker stays anonymous and sends nothing', async () => {
+      owned();
+      expiredMarker();
+      await auth.restore();
+      http.expectNone('/api/v1/auth/refresh');
+      expect(session.isAuthenticated()).toBe(false);
+    });
+
+    it('a durable logout intention wins: the refresh is abandoned and the intention survives', async () => {
+      signedIn('t1');
+      owners().recordLogoutIntent(SID);
+      expiredMarker();
+      await expect(firstValueFrom(auth.refresh())).rejects.toBeInstanceOf(
+        AuthAttemptSupersededError,
+      );
+      http.expectNone('/api/v1/auth/refresh');
+      expect(owners().hasLogoutIntent(SID)).toBe(true);
+    });
+
+    it('when the owner record is gone (another tab signed out or in) the obsolete refresh is abandoned, not failed closed', async () => {
+      signedIn('t1');
+      expiredMarker();
+      owners().release(SID);
+      await expect(firstValueFrom(auth.refresh())).rejects.toBeInstanceOf(
+        AuthAttemptSupersededError,
+      );
+      http.expectNone('/api/v1/auth/refresh');
+    });
+
+    // V34 at service level: age never clears an unresolved marker; safety does not depend on the release.
+    it.each([5100, 15_001, 60_000])('fails closed for a %i ms old marker', async (age) => {
+      signedIn('t1');
+      localStorage.setItem(IN_FLIGHT_KEY, JSON.stringify({ ts: Date.now() - age, xsrf: 'csrf-1' }));
+      await expect(firstValueFrom(auth.refresh())).rejects.toBeInstanceOf(
+        RefreshRecoveryUnresolvedError,
+      );
+      http.expectNone('/api/v1/auth/refresh');
+    });
+
+    it('still fails closed on a reload after 15 s when the owner release failed', async () => {
+      signedIn('t1');
+      vi.spyOn(owners(), 'release').mockImplementation(() => {
+        throw new Error('storage');
+      });
+      localStorage.setItem(
+        IN_FLIGHT_KEY,
+        JSON.stringify({ ts: Date.now() - 6000, xsrf: 'csrf-1' }),
+      );
+      await expect(firstValueFrom(auth.refresh())).rejects.toBeInstanceOf(
+        RefreshRecoveryUnresolvedError,
+      );
+      expect(storedOwner()).not.toBeNull(); // the owner record is still there
+      session.start('t1', 900, user, Date.now(), SID); // the reloaded page resumes it
+      localStorage.setItem(
+        IN_FLIGHT_KEY,
+        JSON.stringify({ ts: Date.now() - 20_000, xsrf: 'csrf-1' }),
+      );
+      await expect(firstValueFrom(auth.refresh())).rejects.toBeInstanceOf(
+        RefreshRecoveryUnresolvedError,
+      );
+      http.expectNone('/api/v1/auth/refresh');
+    });
+
+    it('a cookie that changes after the failure cannot resume the failed operation', async () => {
+      signedIn('t1');
+      localStorage.setItem(
+        IN_FLIGHT_KEY,
+        JSON.stringify({ ts: Date.now() - 6000, xsrf: 'csrf-1' }),
+      );
+      await expect(firstValueFrom(auth.refresh())).rejects.toBeTruthy();
+      csrfCookie = 'csrf-2';
+      await tick();
+      http.expectNone('/api/v1/auth/refresh');
+    });
+
+    // V35: real newer ownership while the obsolete recovery is pending.
+    describe('a newer owner appears while recovery is pending', () => {
+      const NEWER = JSON.stringify({ ts: Date.now() + 1, xsrf: 'csrf-n' });
+      const newerState = [
+        [
+          'a different customer signs in',
+          () => owners().adopt(OTHER_SID, { ...user, id: 'u2' }, owners().beginIntent()!),
+        ],
+        [
+          'the same customer opens a new session family',
+          () => owners().adopt(OTHER_SID, user, owners().beginIntent()!),
+        ],
+        ['a newer sign-in claim is pending', () => owners().beginIntent()],
+        ['the logout generation changes', () => owners().advanceLogoutGeneration(null)],
+      ] as const;
+      it.each(newerState)('%s', async (_name, establish) => {
+        signedIn('t1');
+        owners().recordLogoutIntent('sid-gone'); // an earlier durable logout intention
+        localStorage.setItem(IN_FLIGHT_KEY, NEWER);
+        const result = firstValueFrom(auth.refresh());
+        establish();
+        const ownerBefore = localStorage.getItem(OWNER_KEY);
+        const generationBefore = localStorage.getItem(GENERATION_KEY);
+        await expect(result).rejects.toBeInstanceOf(AuthAttemptSupersededError);
+        http.expectNone('/api/v1/auth/refresh');
+        http.expectNone('/api/v1/auth/logout');
+        expect(localStorage.getItem(IN_FLIGHT_KEY)).toBe(NEWER);
+        expect(localStorage.getItem(OWNER_KEY)).toBe(ownerBefore); // not cleared or released
+        expect(localStorage.getItem(GENERATION_KEY)).toBe(generationBefore);
+        expect(owners().hasLogoutIntent('sid-gone')).toBe(true);
+      });
+    });
+
+    it('an ordinary refresh without a marker is unchanged', async () => {
+      signedIn('t1');
+      const result = firstValueFrom(auth.refresh());
+      await tick();
+      http.expectOne('/api/v1/auth/refresh').flush(authResponse('t2'));
+      expect(await result).toBe('t2');
+    });
+
+    it('a changed cookie within the budget sends exactly one refresh with it', async () => {
+      signedIn('t1');
+      localStorage.setItem(
+        IN_FLIGHT_KEY,
+        JSON.stringify({ ts: Date.now() - 6000, xsrf: 'csrf-0' }),
+      );
+      const result = firstValueFrom(auth.refresh());
+      await tick();
+      const req = http.expectOne('/api/v1/auth/refresh');
+      expect(req.request.headers.get('X-CSRF-Token')).toBe('csrf-1');
+      req.flush(authResponse('t2'));
+      expect(await result).toBe('t2');
+    });
   });
 
   it('clears the local session on logout even if the server call fails', async () => {

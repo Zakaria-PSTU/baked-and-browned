@@ -7,7 +7,7 @@ describe('RefreshRecovery', () => {
   const readXsrf = () => xsrf;
 
   /** Resolves `true` if `promise` settled within `ms` of fake time. */
-  async function settlesWithin(promise: Promise<void>, ms: number): Promise<boolean> {
+  async function settlesWithin(promise: Promise<unknown>, ms: number): Promise<boolean> {
     let settled = false;
     void promise.then(() => (settled = true));
     await vi.advanceTimersByTimeAsync(ms);
@@ -45,6 +45,8 @@ describe('RefreshRecovery', () => {
     expect(await settlesWithin(waiting, 1000)).toBe(false);
     xsrf = 'csrf-2';
     expect(await settlesWithin(waiting, 100)).toBe(true);
+    expect(localStorage.getItem(IN_FLIGHT_KEY)).not.toBeNull(); // the caller consumes it once still wanted
+    recovery.consumeAwaited();
     expect(localStorage.getItem(IN_FLIGHT_KEY)).toBeNull();
   });
 
@@ -66,13 +68,41 @@ describe('RefreshRecovery', () => {
     ).toBe(true);
   });
 
-  it('gives up when the budget runs out', async () => {
+  it('reports unresolved, and keeps the marker, when the budget runs out with the cookie unchanged', async () => {
     recovery.markInFlight('csrf-1');
     const waiting = recovery.awaitInterruptedRefresh(readXsrf);
 
-    expect(await settlesWithin(waiting, RECOVERY_BUDGET_MS - 200)).toBe(false);
-    expect(await settlesWithin(waiting, 200)).toBe(true);
+    expect(await settlesWithin(waiting, RECOVERY_BUDGET_MS - 1)).toBe(false);
+    expect(await settlesWithin(waiting, 1)).toBe(true);
+    expect(await waiting).toBe('unresolved');
+    expect(localStorage.getItem(IN_FLIGHT_KEY)).not.toBeNull();
+  });
+
+  it('reports clear, and removes the marker, when the cookie changes before the budget', async () => {
+    recovery.markInFlight('csrf-1');
+    const waiting = recovery.awaitInterruptedRefresh(readXsrf);
+    await vi.advanceTimersByTimeAsync(RECOVERY_BUDGET_MS - 100);
+    xsrf = 'csrf-2';
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await waiting).toBe('clear');
+    recovery.consumeAwaited();
     expect(localStorage.getItem(IN_FLIGHT_KEY)).toBeNull();
+  });
+
+  it('reports unresolved at once for a marker already past the budget but younger than a request deadline', async () => {
+    recovery.markInFlight('csrf-1', Date.now() - RECOVERY_BUDGET_MS - 1000);
+    expect(await recovery.awaitInterruptedRefresh(readXsrf)).toBe('unresolved');
+    expect(localStorage.getItem(IN_FLIGHT_KEY)).not.toBeNull();
+  });
+
+  it('stays unresolved for every later page while the cookie is unchanged (no silent bypass by reload)', async () => {
+    recovery.markInFlight('csrf-1', Date.now() - RECOVERY_BUDGET_MS - 1000);
+    expect(await recovery.awaitInterruptedRefresh(readXsrf)).toBe('unresolved');
+    expect(await TestBed.inject(RefreshRecovery).awaitInterruptedRefresh(readXsrf)).toBe(
+      'unresolved',
+    );
+    xsrf = 'csrf-3'; // a new sign-in rotates the CSRF cookie
+    expect(await recovery.awaitInterruptedRefresh(readXsrf)).toBe('clear');
   });
 
   it('counts the budget from when the refresh was sent', async () => {
@@ -80,10 +110,50 @@ describe('RefreshRecovery', () => {
     expect(await settlesWithin(recovery.awaitInterruptedRefresh(readXsrf), 1000)).toBe(true);
   });
 
-  it('ignores a stale marker without waiting', async () => {
-    recovery.markInFlight('csrf-1', Date.now() - 60_000);
+  // V34. Intentional change: this test used to assert that a marker older than the request deadline is
+  // ignored and removed. Elapsed time alone cannot show that the server did not rotate the token.
+  it.each([5000, 5001, 14_999, 15_000, 15_001, 60_000, 86_400_000])(
+    'a marker %i ms old with the cookie unchanged is unresolved at once, never cleared by age',
+    async (age) => {
+      recovery.markInFlight('csrf-1', Date.now() - age);
+      const stored = localStorage.getItem(IN_FLIGHT_KEY);
+      expect(await recovery.awaitInterruptedRefresh(readXsrf)).toBe('unresolved');
+      expect(localStorage.getItem(IN_FLIGHT_KEY)).toBe(stored);
+    },
+  );
+
+  it('a marker 4999 ms old waits one more millisecond, then is unresolved', async () => {
+    recovery.markInFlight('csrf-1', Date.now() - 4999);
+    const waiting = recovery.awaitInterruptedRefresh(readXsrf);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await waiting).toBe('unresolved');
+  });
+
+  it('a marker already past the budget does not wait again', async () => {
+    recovery.markInFlight('csrf-1', Date.now() - 20_000);
     expect(await settlesWithin(recovery.awaitInterruptedRefresh(readXsrf), 0)).toBe(true);
-    expect(localStorage.getItem(IN_FLIGHT_KEY)).toBeNull();
+  });
+
+  it('a missing cookie is not proof of a stored rotation', async () => {
+    recovery.markInFlight('csrf-1');
+    xsrf = null;
+    const waiting = recovery.awaitInterruptedRefresh(readXsrf);
+    await vi.advanceTimersByTimeAsync(RECOVERY_BUDGET_MS);
+    expect(await waiting).toBe('unresolved');
+    expect(localStorage.getItem(IN_FLIGHT_KEY)).not.toBeNull();
+  });
+
+  it('removes only the marker it read: a newer marker written meanwhile survives', async () => {
+    recovery.markInFlight('csrf-1');
+    const waiting = recovery.awaitInterruptedRefresh(readXsrf);
+    await vi.advanceTimersByTimeAsync(300);
+    recovery.markInFlight('csrf-9', Date.now() + 1);
+    const newer = localStorage.getItem(IN_FLIGHT_KEY);
+    xsrf = 'csrf-2';
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await waiting).toBe('clear');
+    recovery.consumeAwaited();
+    expect(localStorage.getItem(IN_FLIGHT_KEY)).toBe(newer);
   });
 
   it('does not wait when the cookie already changed', async () => {

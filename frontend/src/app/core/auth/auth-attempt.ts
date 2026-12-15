@@ -189,3 +189,15 @@ export function classifyAuthResponse(
   }
   throw new UnexpectedAuthResponseError(status);
 }
+
+/**
+ * An earlier page's refresh may have rotated the refresh cookie, and the rotation was not seen
+ * within the recovery budget. The cookie this page holds may be spent, so it is not sent (F-R3-02,
+ * ADR-0023 amendment). Local authentication ends; nothing says the server session was revoked.
+ */
+export class RefreshRecoveryUnresolvedError extends Error {
+  constructor() {
+    super('Your sign-in could not be confirmed. Please sign in again.');
+    this.name = 'RefreshRecoveryUnresolvedError';
+  }
+}

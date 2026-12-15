@@ -44,27 +44,62 @@ export class RefreshRecovery {
   }
 
   /**
-   * If an earlier refresh was interrupted less than {@link RECOVERY_BUDGET_MS} ago, waits until the
-   * CSRF cookie differs from the one it was sent with (its rotation was stored) or the budget runs
-   * out, then removes the marker. Resolves without waiting when there is nothing to recover.
+   * If an earlier refresh was interrupted, waits until the readable CSRF cookie holds a value other
+   * than the one it was sent with (its rotation was stored), but no longer than
+   * {@link RECOVERY_BUDGET_MS} after it was sent. A missing cookie proves nothing.
+   *
+   * - `clear`: nothing to recover, or the rotation was stored. The marker is removed by `consumeAwaited()`.
+   * - `unresolved`: the cookie is unchanged. It may be spent, so the caller must not send it
+   *   (F-R3-02, ADR-0023 amendment). The marker is kept and elapsed time alone never clears it, so
+   *   every later page also fails closed without waiting. A new sign-in rotates the CSRF cookie,
+   *   which is what clears it. The client's own request deadline does not show that the server did
+   *   not rotate.
    *
    * The marker stays in place while waiting: if this page is itself unloaded mid-wait (rapid
-   * reloads), the next page still finds it and keeps waiting for the same rotation.
+   * reloads), the next page still finds it.
    */
-  async awaitInterruptedRefresh(readXsrf: () => string | null): Promise<void> {
+  async awaitInterruptedRefresh(readXsrf: () => string | null): Promise<'clear' | 'unresolved'> {
     const marker = this.read();
     if (!marker) {
-      return;
+      return 'clear';
     }
-    const now = Date.now();
-    // A marker from the future (clock change) still waits at most one budget.
-    const deadline = Math.min(marker.ts, now) + RECOVERY_BUDGET_MS;
-    while (Date.now() < deadline && readXsrf() === marker.xsrf) {
+    const raw = this.readRaw();
+    const rotated = (): boolean => {
+      const now = readXsrf();
+      return now !== null && now !== marker.xsrf;
+    };
+    // A marker from the future (clock change) waits at most one budget.
+    const deadline = Math.min(marker.ts, Date.now()) + RECOVERY_BUDGET_MS;
+    while (Date.now() < deadline && !rotated()) {
       await new Promise((resolve) =>
         setTimeout(resolve, Math.min(RECOVERY_POLL_MS, deadline - Date.now())),
       );
     }
-    this.write(null);
+    if (!rotated()) {
+      return 'unresolved';
+    }
+    // Removed by consumeAwaited(), once the caller is still wanted: an obsolete caller must leave it.
+    this.awaited = raw;
+    return 'clear';
+  }
+
+  /** The marker read by the last `clear` verdict, if any. */
+  private awaited: string | null = null;
+
+  /** Removes the marker the last `clear` verdict was based on, unless a newer one replaced it. */
+  consumeAwaited(): void {
+    if (this.awaited !== null && this.readRaw() === this.awaited) {
+      this.write(null);
+    }
+    this.awaited = null;
+  }
+
+  private readRaw(): string | null {
+    try {
+      return globalThis.localStorage?.getItem(IN_FLIGHT_KEY) ?? null;
+    } catch {
+      return null;
+    }
   }
 
   private read(): InFlightMarker | null {
