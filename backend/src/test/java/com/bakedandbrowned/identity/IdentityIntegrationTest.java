@@ -29,6 +29,11 @@ import org.springframework.test.web.servlet.request.RequestPostProcessor;
 import com.bakedandbrowned.AdminSessions;
 import com.bakedandbrowned.IntegrationTest;
 import com.bakedandbrowned.identity.mfa.OperatorMfaTestConfig;
+import com.bakedandbrowned.identity.repository.RefreshTokenRepository;
+import com.bakedandbrowned.identity.repository.SessionKeys;
+import com.bakedandbrowned.identity.service.AuthService;
+import com.bakedandbrowned.identity.service.AuthSession;
+import com.bakedandbrowned.identity.service.OpaqueTokens;
 
 import jakarta.servlet.http.Cookie;
 import tools.jackson.databind.JsonNode;
@@ -71,6 +76,23 @@ abstract class IdentityIntegrationTest {
 		if (operatorClock != null) {
 			operatorClock.reset();
 		}
+	}
+
+	@Autowired
+	private AuthService sessionService;
+
+	@Autowired
+	private RefreshTokenRepository sessionTokens;
+
+	/**
+	 * Refreshes as the API does, naming the session of the presented token (ADR-0038). A token that no
+	 * session holds names one that does not exist.
+	 */
+	AuthSession refreshOwnSession(String token) {
+		UUID session = sessionTokens.findSessionKeysByTokenHash(OpaqueTokens.sha256Hex(token))
+			.map(SessionKeys::familyId)
+			.orElseGet(UUID::randomUUID);
+		return sessionService.refresh(session, token);
 	}
 
 	/** A unique valid Bangladeshi mobile number. */

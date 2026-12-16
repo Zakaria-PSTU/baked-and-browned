@@ -240,6 +240,41 @@ describe('AuthService', () => {
     expect(localStorage.getItem(inFlightKey(SID))).not.toBeNull();
   });
 
+  // A 5xx, from the API or from a gateway in front of it, does not say whether the rotation
+  // committed. Sending the same cookie again could be read by the server as theft.
+  it.each([500, 502, 503, 504])(
+    'never sends a refresh again after a %i, and claims no server sign-out',
+    async (status) => {
+      signedIn('t1');
+      const first = firstValueFrom(auth.refresh());
+      await tick();
+      http.expectOne('/api/v1/auth/refresh').flush(null, { status, statusText: 'x' });
+      await expect(first).rejects.toMatchObject({ status });
+      expect(localStorage.getItem(inFlightKey(SID))).not.toBeNull();
+      expect(session.isAuthenticated()).toBe(true);
+
+      await expect(firstValueFrom(auth.refresh())).rejects.toBeInstanceOf(
+        RefreshRecoveryUnresolvedError,
+      );
+      http.expectNone('/api/v1/auth/refresh');
+      http.expectNone('/api/v1/auth/logout');
+      expect(session.isAuthenticated()).toBe(false);
+      expect(storedOwner()).toBeNull();
+      expect(owners().pendingLogouts()).toEqual([]);
+      expect(auth.logoutStatus()).toBeNull();
+    },
+  );
+
+  // The request was turned away without rotating, so the cookie is still good.
+  it.each([403, 429])('clears the marker after a %i, a definite refusal', async (status) => {
+    signedIn('t1');
+    const result = firstValueFrom(auth.refresh());
+    await tick();
+    http.expectOne('/api/v1/auth/refresh').flush(null, { status, statusText: 'x' });
+    await expect(result).rejects.toMatchObject({ status });
+    expect(localStorage.getItem(inFlightKey(SID))).toBeNull();
+  });
+
   // V36 (ADR-0023 amendment): the HttpOnly refresh cookie cannot be inspected, so a rotation
   // confirmation (new bb_rot value) never proves the browser holds the new refresh credential.
   describe('V36: an interrupted refresh fails closed, whatever the confirmation cookie says', () => {
@@ -436,6 +471,87 @@ describe('AuthService', () => {
     req.flush('', { status: 500, statusText: 'Server Error' });
     await done;
     expect(session.isAuthenticated()).toBe(false);
+  });
+
+  /** A new page over the same storage. */
+  const load = async () => {
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        provideHttpClientRefreshTransport(),
+        { provide: HttpXsrfTokenExtractor, useValue: { getToken: () => csrfCookie } },
+      ],
+    });
+    auth = TestBed.inject(AuthService);
+    http = TestBed.inject(HttpTestingController);
+    await auth.restore();
+    await tick();
+  };
+  const unanswered = () =>
+    http
+      .match('/api/v1/auth/logout')
+      .forEach((request) => request.flush(null, { status: 503, statusText: 'x' }));
+
+  it('a dismissed notice of an unconfirmed sign-out stays away while the sign-out stays pending', async () => {
+    owners().recordLogoutIntent(SID);
+    await load();
+    expect(auth.logoutStatus()).toBe('earlier');
+    unanswered();
+    await tick();
+    auth.acknowledgeLogoutNotice();
+
+    await load();
+    expect(auth.logoutStatus()).toBeNull();
+    // Nothing is claimed or given up: the session stays blocked and is still sent.
+    expect(owners().hasLogoutIntent(SID)).toBe(true);
+    expect(owners().isLogoutConfirmed(SID)).toBe(false);
+    const retried = http.match('/api/v1/auth/logout');
+    expect(retried).toHaveLength(1);
+    retried[0].flush(null, { status: 503, statusText: 'x' });
+    await tick();
+
+    // Another unconfirmed sign-out is still announced.
+    owners().recordLogoutIntent(OTHER_SID);
+    await load();
+    expect(auth.logoutStatus()).toBe('earlier');
+    http
+      .match('/api/v1/auth/logout')
+      .forEach((request) => request.flush(null, { status: 204, statusText: 'No Content' }));
+    await tick();
+    expect(owners().pendingLogouts()).toEqual([]);
+    expect(Object.keys(localStorage).filter((key) => key.includes('logout-seen'))).toEqual([]);
+  });
+
+  it('a warning dismissed right after the failed sign-out is not shown again on the next load', async () => {
+    signedIn('t1');
+    const done = firstValueFrom(auth.logout());
+    await tick();
+    unanswered();
+    await expect(done).resolves.toBe('unconfirmed');
+    auth.acknowledgeLogoutNotice();
+
+    await load();
+    expect(auth.logoutStatus()).toBeNull();
+    expect(owners().hasLogoutIntent(SID)).toBe(true);
+    expect(owners().isLogoutConfirmed(SID)).toBe(false);
+    expect(http.match('/api/v1/auth/logout')).toHaveLength(1);
+  });
+
+  // Dismissing "waiting for the server" says nothing about the failure that may follow.
+  it('a notice dismissed while the sign-out is still pending is announced on the next load', async () => {
+    signedIn('t1');
+    const done = firstValueFrom(auth.logout());
+    await tick();
+    expect(auth.logoutStatus()).toBe('pending');
+    auth.acknowledgeLogoutNotice();
+    unanswered();
+    await done;
+
+    await load();
+    expect(auth.logoutStatus()).toBe('earlier');
+    unanswered();
   });
 
   describe('ADR-0038 session ownership (CP3-R1b.3a)', () => {

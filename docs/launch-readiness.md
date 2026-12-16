@@ -1,6 +1,6 @@
 # Launch readiness — Baked & Browned
 
-A checklist for the first production deployment, and for every new environment. Deployments run with `SPRING_PROFILES_ACTIVE=prod`. For the order of work and the verification steps on a staging environment, see [staging-runbook.md](staging-runbook.md).
+A checklist for the first production deployment, and for every new environment. Deployments run with `SPRING_PROFILES_ACTIVE=prod`. For the order of work and the verification steps on a staging environment, see [staging-runbook.md](staging-runbook.md). Proxy and cutover: [deployment.md](deployment.md); administrators, backups and monitoring: [operations.md](operations.md).
 
 **What the "If wrong" column means:**
 - **refused:** the app does not start, and the message names the setting (`ProductionReadinessCheck`, ADR-0030, or the component noted).
@@ -20,6 +20,8 @@ Secrets come only from the platform's secret store, never from files in the repo
 | `app.security.jwt.issuer` / `audience` | Token issuer and audience | Defaults | not checked | Match the production API domain |
 | Same-origin hosting | The web app and `/api` are served from one origin, behind HTTPS | Operator | not checked | Open the site and check that API calls go to the same origin and refresh cookies are sent |
 | Staging and other `prod` environments | Every environment run with the `prod` profile, staging included, needs a real HTTPS domain: the readiness check refuses `http://` and localhost origins and addresses | Operator | refused | Plan staging on its own HTTPS subdomain before the first deploy |
+| `APP_SECURITY_LEGACYCOOKIE_ACCEPTUNTIL` | Until when the former `refresh_token` cookie may still sign out (never refresh): cutover + 30 days, only if an earlier build reached real browsers ([deployment.md](deployment.md), section 4) | Operator | unset: not accepted | |
+| `SPRING_FLYWAY_USER` / `_PASSWORD` | Schema owner, separate from the runtime database user (`infra/db/roles.sql`) | Operator, secret store | migrations run as the runtime user, which then needs DDL rights | As `bb_app`, `CREATE TABLE` is refused |
 | Trusted proxy | `X-Forwarded-For/-Proto` honoured only from internal proxies (`server.forward-headers-strategy: native`) | Platform | not checked | Rate limits apply per real client IP |
 
 ### Database and files
@@ -49,6 +51,7 @@ Secrets come only from the platform's secret store, never from files in the repo
 - [ ] First ADMIN provisioned with the operator command (README, "Provisioning admins").
 - [ ] A **second** ADMIN provisioned: whoever requests a refund can never approve it (ADR-0017).
 - [ ] Operators know how to disable an account (`ADMIN_PROVISION_MODE=disable`, ADR-0029). Since ADR-0037 (8B.3) it, `enable`, `additional` and `mfa-reset` need the authorizer's password **and** a fresh one-time code from a protected file (`PROVISIONER_TOTP_CODE_FILE`); rehearse it on staging.
+- [ ] **Launch blocker:** a key-rotation drill on staging (`mfa-rewrap` exists, undrilled), and an owner-approved break-glass for the loss of every administrator factor (none exists); [operations.md](operations.md), sections 2 and 3.
 - [ ] Alerts on the `admin.*` and `account.*` audit events, and a periodic review of the ADMIN list.
 - [ ] **Launch blocker:** administrator MFA enforced (ADR-0037). The backend enforces it (checkpoint 8B.2: an administrator's password yields a challenge, only an accepted code opens a session, and V23 ends the old administrator sessions; checkpoint 8B.3: operator commands need a code, factor reset exists, and production start-up validates the keyring), but the Angular sign-in (8C) does not exist yet, so no administrator can sign in through the web app. Deploy the backend and the web app together, never an older backend beside this one. Also required: two enrolled ADMINs with verified sign-in, a keyring backed up apart from the database and kept on a Linux host's ext4, XFS, Btrfs, tmpfs or overlay file system (MFA is refused on any other platform or file system, so the production backend and operator commands must run on Linux, and so must a local backend for administrator sign-in once enforced), a key-rotation drill, and a tested recovery from the loss of every admin factor.
   - **`APP_SECURITY_MFA_KEYRING_FILE` is mandatory in production** (8B.3): production refuses to start, before the database is touched, without a usable keyring (Linux, an owner-only file outside the repository, an active key), and refuses to start after the database is reachable if any stored factor names a key the keyring lacks or cannot be opened. There is no fallback key, no ephemeral key, no reuse of the JWT key and no flag to skip the check. Customer sign-in is unaffected, but the application does not start.
@@ -57,7 +60,7 @@ Secrets come only from the platform's secret store, never from files in the repo
   - **No all-admin-loss break-glass.** If no administrator retains a usable authenticator and decryptable factor, ordinary privileged recovery cannot proceed. Production startup also refuses unreadable stored factors. When another usable administrator remains, the trusted operator recovery procedure can reset an affected factor. Back up the keyring separately from the database, verify restoration and maintain at least two enrolled administrators. All-admin-loss emergency recovery requires separate owner approval.
   - **Factor reset** (`mfa-reset`) needs a distinct enabled, enrolled ADMIN and an out-of-band identity check by the operator (the application records the statement but cannot verify it). A *suspected compromise* disables the account (whatever factor it holds) and it is restored only by `mfa-recover-compromised` (R1): a different enrolled ADMIN authorizes it with password and code, a new password is set, and the person must enroll afresh before any sign-in. Rehearse reset, recovery and enrollment on staging. The recovery decision (who approves a return to service) is the owner's, outside the application.
   - "Usable" for the last-administrator guard means a factor that **opens under the keyring**, not just a row (R1): confirm both launch administrators really sign in.
-  - Cryptographic availability: a key retired from the keyring while a factor still names it locks that administrator out (and fails production start-up). Rewrap first; no rotation command exists yet.
+  - Cryptographic availability: a key retired from the keyring while a factor still names it locks that administrator out (and fails production start-up). Rewrap first (`mfa-rewrap`).
 
 ## 3. Decisions still open
 - [x] ADR-0023, 0024, 0025, 0028, 0029 and 0030 Accepted (2026-11-21).

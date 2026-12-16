@@ -1,0 +1,6 @@
+# False positives only, one exact finding each (CI job "scan"). Reviewed 2026-12-16.
+# Placeholder PEM strings ("NOTAKEY", "AAAA") proving that a bad JWT key is refused.
+0441733c911ce8087468059c5bdba88e39529fd7:backend/src/test/java/com/bakedandbrowned/common/readiness/ProductionReadinessCheckTest.java:private-key:104
+5e676242cf7871d006fe3e8dac06a1fdca3752af:backend/src/test/java/com/bakedandbrowned/common/readiness/ProductionReadinessCheckTest.java:private-key:104
+# Cookie path and lifetime attributes in an assertion, not a key.
+a2992324dc1643408e54981c698cbac1b6c32969:backend/src/test/java/com/bakedandbrowned/identity/AuthApiIntegrationTests.java:generic-api-key:91

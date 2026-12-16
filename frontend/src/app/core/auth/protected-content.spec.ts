@@ -237,7 +237,8 @@ describe('protected-content privacy (R2a)', () => {
     pageEvent('pagehide');
     pageEvent('pageshow');
     await page.settle();
-    http.expectOne(REFRESH).flush(null, { status: 500, statusText: 'Server Error' });
+    // A definite refusal: nothing was rotated, so asking again is safe.
+    http.expectOne(REFRESH).flush(null, { status: 429, statusText: 'Too Many Requests' });
     await page.settle();
 
     expect(page.secret()).toBeNull();
@@ -250,6 +251,25 @@ describe('protected-content privacy (R2a)', () => {
     http.expectOne(REFRESH).flush(answer(customer));
     await page.settle();
     expect(page.secret()).toContain('u1');
+  });
+
+  it('a retry after a gateway error sends nothing and asks for a new sign-in', async () => {
+    signIn(customer);
+    const page = await open('/account');
+    pageEvent('pagehide');
+    pageEvent('pageshow');
+    await page.settle();
+    http.expectOne(REFRESH).flush(null, { status: 502, statusText: 'Bad Gateway' });
+    await page.settle();
+    expect(page.secret()).toBeNull();
+
+    page.barrier()!.querySelector('button')!.click();
+    await page.settle();
+
+    http.expectNone(REFRESH);
+    expect(TestBed.inject(AuthSession).isAuthenticated()).toBe(false);
+    expect(page.secret()).toBeNull();
+    expect(url()).toContain('/login');
   });
 
   it('a revalidation the server refuses ends the session and leaves nothing protected', async () => {

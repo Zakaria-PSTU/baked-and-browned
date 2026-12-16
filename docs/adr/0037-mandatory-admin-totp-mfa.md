@@ -307,4 +307,8 @@ Owner-approved (F01 to F03). D1 to D8 are unchanged; no migration, dependency, A
 - **Attempt budget** is not touched by containment or recovery, as for reset.
 - Out-of-scope and unchanged: no break-glass for the loss of every administrator, no key rotation, no self-recovery, no web route.
 
+## Key rotation command (2026-12-16, pending owner review)
+
+`ADMIN_PROVISION_MODE=mfa-rewrap` runs the 8A rewrap primitive (D2, D8). It is authorized like the other privileged commands (D7): an enabled, enrolled ADMIN with password and a fresh code, plus a reason. The authorization is audited and committed first; each factor then moves in its own transaction, so an interrupted run is finished by running it again with every old key still present. No secret, generation, state, replay counter or session changes. The API is stopped by procedure ([operations.md](../operations.md)), which the command cannot check. A staging drill is still required before launch.
+
 **Verification of R1.** `OperatorMfaAuthorizationIntegrationTests` (F02 with an unknown key and with damaged ciphertext, a readable factor among unreadable ones; containment of active, pending and absent factors; recovery end to end including old password, old session and challenge, new password without enrollment, no authorization, fresh enrollment and a valid proof; refusals and unauthorized attempts; rollback), `AdminProvisioningCommandIntegrationTests` (the real command, Linux), `AdminMfaLoginIntegrationTests` (F01).

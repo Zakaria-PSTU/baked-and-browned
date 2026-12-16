@@ -1,0 +1,147 @@
+# Reverse proxy for Baked & Browned: one HTTPS origin serving the web app and /api (docs/deployment.md).
+#
+# Environment:
+#   BB_SITE_ADDRESS   required, e.g. shop.example.com (automatic HTTPS and HTTP->HTTPS redirect)
+#   BB_API_UPSTREAM   required, host:port of the API on a private network, e.g. api:8080
+#   BB_WEB_ROOT       required, directory of the built web app (dist/baked-and-browned-web/browser)
+#   BB_HSTS_MAX_AGE   seconds, default 86400; raise only once HTTPS is proven for the domain
+#   BB_TLS_DIR        optional directory of TLS snippets (verification uses `tls internal`)
+#
+# Trust boundary: this proxy is the edge. It does not trust incoming X-Forwarded-* headers, so a
+# client cannot choose the address the API rate-limits. If a CDN or load balancer is put in front,
+# set the global `servers { trusted_proxies static <its ranges> }` deliberately and verify again.
+{
+	admin off
+	servers {
+		# Above the API's own 8 KB limit on purpose, so an oversized cookie jar reaches the 431 below.
+		max_header_size 64KB
+		timeouts {
+			read_header 10s
+			read_body 60s
+			idle 2m
+		}
+	}
+	# Runtime and proxy-error logs: no headers (cookies, tokens, CSRF, session ids) and no queries.
+	log default {
+		format filter {
+			wrap json
+			fields {
+				request>headers delete
+				request>uri regexp \?.*$ ?REDACTED
+				resp_headers delete
+			}
+		}
+	}
+}
+
+(security_headers) {
+	header {
+		Strict-Transport-Security "max-age={$BB_HSTS_MAX_AGE:86400}"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+}
+
+{$BB_SITE_ADDRESS} {
+	import {$BB_TLS_DIR:/etc/caddy/tls.d}/*.caddy
+	import security_headers
+
+	log {
+		format filter {
+			wrap json
+			fields {
+				request>headers delete
+				request>uri regexp \?.*$ ?REDACTED
+				resp_headers delete
+			}
+		}
+	}
+
+	route {
+		@api path /api /api/*
+		handle @api {
+			# The API sends no-store itself; this covers anything that does not.
+			header ?Cache-Control no-store
+
+			# Refresh cookies are sent to /api/v1/auth, one per session. Past 8 KB of headers the API
+			# answers a bare 400 the web app cannot explain; answer first, with a status it can.
+			@overfull expression `size({http.request.header.Cookie}) > 6000`
+			header @overfull Content-Type application/problem+json
+			header @overfull Cache-Control no-store
+			respond @overfull `{"title":"Request header fields too large","status":431,"code":"REQUEST_HEADERS_TOO_LARGE"}` 431
+
+			# 6 MB only for uploads (payment proofs, the API's multipart limit); 1 MB otherwise.
+			# A declared oversized body is refused at once: request_body alone acts only while the
+			# body is read, so an API that answers early would never trigger it.
+			@declaredTooLarge expression `{http.request.header.Content-Length} != "" && int({http.request.header.Content-Length}) > ({http.request.header.Content-Type}.startsWith("multipart/") ? 6291456 : 1048576)`
+			error @declaredTooLarge 413
+			@upload header Content-Type multipart/*
+			request_body @upload {
+				max_size 6MB
+			}
+			@other not header Content-Type multipart/*
+			request_body @other {
+				max_size 1MB
+			}
+
+			reverse_proxy {$BB_API_UPSTREAM} {
+				# X-Forwarded-For/-Proto/-Host are set by Caddy; these it would pass through.
+				header_up -Forwarded
+				header_up -X-Forwarded-Port
+				header_up -X-Real-IP
+			}
+		}
+
+		# Health is public by design; no other actuator path is forwarded.
+		@health path /actuator/health /actuator/health/*
+		handle @health {
+			header ?Cache-Control no-store
+			reverse_proxy {$BB_API_UPSTREAM} {
+				header_up -Forwarded
+				header_up -X-Forwarded-Port
+				header_up -X-Real-IP
+			}
+		}
+		@actuator path /actuator /actuator/*
+		handle @actuator {
+			respond 404
+		}
+
+		# Build output with a content hash in its name never changes. A missing one must be a 404,
+		# never index.html: a cached HTML page under a script's name would break the app for a year.
+		@hashed path_regexp ^/(main|chunk|styles|polyfills|worker)-[A-Za-z0-9_-]{8}\.(js|css)$
+		handle @hashed {
+			root * {$BB_WEB_ROOT}
+			@present file
+			header @present Cache-Control "public, max-age=31536000, immutable"
+			encode zstd gzip
+			file_server
+		}
+
+		# Everything else, index.html and the single-page fallback included, is revalidated each time.
+		handle {
+			root * {$BB_WEB_ROOT}
+			header Cache-Control no-cache
+			# For the documents only. The hash is the build's one inline script (it activates the
+			# stylesheet); the verification script fails when a new build changes it. Inline styles
+			# are needed by Angular's component styles. Product images may live on any https host.
+			header Content-Security-Policy "default-src 'self'; script-src 'self' 'sha256-LMY6wYoFV9I4wWzxaq1N/dTpl4iurQktw706UCHK3vM='; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; media-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+			encode zstd gzip
+			try_files {path} /index.html
+			file_server
+		}
+	}
+
+	handle_errors {
+		# Handled errors are otherwise logged at debug level only: keep the cause in the access log.
+		log_append error "{err.message}"
+		import security_headers
+		header Cache-Control no-store
+		@apiError path /api /api/*
+		header @apiError Content-Type application/problem+json
+		respond @apiError `{"title":"The request could not be completed","status":{err.status_code}}` {err.status_code}
+		respond "The request could not be completed" {err.status_code}
+	}
+}

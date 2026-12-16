@@ -139,6 +139,7 @@ export class App {
   }
 
   protected dismissLogoutNotice(): void {
+    this.auth.acknowledgeLogoutNotice();
     this.logoutOutcome.set(null);
   }
 

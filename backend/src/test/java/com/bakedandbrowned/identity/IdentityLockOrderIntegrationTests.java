@@ -111,11 +111,11 @@ class IdentityLockOrderIntegrationTests extends IdentityIntegrationTest {
 		UUID family = familyOf(session.refreshToken());
 
 		String successor = (String) whileHolding(IdentityLocks.ACCOUNT_LOCK_CLASS, account,
-				() -> auth.refresh(session.refreshToken()).refreshToken(),
+				() -> refreshOwnSession(session.refreshToken()).refreshToken(),
 				() -> assertThat(isFree(IdentityLocks.FAMILY_LOCK_CLASS, family)).isTrue());
 		assertThat(successor).isNotBlank();
 		assertThat(whileHolding(IdentityLocks.ACCOUNT_LOCK_CLASS, account,
-				() -> auth.refresh(session.refreshToken()),
+				() -> refreshOwnSession(session.refreshToken()),
 				() -> assertThat(isFree(IdentityLocks.FAMILY_LOCK_CLASS, family)).isTrue()))
 			.as("the replayed token")
 			.isEqualTo("401");
@@ -124,7 +124,7 @@ class IdentityLockOrderIntegrationTests extends IdentityIntegrationTest {
 		Session other = login(phone, PASSWORD);
 		UUID otherFamily = familyOf(other.refreshToken());
 		whileHolding(IdentityLocks.ACCOUNT_LOCK_CLASS, account, () -> {
-			auth.logout(other.refreshToken());
+			auth.revokeSession(null, other.refreshToken());
 			return "LOGGED_OUT";
 		}, () -> assertThat(isFree(IdentityLocks.FAMILY_LOCK_CLASS, otherFamily)).isTrue());
 		assertThat(liveTokens()).isZero();
@@ -137,7 +137,7 @@ class IdentityLockOrderIntegrationTests extends IdentityIntegrationTest {
 		UUID account = idOf(phone);
 
 		whileHolding(IdentityLocks.FAMILY_LOCK_CLASS, familyOf(session.refreshToken()),
-				() -> auth.refresh(session.refreshToken()).refreshToken(),
+				() -> refreshOwnSession(session.refreshToken()).refreshToken(),
 				() -> assertThat(isFree(IdentityLocks.ACCOUNT_LOCK_CLASS, account)).isFalse());
 	}
 
@@ -193,7 +193,7 @@ class IdentityLockOrderIntegrationTests extends IdentityIntegrationTest {
 				outcomes.add(pool.submit(() -> outcome(() -> disable(phone))));
 				awaitWaiting(IdentityLocks.FAMILY_LOCK_CLASS, familyOf(session.refreshToken()), 1);
 				outcomes.add(pool.submit(() -> outcome(() -> auth.login(new LoginRequest(phone, PASSWORD)))));
-				outcomes.add(pool.submit(() -> outcome(() -> auth.refresh(session.refreshToken()))));
+				outcomes.add(pool.submit(() -> outcome(() -> refreshOwnSession(session.refreshToken()))));
 				awaitWaiting(IdentityLocks.ACCOUNT_LOCK_CLASS, target, 2);
 			}
 			finally {
@@ -217,12 +217,12 @@ class IdentityLockOrderIntegrationTests extends IdentityIntegrationTest {
 		for (int round = 0; round < 10; round++) {
 			Session session = login(phone, PASSWORD);
 			String spent = session.refreshToken();
-			String current = auth.refresh(spent).refreshToken();
+			String current = refreshOwnSession(spent).refreshToken();
 			Session leaving = login(phone, PASSWORD);
 
-			List<Object> outcomes = together(List.of(() -> auth.refresh(current), () -> auth.refresh(spent),
+			List<Object> outcomes = together(List.of(() -> refreshOwnSession(current), () -> refreshOwnSession(spent),
 					() -> auth.login(new LoginRequest(phone, PASSWORD)), () -> {
-						auth.logout(leaving.refreshToken());
+						auth.revokeSession(null, leaving.refreshToken());
 						return "LOGGED_OUT";
 					}, () -> disable(phone)));
 
