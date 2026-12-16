@@ -74,6 +74,17 @@ jobs:
           # Placeholder only to satisfy the required-variable check; no container is started.
           POSTGRES_PASSWORD: ci-config-validation-only
         run: docker compose -f infra/docker/compose.yaml config --quiet
+      - name: Validate the reverse proxy configuration
+        run: >-
+          docker run --rm
+          -e BB_SITE_ADDRESS=example.invalid -e BB_API_UPSTREAM=api:8080 -e BB_WEB_ROOT=/srv
+          -v "$PWD/infra/proxy/Caddyfile:/etc/caddy/Caddyfile:ro"
+          caddy:2.10.2-alpine caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+      - name: Check the shell scripts parse
+        run: |
+          sh -n infra/backup/backup.sh
+          sh -n infra/backup/restore-verify.sh
+          bash -n infra/verify/verify-deployment.sh
 
   spec:
     name: Spec consistency
