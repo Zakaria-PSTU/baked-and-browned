@@ -175,7 +175,14 @@ class SessionLifetimeIntegrationTests extends IdentityIntegrationTest {
 	}
 
 	private static void assertMaxAge(MvcResult result, Duration expected) {
-		for (String cookie : List.of("refresh_token", "XSRF-TOKEN")) {
+		String refreshCookie = result.getResponse()
+			.getHeaders(org.springframework.http.HttpHeaders.SET_COOKIE)
+			.stream()
+			.filter(header -> header.startsWith("bb_rt_"))
+			.findFirst()
+			.orElseThrow()
+			.split("=")[0];
+		for (String cookie : List.of(refreshCookie, "XSRF-TOKEN")) {
 			assertThat(setCookieHeader(result, cookie)).as(cookie).contains("Max-Age=" + expected.toSeconds() + ";");
 		}
 	}

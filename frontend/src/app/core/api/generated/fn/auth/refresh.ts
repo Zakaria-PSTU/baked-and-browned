@@ -8,15 +8,26 @@ import { StrictHttpResponse } from '../../strict-http-response';
 import { RequestBuilder } from '../../request-builder';
 
 import { AuthResponse } from '../../models/auth-response';
+import { Uuid } from '../../models/uuid';
 
 export interface Refresh$Params {
+
+/**
+ * Must equal the XSRF-TOKEN cookie. Exactly one of this header, of that cookie (non-empty) and of an allowed Origin header; a repeated one is 403 CSRF_REJECTED.
+ */
   'X-CSRF-Token': string;
+
+/**
+ * The session to refresh, in canonical lowercase form. Selects a session; authorizes nothing.
+ */
+  'X-Session-Id': Uuid;
 }
 
 export function refresh(http: HttpClient, rootUrl: string, params: Refresh$Params, context?: HttpContext): Observable<StrictHttpResponse<AuthResponse>> {
   const rb = new RequestBuilder(rootUrl, refresh.PATH, 'post');
   if (params) {
     rb.header('X-CSRF-Token', params['X-CSRF-Token'], {});
+    rb.header('X-Session-Id', params['X-Session-Id'], {});
   }
 
   return http.request(

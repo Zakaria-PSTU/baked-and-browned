@@ -1,75 +1,50 @@
 import { Injectable } from '@angular/core';
 
-/** `localStorage` key of the in-flight refresh marker. */
-export const IN_FLIGHT_KEY = 'bb.auth.refresh-in-flight.v1';
+/** Prefix of the per-session `localStorage` key of the in-flight refresh marker. */
+export const IN_FLIGHT_KEY_PREFIX = 'bb.auth.refresh-in-flight.v3.';
 
-/** How long after a refresh started a later page waits for its rotated cookies (ADR-0023 rev 4). */
-export const RECOVERY_BUDGET_MS = 5000;
-
-/** How often the readable `XSRF-TOKEN` cookie is checked while waiting. */
-export const RECOVERY_POLL_MS = 100;
+/** `localStorage` key of the in-flight refresh marker of one session. */
+export const inFlightKey = (sessionId: string): string => IN_FLIGHT_KEY_PREFIX + sessionId;
 
 interface InFlightMarker {
-  /** When the refresh was sent (epoch ms). */
+  /** When the refresh was sent (epoch ms); informational, elapsed time never clears a marker. */
   ts: number;
-  /** The readable XSRF-TOKEN value then; not a secret. Every successful refresh replaces it. */
-  xsrf: string | null;
 }
 
 /**
- * QA-01 recovery across page loads. A refresh writes a marker before it is sent and removes it
- * when its response arrives. If the page unloads first, the `keepalive` request still completes
- * and the browser stores the rotated cookies a little later; the next page finds the marker and
- * waits for `XSRF-TOKEN` to change before refreshing, instead of presenting the spent token.
+ * QA-01 recovery across page loads, fail-closed (ADR-0023, amendment V36). A refresh writes a marker
+ * for its session before it is sent and removes it when its response arrives. If the page unloads
+ * first, the `keepalive` request may still complete, and whether the browser then stored the rotated
+ * HttpOnly refresh cookie cannot be proven from script: the readable evidence cookie is set by the
+ * same response, but a browser may accept it and reject the refresh cookie (partial acceptance, V36).
+ * Sending a spent refresh cookie is read as theft and revokes the session, so a later page never
+ * sends the refresh of a session whose marker is still stored. It fails closed and the user signs
+ * in again; a new sign-in is a new session with no marker.
  *
- * Callers hold the cross-tab refresh lock, so markers never interleave. Storage failures (blocked
- * or full storage) only disable the recovery; they never fail a refresh.
+ * Callers hold the cross-tab refresh lock, so markers never interleave. Storage failures (blocked or
+ * full storage) only disable the recovery; they never fail a refresh.
  */
 @Injectable({ providedIn: 'root' })
 export class RefreshRecovery {
-  /** Records that a refresh is about to be sent while `xsrf` is the current CSRF cookie. */
-  markInFlight(xsrf: string | null, now = Date.now()): void {
-    const marker: InFlightMarker = { ts: now, xsrf };
-    this.write(JSON.stringify(marker));
+  /** Records that a refresh of `sessionId` is about to be sent. */
+  markInFlight(sessionId: string, now = Date.now()): void {
+    const marker: InFlightMarker = { ts: now };
+    this.write(sessionId, JSON.stringify(marker));
   }
 
-  /** True while an interrupted refresh's marker is still stored (see {@link awaitInterruptedRefresh}). */
-  isPending(): boolean {
-    return this.read() !== null;
+  /** True while an interrupted refresh of `sessionId` left its marker. */
+  isInterrupted(sessionId: string): boolean {
+    return this.read(sessionId) !== null;
   }
 
-  /** The refresh's response (or error) arrived in this page. */
-  clearInFlight(): void {
-    this.write(null);
+  /** The refresh's response (or a definitive error) arrived in this page, or the session ended. */
+  clearInFlight(sessionId: string): void {
+    this.write(sessionId, null);
   }
 
-  /**
-   * If an earlier refresh was interrupted less than {@link RECOVERY_BUDGET_MS} ago, waits until the
-   * CSRF cookie differs from the one it was sent with (its rotation was stored) or the budget runs
-   * out, then removes the marker. Resolves without waiting when there is nothing to recover.
-   *
-   * The marker stays in place while waiting: if this page is itself unloaded mid-wait (rapid
-   * reloads), the next page still finds it and keeps waiting for the same rotation.
-   */
-  async awaitInterruptedRefresh(readXsrf: () => string | null): Promise<void> {
-    const marker = this.read();
-    if (!marker) {
-      return;
-    }
-    const now = Date.now();
-    // A marker from the future (clock change) still waits at most one budget.
-    const deadline = Math.min(marker.ts, now) + RECOVERY_BUDGET_MS;
-    while (Date.now() < deadline && readXsrf() === marker.xsrf) {
-      await new Promise((resolve) =>
-        setTimeout(resolve, Math.min(RECOVERY_POLL_MS, deadline - Date.now())),
-      );
-    }
-    this.write(null);
-  }
-
-  private read(): InFlightMarker | null {
+  private read(sessionId: string): InFlightMarker | null {
     try {
-      const raw = globalThis.localStorage?.getItem(IN_FLIGHT_KEY);
+      const raw = globalThis.localStorage?.getItem(inFlightKey(sessionId));
       if (!raw) {
         return null;
       }
@@ -78,25 +53,23 @@ export class RefreshRecovery {
         typeof parsed === 'object' &&
         parsed !== null &&
         typeof (parsed as InFlightMarker).ts === 'number' &&
-        Number.isFinite((parsed as InFlightMarker).ts) &&
-        (typeof (parsed as InFlightMarker).xsrf === 'string' ||
-          (parsed as InFlightMarker).xsrf === null)
+        Number.isFinite((parsed as InFlightMarker).ts)
       ) {
         return parsed as InFlightMarker;
       }
     } catch {
       // Unreadable storage or a malformed marker: nothing to recover.
     }
-    this.write(null);
+    this.write(sessionId, null);
     return null;
   }
 
-  private write(value: string | null): void {
+  private write(sessionId: string, value: string | null): void {
     try {
       if (value === null) {
-        globalThis.localStorage?.removeItem(IN_FLIGHT_KEY);
+        globalThis.localStorage?.removeItem(inFlightKey(sessionId));
       } else {
-        globalThis.localStorage?.setItem(IN_FLIGHT_KEY, value);
+        globalThis.localStorage?.setItem(inFlightKey(sessionId), value);
       }
     } catch {
       // Storage blocked or full: the refresh still works, only the recovery is lost.

@@ -5,11 +5,15 @@ import { refresh } from '../api/generated/functions';
 import type { AuthResponse } from '../api/generated/models';
 
 /**
- * Sends `POST /auth/refresh` with the given CSRF header. Resolves with the response body, or
+ * Sends `POST /auth/refresh` for the session `sessionId` with the given CSRF header. Resolves with the response body, or
  * rejects with an {@link HttpErrorResponse} carrying the HTTP status (0 for a network failure),
- * so callers handle it exactly like an `HttpClient` error.
+ * so callers handle it exactly like an `HttpClient` error. Aborting `signal` cancels the request.
  */
-export type RefreshTransport = (csrfToken: string) => Promise<AuthResponse>;
+export type RefreshTransport = (
+  csrfToken: string,
+  sessionId: string,
+  signal?: AbortSignal,
+) => Promise<AuthResponse>;
 
 /**
  * How the refresh request is sent. In the app it is {@link keepaliveRefreshTransport}; tests may
@@ -31,14 +35,19 @@ export function keepaliveRefreshTransport(
   fetchFn: typeof fetch = (input, init) => globalThis.fetch(input, init),
 ): RefreshTransport {
   const url = rootUrl + refresh.PATH;
-  return async (csrfToken) => {
+  return async (csrfToken, sessionId, signal) => {
     let response: Response;
     try {
       response = await fetchFn(url, {
         method: 'POST',
         keepalive: true,
         credentials: 'same-origin',
-        headers: { Accept: 'application/json', 'X-CSRF-Token': csrfToken },
+        signal,
+        headers: {
+          Accept: 'application/json',
+          'X-CSRF-Token': csrfToken,
+          'X-Session-Id': sessionId,
+        },
       });
     } catch (error: unknown) {
       throw new HttpErrorResponse({ status: 0, statusText: 'Unknown Error', url, error });

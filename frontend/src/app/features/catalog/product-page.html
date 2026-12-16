@@ -210,6 +210,11 @@
       @if (cartFull()) {
         <p class="mt-2 text-sm text-muted">Your cart is full. Check out or remove a line first.</p>
       }
+      @if (textDropped()) {
+        <p class="mt-2 text-sm text-red-700" role="status">
+          The sign-in changed, so please enter your message again.
+        </p>
+      }
       @if (added()) {
         <p class="mt-2 text-sm text-green-800" role="status" data-testid="added">
           Added to your cart.

@@ -71,6 +71,11 @@ app:
     # to the production origin; the default only fits local development (ng serve).
     allowed-origins:
       - http://localhost:4200
+    # One-time transition from the single refresh_token cookie (ADR-0038, section 14). Until this
+    # instant the old cookie may only revoke its own session; it never refreshes. Unset: not accepted.
+    # Set APP_SECURITY_LEGACYCOOKIE_ACCEPTUNTIL at release to the cutover instant plus 30 days.
+    legacy-cookie:
+      accept-until:
   scheduling:
     # Background jobs (SchedulingConfig). Integration tests turn this off and run jobs directly.
     enabled: true
@@ -172,6 +177,13 @@ app:
       refresh:
         limit: 30
         window: 5m
+      # Logout and CSRF bootstrap (ADR-0038), each with its own bucket.
+      logout:
+        limit: 30
+        window: 1m
+      csrf:
+        limit: 60
+        window: 1m
       # Administrator one-time codes (ADR-0037): a second layer next to the durable per-account pause.
       mfa-verify:
         limit: 20

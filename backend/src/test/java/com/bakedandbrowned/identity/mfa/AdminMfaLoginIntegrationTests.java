@@ -212,7 +212,7 @@ class AdminMfaLoginIntegrationTests {
 		JsonNode body = body(result);
 		assertThat(body.get("tokenType").asString()).isEqualTo("Bearer");
 		assertThat(body.get("expiresIn").asLong()).isEqualTo(900);
-		assertThat(cookies(result)).anyMatch(c -> c.startsWith("refresh_token=")).anyMatch(c -> c.startsWith("XSRF-TOKEN="));
+		assertThat(cookies(result)).anyMatch(c -> c.startsWith("bb_rt_")).anyMatch(c -> c.startsWith("XSRF-TOKEN="));
 		JsonNode claims = claims(body.get("accessToken").asString());
 		assertThat(claims.has("amr")).isFalse();
 		assertThat(claims.has("mfa_gen")).isFalse();
@@ -281,7 +281,7 @@ class AdminMfaLoginIntegrationTests {
 		MvcResult result = verify(challenge, code()).expect(200);
 
 		JsonNode body = body(result);
-		assertThat(cookies(result)).anyMatch(c -> c.startsWith("refresh_token=") && c.contains("HttpOnly"))
+		assertThat(cookies(result)).anyMatch(c -> c.startsWith("bb_rt_") && c.contains("HttpOnly"))
 			.anyMatch(c -> c.startsWith("XSRF-TOKEN="));
 		assertThat(result.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("no-store");
 		JsonNode claims = claims(body.get("accessToken").asString());
@@ -787,7 +787,7 @@ class AdminMfaLoginIntegrationTests {
 				OffsetDateTime.class);
 
 		clock.advance(Duration.ofHours(7));
-		MvcResult rotated = refresh(cookie(opened, "refresh_token"), cookie(opened, "XSRF-TOKEN")).expect(200);
+		MvcResult rotated = refresh(refreshToken(opened), cookie(opened, "XSRF-TOKEN")).expect(200);
 
 		JsonNode claims = claims(body(rotated).get("accessToken").asString());
 		assertThat(claims.get("mfa_gen").asString()).isEqualTo(generation.toString());
@@ -799,7 +799,7 @@ class AdminMfaLoginIntegrationTests {
 
 		// The session ends 12 hours after the code: a minute before it, the token lives a minute.
 		clock.advance(Duration.ofHours(4).plusMinutes(59));
-		MvcResult last = refresh(cookie(rotated, "refresh_token"), cookie(rotated, "XSRF-TOKEN")).expect(200);
+		MvcResult last = refresh(refreshToken(rotated), cookie(rotated, "XSRF-TOKEN")).expect(200);
 		JsonNode lastClaims = claims(body(last).get("accessToken").asString());
 		assertThat(body(last).get("expiresIn").asLong()).isEqualTo(60);
 		assertThat(lastClaims.get("exp").asLong() - lastClaims.get("iat").asLong()).isEqualTo(60);
@@ -832,7 +832,7 @@ class AdminMfaLoginIntegrationTests {
 		jdbc.update("UPDATE admin_totp_factors SET generation = gen_random_uuid()");
 
 		assertThat(statusOf(get("/api/v1/auth/me").header(HttpHeaders.AUTHORIZATION, bearer))).isEqualTo(401);
-		refresh(cookie(opened, "refresh_token"), cookie(opened, "XSRF-TOKEN")).expect(401);
+		refresh(refreshToken(opened), cookie(opened, "XSRF-TOKEN")).expect(401);
 		assertThat(jdbc.queryForObject("SELECT revoke_reason FROM refresh_tokens", String.class))
 			.isEqualTo("SECURITY_CHANGE");
 	}
@@ -1026,10 +1026,13 @@ class AdminMfaLoginIntegrationTests {
 	}
 
 	private Outcome refresh(String refreshToken, String xsrf) throws Exception {
+		UUID family = jdbc.queryForObject("SELECT family_id FROM refresh_tokens WHERE token_hash = ?", UUID.class,
+				OpaqueTokens.sha256Hex(refreshToken));
 		return new Outcome(mockMvc.perform(post("/api/v1/auth/refresh").with(ip())
 			.header("Origin", ORIGIN)
 			.header("X-CSRF-Token", xsrf)
-			.cookie(new Cookie("refresh_token", refreshToken), new Cookie("XSRF-TOKEN", xsrf))).andReturn());
+			.header("X-Session-Id", family.toString())
+			.cookie(new Cookie("bb_rt_" + family, refreshToken), new Cookie("XSRF-TOKEN", xsrf))).andReturn());
 	}
 
 	private int statusOf(MockHttpServletRequestBuilder request) throws Exception {
@@ -1063,6 +1066,11 @@ class AdminMfaLoginIntegrationTests {
 
 	private static List<String> cookies(MvcResult result) {
 		return result.getResponse().getHeaders(HttpHeaders.SET_COOKIE);
+	}
+
+	/** The value of the response's session refresh cookie. */
+	private String refreshToken(MvcResult result) throws Exception {
+		return cookie(result, "bb_rt_" + body(result).get("sessionId").asString());
 	}
 
 	private static String cookie(MvcResult result, String name) {

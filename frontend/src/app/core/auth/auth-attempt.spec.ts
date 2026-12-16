@@ -12,6 +12,9 @@ const sessionOf = (user: Record<string, unknown>) => ({
   tokenType: 'Bearer',
   expiresIn: 900,
   user,
+  sessionId: '11111111-1111-4111-8111-111111111111',
+  revokedSessionIds: [] as string[],
+  sweepComplete: true,
 });
 const customerSession = sessionOf(customer);
 const adminSession = sessionOf(admin);
@@ -78,6 +81,16 @@ describe('classifyAuthResponse', () => {
     ['202 with an infinite lifetime', 202, { ...challenge, expiresIn: Infinity }],
     ['201', 201, customerSession],
     ['204', 204, null],
+    ['200 with no sessionId', 200, { ...customerSession, sessionId: undefined }],
+    ['200 with a non-canonical sessionId', 200, { ...customerSession, sessionId: 'S1' }],
+    ['200 with no revokedSessionIds', 200, { ...customerSession, revokedSessionIds: undefined }],
+    ['200 with a bad revoked id', 200, { ...customerSession, revokedSessionIds: ['x'] }],
+    [
+      '200 with more than ten revoked ids',
+      200,
+      { ...customerSession, revokedSessionIds: Array(11).fill(customerSession.sessionId) },
+    ],
+    ['200 with no sweepComplete', 200, { ...customerSession, sweepComplete: undefined }],
     ['200 with no body', 200, null],
     ['200 with a text body', 200, 'not json{'],
     ['200 with an array', 200, [customerSession]],

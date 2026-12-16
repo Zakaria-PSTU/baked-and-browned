@@ -87,13 +87,14 @@ class AuthApiIntegrationTests extends IdentityIntegrationTest {
 			.andExpect(jsonPath("$.user.role").value("CUSTOMER"))
 			.andReturn();
 
-		assertThat(setCookieHeader(result, "refresh_token")).contains("HttpOnly", "Secure", "SameSite=Strict",
+		String cookie = "bb_rt_" + json.readTree(result.getResponse().getContentAsString()).get("sessionId").asString();
+		assertThat(setCookieHeader(result, cookie)).contains("HttpOnly", "Secure", "SameSite=Strict",
 				"Path=/api/v1/auth", "Max-Age=1209600");
 		assertThat(setCookieHeader(result, "XSRF-TOKEN")).contains("Secure", "SameSite=Strict", "Path=/")
 			.doesNotContain("HttpOnly");
 		assertThat(jdbc.queryForObject("SELECT count(*) FROM refresh_tokens", Integer.class)).isEqualTo(1);
 		// Only the hash is stored.
-		String refresh = setCookieValue(result, "refresh_token");
+		String refresh = setCookieValue(result, cookie);
 		assertThat(jdbc.queryForObject("SELECT count(*) FROM refresh_tokens WHERE token_hash = ?", Integer.class, refresh))
 			.isZero();
 
@@ -211,7 +212,7 @@ class AuthApiIntegrationTests extends IdentityIntegrationTest {
 			.andExpect(status().isUnauthorized())
 			.andExpect(jsonPath("$.code").value("INVALID_REFRESH_TOKEN"))
 			.andReturn();
-		assertThat(setCookieHeader(reuse, "refresh_token")).contains("Max-Age=0");
+		assertThat(setCookieHeader(reuse, stolen.refreshCookie().getName())).contains("Max-Age=0");
 
 		// The successor the legitimate client holds is dead too; the other login's family is not.
 		mockMvc.perform(refreshRequest(legitimate)).andExpect(status().isUnauthorized());
@@ -225,7 +226,7 @@ class AuthApiIntegrationTests extends IdentityIntegrationTest {
 	@Test
 	void refreshRequiresAllowedOriginAndMatchingCsrfToken() throws Exception {
 		Session session = login(register(phone(), null), PASSWORD);
-		Cookie refresh = new Cookie("refresh_token", session.refreshToken());
+		Cookie refresh = session.refreshCookie();
 		Cookie xsrf = new Cookie("XSRF-TOKEN", session.xsrfToken());
 
 		// No Origin.
@@ -259,7 +260,8 @@ class AuthApiIntegrationTests extends IdentityIntegrationTest {
 		mockMvc.perform(post("/api/v1/auth/refresh").with(fromNewIp())
 			.header("Origin", ORIGIN)
 			.header("X-CSRF-Token", "t")
-			.cookie(new Cookie("XSRF-TOKEN", "t"), new Cookie("refresh_token", "forged")))
+			.header("X-Session-Id", "00000000-0000-4000-8000-000000000000")
+			.cookie(new Cookie("XSRF-TOKEN", "t"), new Cookie("bb_rt_00000000-0000-4000-8000-000000000000", "forged")))
 			.andExpect(status().isUnauthorized())
 			.andExpect(jsonPath("$.code").value("INVALID_REFRESH_TOKEN"));
 	}
@@ -275,19 +277,20 @@ class AuthApiIntegrationTests extends IdentityIntegrationTest {
 	// ------------------------------------------------------------------ logout
 
 	@Test
-	void logoutRevokesTheFamilyAndClearsCookies() throws Exception {
+	void logoutRevokesTheFamilyAndClearsItsCookie() throws Exception {
 		Session session = login(register(phone(), null), PASSWORD);
 		Session rotated = Session.from(mockMvc.perform(refreshRequest(session)).andReturn(), json);
 
 		MvcResult result = mockMvc.perform(post("/api/v1/auth/logout")
 			.header("Origin", ORIGIN)
 			.header("X-CSRF-Token", rotated.xsrfToken())
-			.cookie(new Cookie("refresh_token", rotated.refreshToken()), new Cookie("XSRF-TOKEN", rotated.xsrfToken())))
+			.header("X-Session-Id", rotated.sessionId())
+			.cookie(rotated.refreshCookie(), new Cookie("XSRF-TOKEN", rotated.xsrfToken())))
 			.andExpect(status().isNoContent())
 			.andReturn();
 
-		assertThat(setCookieHeader(result, "refresh_token")).contains("Max-Age=0");
-		assertThat(setCookieHeader(result, "XSRF-TOKEN")).contains("Max-Age=0");
+		assertThat(setCookieHeader(result, rotated.refreshCookie().getName())).contains("Max-Age=0");
+		assertThat(setCookieHeader(result, "XSRF-TOKEN")).as("shared by every session").isNull();
 		assertThat(jdbc.queryForList("SELECT revoke_reason FROM refresh_tokens", String.class)).hasSize(2)
 			.containsOnly("LOGOUT");
 		mockMvc.perform(refreshRequest(rotated)).andExpect(status().isUnauthorized());
@@ -298,7 +301,8 @@ class AuthApiIntegrationTests extends IdentityIntegrationTest {
 		Session session = login(register(phone(), null), PASSWORD);
 
 		expectCsrfRejected(post("/api/v1/auth/logout").header("Origin", "https://evil.example")
-			.cookie(new Cookie("refresh_token", session.refreshToken()), new Cookie("XSRF-TOKEN", session.xsrfToken())));
+			.header("X-Session-Id", session.sessionId())
+			.cookie(session.refreshCookie(), new Cookie("XSRF-TOKEN", session.xsrfToken())));
 		assertThat(jdbc.queryForObject("SELECT count(*) FROM refresh_tokens WHERE revoked_at IS NOT NULL", Integer.class))
 			.isZero();
 	}

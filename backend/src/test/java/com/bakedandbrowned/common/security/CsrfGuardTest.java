@@ -43,6 +43,22 @@ class CsrfGuardTest {
 		}
 	}
 
+	@Test
+	void rejectsEveryRepeatedPartEvenWhenTheCopiesAgree() {
+		String origin = "https://bakedandbrowned.com.bd";
+		MockHttpServletRequest origins = request(origin, "abc", "abc");
+		origins.addHeader("Origin", origin);
+		MockHttpServletRequest headers = request(origin, "abc", "abc");
+		headers.addHeader(CsrfGuard.HEADER, "abc");
+		MockHttpServletRequest cookies = request(origin, "abc", "abc");
+		cookies.setCookies(new Cookie(CsrfGuard.COOKIE, "abc"), new Cookie(CsrfGuard.COOKIE, "abc"));
+
+		for (MockHttpServletRequest request : List.of(origins, headers, cookies)) {
+			assertThatThrownBy(() -> guard.verify(request)).isInstanceOfSatisfying(ApiException.class,
+					ex -> org.assertj.core.api.Assertions.assertThat(ex.code()).isEqualTo("CSRF_REJECTED"));
+		}
+	}
+
 	private static MockHttpServletRequest request(String origin, String header, String cookie) {
 		MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/v1/auth/refresh");
 		if (origin != null) {

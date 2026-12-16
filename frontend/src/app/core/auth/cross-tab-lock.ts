@@ -1,38 +1,13 @@
-/**
- * A first-come-first-served mutex for one tab, used where Web Locks do not exist. It starts the
- * work synchronously when nothing holds it, so an uncontended call behaves exactly like an
- * unguarded one.
- */
-export class TabMutex {
-  private held = false;
-  private readonly waiters: (() => void)[] = [];
+import {
+  AUTH_LOCK_ACQUIRE_TIMEOUT,
+  AuthLockTimeoutError,
+  elapsed,
+  monotonicNow,
+} from './auth-deadlines';
 
-  run<T>(work: () => Promise<T>): Promise<T> {
-    if (!this.held) {
-      this.held = true;
-      return this.execute(work);
-    }
-    return new Promise<T>((resolve, reject) => {
-      this.waiters.push(() => void this.execute(work).then(resolve, reject));
-    });
-  }
-
-  private execute<T>(work: () => Promise<T>): Promise<T> {
-    let result: Promise<T>;
-    try {
-      result = work();
-    } catch (error: unknown) {
-      result = Promise.reject(error);
-    }
-    return result.finally(() => {
-      const next = this.waiters.shift();
-      if (next) {
-        next();
-      } else {
-        this.held = false;
-      }
-    });
-  }
+/** Whether tabs can be coordinated. Authentication is refused without it (ADR-0038 section 11). */
+export function webLocksAvailable(): boolean {
+  return typeof (globalThis.navigator as Navigator | undefined)?.locks?.request === 'function';
 }
 
 /**
@@ -42,28 +17,72 @@ export class TabMutex {
  * refresh with the same cookie at once. Under the lock, a second tab's request is created only
  * after the first tab's response has updated the cookie jar, so it presents the new token.
  *
- * Where Web Locks are unavailable (old browsers, test environments) the work is serialized only
- * within this tab, by `tabMutex` when one is given.
+ * Where Web Locks are unavailable it rejects without running `work`: there is no per-tab fallback,
+ * which could not coordinate the tabs that share the cookies.
  *
- * **Limits, stated plainly:**
- * - Without Web Locks, tabs cannot coordinate with each other, so two tabs may write cookies at the
- *   same moment. The cleanup after a response therefore only ever ends the session whose CSRF
- *   cookie it just saw (see `AuthService.endJarSession`), never one a newer writer put in the jar.
- *   The same gap means a sibling tab's live request can look like an interrupted one, so recovery
- *   (`AuthService.settle`) may end a session that tab has just created, and the recheck that
- *   discards a pending MFA challenge when the cookie state moved (F03) is best effort.
- * - Even with Web Locks, the lock is held for as long as the work runs: a request that never
- *   completes holds it, and every later sign-in, verification, logout or refresh waits behind it.
- *   There is no timeout, because releasing it early would let two cookie writers overlap.
+ * The lock is held for as long as the work runs, so the work must bound its own waits. Waiting for
+ * the lock is bounded here: after `timeout` the waiter is withdrawn, `work` never runs and the
+ * promise rejects with {@link AuthLockTimeoutError}. Aborting `signal` withdraws a waiter too. Neither
+ * affects work that already holds the lock.
  */
 export function withCrossTabLock<T>(
   name: string,
   work: () => Promise<T>,
-  tabMutex?: TabMutex,
+  options: { readonly timeout?: number; readonly signal?: AbortSignal } = {},
 ): Promise<T> {
   const locks = (globalThis.navigator as Navigator | undefined)?.locks;
-  if (locks) {
-    return locks.request(name, () => work());
+  if (!locks) {
+    return Promise.reject(new Error('Web Locks are not available.'));
   }
-  return tabMutex ? tabMutex.run(work) : work();
+  const { timeout = AUTH_LOCK_ACQUIRE_TIMEOUT, signal } = options;
+  const asked = monotonicNow();
+  const waiter = new AbortController();
+  let granted = false;
+  let timedOut = false;
+  const expire = (): void => {
+    timedOut = true;
+    waiter.abort();
+  };
+  const cancel = (): void => waiter.abort();
+  const timer = setTimeout(expire, timeout);
+  signal?.addEventListener('abort', cancel);
+  if (signal?.aborted) {
+    cancel();
+  }
+  const stopWaiting = (): void => {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', cancel);
+  };
+  return new Promise<T>((resolve, reject) => {
+    const failed = (error: unknown): void => {
+      stopWaiting();
+      reject(!granted && timedOut ? new AuthLockTimeoutError() : error);
+    };
+    locks
+      .request(name, { signal: waiter.signal }, () => {
+        stopWaiting();
+        // A throttled timer may not have fired yet: the clock decides.
+        if (elapsed(asked, timeout)) {
+          return Promise.reject(new AuthLockTimeoutError());
+        }
+        granted = true;
+        return work();
+      })
+      .then((value) => resolve(value as T), failed);
+  });
+}
+
+/**
+ * Runs `work` only if nobody holds the named lock, never waiting for it: otherwise resolves with
+ * `busy`, because someone else is doing that work. Without Web Locks there is nobody to ask and
+ * `work` runs, so use it only for work that is safe to do twice.
+ */
+export function unlessHeldElsewhere<T>(name: string, work: () => Promise<T>, busy: T): Promise<T> {
+  const locks = (globalThis.navigator as Navigator | undefined)?.locks;
+  if (!locks) {
+    return work();
+  }
+  return locks.request(name, { ifAvailable: true }, (lock) =>
+    lock ? work() : Promise.resolve(busy),
+  );
 }

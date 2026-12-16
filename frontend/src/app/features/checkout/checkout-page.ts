@@ -29,6 +29,7 @@ import { formatDhakaDay, formatDhakaRange, nextDhakaDates } from '../../shared/d
 import { ExternalNavigation } from '../../shared/external-navigation';
 import { CheckoutApi } from './checkout-api';
 import { forgetAttempt, idempotencyKeyFor } from './checkout-attempt';
+import { injectOperationGuard } from './checkout-lifecycle';
 
 /** How many days ahead customers can pick a delivery date. */
 export const BOOKING_DAYS = 14;
@@ -49,6 +50,8 @@ export class CheckoutPage {
   private readonly router = inject(Router);
   private readonly external = inject(ExternalNavigation);
   protected readonly cart = inject(CartStore);
+  private readonly destroyRef = inject(DestroyRef);
+  private readonly beginOperation = injectOperationGuard();
 
   protected readonly zones = rxResource({ stream: () => this.api.zones() });
 
@@ -102,7 +105,7 @@ export class CheckoutPage {
     if (user) {
       this.form.patchValue({ name: user.fullName, phone: user.phone });
     }
-    this.form.valueChanges.pipe(takeUntilDestroyed(inject(DestroyRef))).subscribe(() => {
+    this.form.valueChanges.pipe(takeUntilDestroyed(this.destroyRef)).subscribe(() => {
       this.quote.set(null);
     });
     // The cart can change in another tab while this page is open.
@@ -148,18 +151,31 @@ export class CheckoutPage {
     if (!request || this.busy()) {
       return;
     }
+    const live = this.beginOperation();
+    if (!live()) {
+      return;
+    }
     this.busy.set(true);
     this.error.set(null);
     this.api
       .quote(request)
-      .pipe(finalize(() => this.busy.set(false)))
+      .pipe(
+        takeUntilDestroyed(this.destroyRef),
+        finalize(() => this.busy.set(false)),
+      )
       .subscribe({
         next: (quote) => {
+          if (!live()) {
+            return;
+          }
           this.quote.set(quote);
           this.focusSummary();
         },
-        error: (err: unknown) =>
-          this.error.set(userMessage(err, 'We could not price your order. Please try again.')),
+        error: (err: unknown) => {
+          if (live()) {
+            this.error.set(userMessage(err, 'We could not price your order. Please try again.'));
+          }
+        },
       });
   }
 
@@ -180,23 +196,41 @@ export class CheckoutPage {
     if (!request || !this.quote() || this.busy()) {
       return;
     }
+    const live = this.beginOperation();
+    if (!live()) {
+      return;
+    }
     const body = { ...request, paymentMethod: this.paymentMethod() };
+    const submitted = JSON.stringify(this.cart.items());
     this.busy.set(true);
     this.error.set(null);
     this.api
       .place({ ...body, idempotencyKey: idempotencyKeyFor(body) })
-      .pipe(finalize(() => this.busy.set(false)))
+      .pipe(
+        // Stops listening only: the server may still place the order. The attempt key is kept.
+        takeUntilDestroyed(this.destroyRef),
+        finalize(() => this.busy.set(false)),
+      )
       .subscribe({
         next: (order) => {
+          if (!live()) {
+            return;
+          }
           forgetAttempt();
-          this.cart.clear();
+          // A cart changed meanwhile (another tab) is not the one just ordered: keep it.
+          if (JSON.stringify(this.cart.items()) === submitted) {
+            this.cart.clear();
+          }
           if (order.paymentMethod === 'ONLINE') {
-            this.startOnlinePayment(order.orderId);
+            this.startOnlinePayment(order.orderId, live);
           } else {
             this.showPlaced(order.orderId);
           }
         },
         error: (err: unknown) => {
+          if (!live()) {
+            return;
+          }
           // A slot or stock change since the quote makes it stale; price again before retrying.
           this.quote.set(null);
           const message = userMessage(err, 'We could not place your order. Please try again.');
@@ -216,18 +250,28 @@ export class CheckoutPage {
    * Straight on to the hosted payment page. The order is placed either way, so if the page cannot
    * be opened the order page shows it with a button to try again.
    */
-  private startOnlinePayment(orderId: string): void {
+  private startOnlinePayment(orderId: string, live: () => boolean): void {
     this.redirecting.set(true);
-    this.api.startOnlinePayment(orderId).subscribe({
-      next: (url) => {
-        try {
-          this.external.go(url);
-        } catch {
-          this.showPlaced(orderId);
-        }
-      },
-      error: () => this.showPlaced(orderId),
-    });
+    this.api
+      .startOnlinePayment(orderId)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (url) => {
+          if (!live()) {
+            return;
+          }
+          try {
+            this.external.go(url);
+          } catch {
+            this.showPlaced(orderId);
+          }
+        },
+        error: () => {
+          if (live()) {
+            this.showPlaced(orderId);
+          }
+        },
+      });
   }
 
   /** The request, or null (marking fields) while something is missing or invalid. */
@@ -247,6 +291,10 @@ export class CheckoutPage {
     }
     if (items.length === 0) {
       this.error.set('Your cart is empty.');
+      return null;
+    }
+    if (this.cart.needsText()) {
+      this.error.set('A personal message was removed. Go back to your cart to enter it again.');
       return null;
     }
     const notes = v.notes.trim();

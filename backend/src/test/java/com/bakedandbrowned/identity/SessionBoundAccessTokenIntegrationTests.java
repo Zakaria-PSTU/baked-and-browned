@@ -49,7 +49,8 @@ class SessionBoundAccessTokenIntegrationTests extends IdentityIntegrationTest {
 		mockMvc.perform(post("/api/v1/auth/logout")
 			.header("Origin", ORIGIN)
 			.header("X-CSRF-Token", rotated.xsrfToken())
-			.cookie(new Cookie("refresh_token", rotated.refreshToken()), new Cookie("XSRF-TOKEN", rotated.xsrfToken())))
+			.header("X-Session-Id", rotated.sessionId())
+			.cookie(rotated.refreshCookie(), new Cookie("XSRF-TOKEN", rotated.xsrfToken())))
 			.andExpect(status().isNoContent());
 
 		// Both access tokens of the logged-out session stop at once; the refresh was already refused.

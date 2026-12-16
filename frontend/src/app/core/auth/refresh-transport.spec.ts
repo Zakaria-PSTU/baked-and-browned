@@ -15,16 +15,22 @@ const json = (status: number, payload: unknown) =>
   });
 
 describe('keepaliveRefreshTransport', () => {
-  it('sends a same-origin keepalive POST with the CSRF header', async () => {
+  it('sends a same-origin keepalive POST with the CSRF header and the intended session', async () => {
     const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(json(200, body));
 
-    await expect(keepaliveRefreshTransport('/api/v1', fetchFn)('csrf-1')).resolves.toEqual(body);
+    await expect(keepaliveRefreshTransport('/api/v1', fetchFn)('csrf-1', 'sid-1')).resolves.toEqual(
+      body,
+    );
 
     expect(fetchFn).toHaveBeenCalledWith('/api/v1/auth/refresh', {
       method: 'POST',
       keepalive: true,
       credentials: 'same-origin',
-      headers: { Accept: 'application/json', 'X-CSRF-Token': 'csrf-1' },
+      headers: {
+        Accept: 'application/json',
+        'X-CSRF-Token': 'csrf-1',
+        'X-Session-Id': 'sid-1',
+      },
     });
   });
 
@@ -32,10 +38,10 @@ describe('keepaliveRefreshTransport', () => {
     const problem = { title: 'Unauthorized', status: 401, code: 'INVALID_REFRESH_TOKEN' };
     const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(json(401, problem));
 
-    const error: unknown = await keepaliveRefreshTransport(
-      '/api/v1',
-      fetchFn,
-    )('csrf-1').catch((e: unknown) => e);
+    const error: unknown = await keepaliveRefreshTransport('/api/v1', fetchFn)(
+      'csrf-1',
+      'sid-1',
+    ).catch((e: unknown) => e);
 
     expect(error).toBeInstanceOf(HttpErrorResponse);
     expect((error as HttpErrorResponse).status).toBe(401);
@@ -45,10 +51,10 @@ describe('keepaliveRefreshTransport', () => {
   it('turns a network failure into status 0', async () => {
     const fetchFn = vi.fn<typeof fetch>().mockRejectedValue(new TypeError('Failed to fetch'));
 
-    const error: unknown = await keepaliveRefreshTransport(
-      '/api/v1',
-      fetchFn,
-    )('csrf-1').catch((e: unknown) => e);
+    const error: unknown = await keepaliveRefreshTransport('/api/v1', fetchFn)(
+      'csrf-1',
+      'sid-1',
+    ).catch((e: unknown) => e);
 
     expect(error).toBeInstanceOf(HttpErrorResponse);
     expect((error as HttpErrorResponse).status).toBe(0);

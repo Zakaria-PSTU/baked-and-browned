@@ -3,6 +3,7 @@ import { HttpTestingController, provideHttpClientTesting } from '@angular/common
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
+import { AuthSession } from '../../core/auth/auth-session';
 import type { OrderDetail } from '../../core/api/generated/models';
 import { ExternalNavigation } from '../../shared/external-navigation';
 import { NotificationChannels } from '../../shared/notification-channels';
@@ -226,6 +227,12 @@ describe('OrderPage online payment', () => {
       providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting(), smsOn],
     });
     http = TestBed.inject(HttpTestingController);
+    TestBed.inject(AuthSession).start('token', 900, {
+      id: 'u1',
+      fullName: 'Nusrat Jahan',
+      phone: '+8801712345678',
+      role: 'CUSTOMER',
+    });
   });
 
   afterEach(() => http.verify());

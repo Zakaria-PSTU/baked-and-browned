@@ -3,6 +3,7 @@ import { HttpTestingController, provideHttpClientTesting } from '@angular/common
 import { TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import type { Product } from '../../core/api/generated/models';
+import { AuthSession } from '../../core/auth/auth-session';
 import { formatBdt } from '../../shared/bdt.pipe';
 import { CartStore } from '../cart/cart-store';
 import { CatalogPage } from './catalog-page';
@@ -205,6 +206,48 @@ describe('catalog pages', () => {
   });
 
   describe('ProductPage', () => {
+    it('drops an unsent message when the sign-in changes, keeping the other choices', async () => {
+      localStorage.clear();
+      const session = TestBed.inject(AuthSession);
+      const who = { id: 'a', fullName: 'A', phone: '+8801712345678', role: 'CUSTOMER' as const };
+      session.start('t', 900, who);
+      const fixture = TestBed.createComponent(ProductPage);
+      fixture.componentRef.setInput('slug', 'cake');
+      await settle();
+      const group = { required: false, minSelections: 0, maxSelections: 1 };
+      http.expectOne('/api/v1/products/cake').flush(
+        product({
+          customizationGroups: [
+            {
+              ...group,
+              id: 'message',
+              code: 'CAKE_MESSAGE',
+              name: 'Message',
+              selectionType: 'TEXT',
+              textMaxLength: 30,
+              options: [],
+            },
+          ],
+        }),
+      );
+      await fixture.whenStable();
+      const root = fixture.nativeElement as HTMLElement;
+      const box = root.querySelector('textarea')!;
+      box.value = 'SYNTHETIC-PRIVATE';
+      box.dispatchEvent(new Event('input'));
+      await fixture.whenStable();
+
+      session.start('t', 900, { ...who, id: 'b' });
+      // Added before the page has redrawn: still nothing of the previous owner's.
+      root.querySelector('form')!.dispatchEvent(new Event('submit'));
+      await fixture.whenStable();
+
+      expect(box.value).toBe('');
+      expect(JSON.stringify(TestBed.inject(CartStore).items())).not.toContain('SYNTHETIC');
+      expect(root.textContent).toContain('enter your message again');
+      localStorage.clear();
+    });
+
     it('shows the offered customizations with their price deltas', async () => {
       const fixture = TestBed.createComponent(ProductPage);
       fixture.componentRef.setInput('slug', 'fudge-brownie-box');

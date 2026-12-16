@@ -11,7 +11,8 @@ import { firstValueFrom } from 'rxjs';
 import { authInterceptor } from './auth.interceptor';
 import { AuthService } from './auth.service';
 import { AuthSession } from './auth-session';
-import { provideHttpClientRefreshTransport } from './refresh-transport.testing';
+import { SessionOwnerStore } from './session-owner';
+import { SID, installLocks, provideHttpClientRefreshTransport } from './refresh-transport.testing';
 
 const user = { id: 'u1', fullName: 'Nusrat', phone: '+8801712345678', role: 'CUSTOMER' as const };
 const authResponse = (token: string) => ({
@@ -19,6 +20,7 @@ const authResponse = (token: string) => ({
   tokenType: 'Bearer',
   expiresIn: 900,
   user,
+  sessionId: SID,
 });
 const unauthorized = { status: 401, statusText: 'Unauthorized' };
 const problem401 = { title: 'Unauthorized', status: 401 };
@@ -31,9 +33,11 @@ describe('authInterceptor', () => {
   let http: HttpTestingController;
   let session: AuthSession;
   let router: Router;
+  let locks: ReturnType<typeof installLocks>;
 
   beforeEach(() => {
     localStorage.clear();
+    locks = installLocks();
     TestBed.configureTestingModule({
       providers: [
         provideRouter([]),
@@ -47,12 +51,31 @@ describe('authInterceptor', () => {
     http = TestBed.inject(HttpTestingController);
     session = TestBed.inject(AuthSession);
     router = TestBed.inject(Router);
+    // A refresh is sent only for the session this browser records as its owner (ADR-0038).
+    const owners = TestBed.inject(SessionOwnerStore);
+    expect(owners.adopt(SID, user, owners.beginIntent()!)).toBe('adopted');
   });
 
-  afterEach(() => http.verify());
+  afterEach(() => {
+    locks.uninstall();
+    http.verify();
+  });
+
+  it('sends public catalogue requests in a browser that cannot authenticate (ADR-0038 section 11)', () => {
+    locks.uninstall();
+    client.get('/api/v1/products').subscribe();
+    const req = http.expectOne('/api/v1/products');
+    expect(req.request.headers.has('Authorization')).toBe(false);
+  });
+
+  it('never refreshes before the CSRF bootstrap, which a refresh itself asks for', () => {
+    session.start('expired', 900, user, Date.now() - 900_000, SID);
+    client.post('/api/v1/auth/csrf', null).subscribe();
+    expect(http.expectOne('/api/v1/auth/csrf').request.headers.has('Authorization')).toBe(false);
+  });
 
   it('adds the bearer token to API calls only', () => {
-    session.start('t1', 900, user);
+    session.start('t1', 900, user, Date.now(), SID);
 
     client.get('/api/v1/orders').subscribe();
     expect(http.expectOne('/api/v1/orders').request.headers.get('Authorization')).toBe('Bearer t1');
@@ -69,12 +92,12 @@ describe('authInterceptor', () => {
     const rahim = { ...user, id: 'u2', fullName: 'Rahim' };
 
     it("does not replay a stale 401 with another account's token, refresh, or redirect", async () => {
-      session.start('t-nusrat', 900, user);
+      session.start('t-nusrat', 900, user, Date.now(), SID);
       const navigate = vi.spyOn(router, 'navigate').mockResolvedValue(true);
       const result = firstValueFrom(client.get('/api/v1/orders'));
       const req = http.expectOne('/api/v1/orders');
 
-      session.start('t-rahim', 900, rahim); // logout + sign-in as someone else meanwhile
+      session.start('t-rahim', 900, rahim, Date.now(), SID); // logout + sign-in as someone else meanwhile
       req.flush(problem401, unauthorized);
 
       await expect(result).rejects.toMatchObject({ status: 401 });
@@ -86,7 +109,7 @@ describe('authInterceptor', () => {
     });
 
     it('does not refresh or redirect when the session ended while the request was in flight', async () => {
-      session.start('t1', 900, user);
+      session.start('t1', 900, user, Date.now(), SID);
       const navigate = vi.spyOn(router, 'navigate').mockResolvedValue(true);
       const result = firstValueFrom(client.get('/api/v1/orders'));
       const req = http.expectOne('/api/v1/orders');
@@ -101,7 +124,7 @@ describe('authInterceptor', () => {
     });
 
     it('an obsolete refresh ends the retry quietly: no session clearing, no redirect', async () => {
-      session.start('t1', 900, user);
+      session.start('t1', 900, user, Date.now(), SID);
       const navigate = vi.spyOn(router, 'navigate').mockResolvedValue(true);
       const auth = TestBed.inject(AuthService);
       const result = firstValueFrom(client.get('/api/v1/orders'));
@@ -119,7 +142,7 @@ describe('authInterceptor', () => {
     });
 
     it('a refresh that answers for a different account is never adopted or replayed with', async () => {
-      session.start('t1', 900, user);
+      session.start('t1', 900, user, Date.now(), SID);
       const navigate = vi.spyOn(router, 'navigate').mockResolvedValue(true);
       const result = firstValueFrom(client.get('/api/v1/orders'));
       http.expectOne('/api/v1/orders').flush(problem401, unauthorized);
@@ -134,13 +157,13 @@ describe('authInterceptor', () => {
     });
 
     it('R2 F02: a stale 401 is not replayed after the SAME account signed out and in again', async () => {
-      session.start('t-first', 900, user);
+      session.start('t-first', 900, user, Date.now(), SID);
       const navigate = vi.spyOn(router, 'navigate').mockResolvedValue(true);
       const result = firstValueFrom(client.get('/api/v1/orders'));
       const req = http.expectOne('/api/v1/orders');
 
       session.clear();
-      session.start('t-second', 900, user); // same account id, a different sign-in
+      session.start('t-second', 900, user, Date.now(), SID); // same account id, a different sign-in
       req.flush(problem401, unauthorized);
 
       await expect(result).rejects.toMatchObject({ status: 401 });
@@ -152,7 +175,7 @@ describe('authInterceptor', () => {
     });
 
     it('R2 F02: a refresh outlived by a new sign-in of the same account ends quietly and clears nothing', async () => {
-      session.start('t-first', 900, user);
+      session.start('t-first', 900, user, Date.now(), SID);
       const navigate = vi.spyOn(router, 'navigate').mockResolvedValue(true);
       const result = firstValueFrom(client.get('/api/v1/orders'));
       http.expectOne('/api/v1/orders').flush(problem401, unauthorized);
@@ -160,7 +183,7 @@ describe('authInterceptor', () => {
       const refresh = http.expectOne('/api/v1/auth/refresh');
 
       session.clear();
-      session.start('t-second', 900, user); // a new lifecycle while the refresh is out
+      session.start('t-second', 900, user, Date.now(), SID); // a new lifecycle while the refresh is out
       refresh.flush(problem401, unauthorized);
 
       await expect(result).rejects.toMatchObject({ status: 401 });
@@ -171,7 +194,7 @@ describe('authInterceptor', () => {
     });
 
     it('R2 F02: a successful refresh in the same lifecycle is replayed (rotation keeps the generation)', async () => {
-      session.start('t1', 900, user);
+      session.start('t1', 900, user, Date.now(), SID);
       const generation = session.generation();
       const result = firstValueFrom(client.get('/api/v1/orders'));
       http.expectOne('/api/v1/orders').flush(problem401, unauthorized);
@@ -184,7 +207,7 @@ describe('authInterceptor', () => {
     });
 
     it('still refreshes once and retries for the same account (customer behaviour preserved)', async () => {
-      session.start('t1', 900, user);
+      session.start('t1', 900, user, Date.now(), SID);
       const result = firstValueFrom(client.get('/api/v1/orders'));
       http.expectOne('/api/v1/orders').flush(problem401, unauthorized);
       await tick();
@@ -199,7 +222,7 @@ describe('authInterceptor', () => {
 
   it('never attaches a token to, nor refreshes and replays, an MFA verification (8C.1)', async () => {
     // Even with a session whose token is expired and a 401 answer: a one-time code is sent once.
-    session.start('t1', 900, user, Date.now() - 2_000_000);
+    session.start('t1', 900, user, Date.now() - 2_000_000, SID);
     const result = firstValueFrom(
       client.post('/api/v1/auth/mfa/verify', { challengeToken: 'c', code: '123456' }),
     );
@@ -225,7 +248,7 @@ describe('authInterceptor', () => {
   });
 
   it('refreshes once on 401 and retries with the new token', async () => {
-    session.start('old', 900, user);
+    session.start('old', 900, user, Date.now(), SID);
     const result = firstValueFrom(client.get('/api/v1/orders'));
 
     http.expectOne('/api/v1/orders').flush(problem401, unauthorized);
@@ -240,7 +263,7 @@ describe('authInterceptor', () => {
   });
 
   it('concurrent 401s share a single refresh', async () => {
-    session.start('old', 900, user);
+    session.start('old', 900, user, Date.now(), SID);
     const a = firstValueFrom(client.get('/api/v1/orders'));
     const b = firstValueFrom(client.get('/api/v1/auth/me'));
 
@@ -257,7 +280,7 @@ describe('authInterceptor', () => {
   });
 
   it('a failed refresh ends the session and sends the user to log in', async () => {
-    session.start('old', 900, user);
+    session.start('old', 900, user, Date.now(), SID);
     const navigate = vi.spyOn(router, 'navigate').mockResolvedValue(true);
     const result = firstValueFrom(client.get('/api/v1/orders'));
 
@@ -271,7 +294,7 @@ describe('authInterceptor', () => {
   });
 
   it('a retried request that fails again is not refreshed a second time', async () => {
-    session.start('old', 900, user);
+    session.start('old', 900, user, Date.now(), SID);
     const result = firstValueFrom(client.get('/api/v1/orders'));
 
     http.expectOne('/api/v1/orders').flush(problem401, unauthorized);
@@ -285,7 +308,7 @@ describe('authInterceptor', () => {
   });
 
   it('refreshes an expired token before sending', async () => {
-    session.start('expired', 900, user, Date.now() - 900_000);
+    session.start('expired', 900, user, Date.now() - 900_000, SID);
     const result = firstValueFrom(client.get('/api/v1/orders'));
     await tick();
 
@@ -299,7 +322,7 @@ describe('authInterceptor', () => {
   });
 
   it('forwards non-401 errors untouched', async () => {
-    session.start('t1', 900, user);
+    session.start('t1', 900, user, Date.now(), SID);
     const result = firstValueFrom(client.get('/api/v1/orders'));
     http
       .expectOne('/api/v1/orders')

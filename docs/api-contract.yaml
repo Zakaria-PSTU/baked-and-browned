@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Baked & Browned API
-  version: 1.12.0
+  version: 1.13.0
   description: |
     MVP contract for an online bakery in Dhaka. Prices are server-calculated.
     JWT bearer authentication protects customer/admin endpoints. Refresh token
@@ -79,6 +79,16 @@ info:
     that is not allowed (403 CSRF_REJECTED); a client with no `Origin` header,
     such as a script, is accepted. Their responses are not cacheable.
 
+    v1.13 (ADR-0038): one refresh cookie per session, `bb_rt_<sessionId>`,
+    in place of `refresh_token`. A deliberate behavior change that requires the
+    API, the generated client and the web app to be released together:
+    AuthResponse gains the required `sessionId`; `login` and `verifyMfa` answer
+    a SignInResponse and revoke, after success, the other sessions whose cookies
+    the request carried; `refresh` requires `X-Session-Id`; `logout` answers 204
+    only for a confirmed revocation of the named session and otherwise 401
+    LOGOUT_UNCONFIRMED; `issueCsrfToken` is new. A `refresh_token` cookie from
+    an earlier version never refreshes again, so everyone signs in once more.
+
     Conventions: money is BDT, serialized with exactly two decimals and
     computed only by the server. Dates (`format: date`) are Asia/Dhaka
     calendar dates. All `/admin/**` operations require the ADMIN role
@@ -117,7 +127,13 @@ paths:
   /auth/login:
     post:
       tags: [Auth]
-      summary: Log in; response sets HttpOnly refresh cookie
+      summary: Log in; a success sets the session's HttpOnly refresh cookie
+      description: |
+        After a 200 only, the server revokes the sessions whose refresh cookies this request carried
+        (ADR-0038, section 6): at most ten candidates, each only if its cookie value belongs to the
+        family its name states. A carried cookie is cleared only when its session's revocation is
+        confirmed; any other is left as it is and makes `sweepComplete` false. Any other answer revokes
+        nothing and sets no cookie.
       operationId: login
       requestBody:
         required: true
@@ -126,12 +142,14 @@ paths:
             schema: {$ref: '#/components/schemas/LoginRequest'}
       responses:
         '200':
-          description: Access token and user. Also sets the refresh cookie and a readable XSRF-TOKEN cookie.
+          description: Signed in.
+          headers:
+            Set-Cookie: {$ref: '#/components/headers/SignInCookies'}
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/AuthResponse'}
+              schema: {$ref: '#/components/schemas/SignInResponse'}
         '202':
-          description: An administrator's password was correct. No access token and no cookie yet; answer the challenge at verifyMfa.
+          description: An administrator's password was correct. No access token, no cookie and no session revoked yet; answer the challenge at verifyMfa.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/MfaChallengeResponse'}
@@ -147,7 +165,8 @@ paths:
   /auth/mfa/verify:
     post:
       tags: [Auth]
-      summary: Answer an administrator's challenge with a one-time code; response sets HttpOnly refresh cookie
+      summary: Answer an administrator's challenge with a one-time code; a success sets the session's HttpOnly refresh cookie
+      description: Sweeps the carried sessions after a 200 exactly as login does (ADR-0038, section 6).
       operationId: verifyMfa
       requestBody:
         required: true
@@ -156,10 +175,12 @@ paths:
             schema: {$ref: '#/components/schemas/MfaVerifyRequest'}
       responses:
         '200':
-          description: Access token and user. Also sets the refresh cookie and a readable XSRF-TOKEN cookie. The challenge is spent.
+          description: Signed in. The challenge is spent.
+          headers:
+            Set-Cookie: {$ref: '#/components/headers/SignInCookies'}
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/AuthResponse'}
+              schema: {$ref: '#/components/schemas/SignInResponse'}
         '401':
           description: |
             INVALID_MFA_PROOF for every refusal alike: unknown, wrong, replayed, expired, spent, exhausted
@@ -175,38 +196,120 @@ paths:
           content:
             application/problem+json:
               schema: {$ref: '#/components/schemas/Problem'}
+  /auth/csrf:
+    post:
+      tags: [Auth]
+      summary: Obtain the CSRF cookie when the browser has none
+      description: |
+        Public, no body. Requires exactly one, allowed `Origin`. With no XSRF-TOKEN cookie, or one that
+        is not 43 base64url characters, it sets a new server-generated value as a browser-session
+        cookie; with one of that format it sets nothing, so it never replaces a value in use. Reads and
+        changes no session, issues no other credential, and is not cacheable. Limited to 60 requests per
+        60 seconds per client IP.
+      operationId: issueCsrfToken
+      responses:
+        '204':
+          description: The browser has, or has now been given, an XSRF-TOKEN cookie.
+          headers:
+            Set-Cookie:
+              schema: {type: string}
+              description: 'Only when the request had no value of the server''s format: XSRF-TOKEN (Secure, SameSite=Strict, Path=/, readable by the page).'
+        '403':
+          description: CSRF_REJECTED, a missing or disallowed Origin, or more than one XSRF-TOKEN cookie. No cookie set.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
   /auth/refresh:
     post:
       tags: [Auth]
-      summary: Rotate refresh token using cookie and CSRF token
+      summary: Rotate the selected session's refresh cookie
+      description: |
+        The credential is the single cookie `bb_rt_<X-Session-Id>`, and its value must belong to that
+        family. The legacy `refresh_token` cookie is never accepted here.
       operationId: refresh
       parameters:
+        - {$ref: '#/components/parameters/CsrfHeader'}
         - in: header
-          name: X-CSRF-Token
+          name: X-Session-Id
           required: true
-          schema: {type: string}
+          schema: {$ref: '#/components/schemas/Uuid'}
+          description: The session to refresh, in canonical lowercase form. Selects a session; authorizes nothing.
       responses:
         '200':
-          description: Rotated refresh cookie and new access token
+          description: 'New access token; `sessionId` equals the requested one. Sets `bb_rt_<sessionId>` and a new XSRF-TOKEN, and no other session''s cookie.'
           content:
             application/json:
               schema: {$ref: '#/components/schemas/AuthResponse'}
-        '401': {$ref: '#/components/responses/Unauthorized'}
-        '403': {$ref: '#/components/responses/Forbidden'}
+        '400':
+          description: MALFORMED_REQUEST, X-Session-Id is not one canonical UUID. Nothing read or changed.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+        '401':
+          description: |
+            INVALID_REFRESH_TOKEN for every refusal alike, a missing X-Session-Id included. Clears
+            `bb_rt_<sessionId>` only if the carried credential belongs to that family and the family is
+            confirmed unusable (revoked, or its newest token expired); a missing, unknown, mismatched or
+            duplicated credential clears nothing. A spent token also revokes its family.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+        '403':
+          description: CSRF_REJECTED. Nothing read or changed; no cookie set or cleared.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
   /auth/logout:
     post:
       tags: [Auth]
-      summary: Revoke refresh session
+      summary: Revoke the selected session
+      description: |
+        204 is a confirmation that the selected session is revoked, and is given only to a request whose
+        cookie value belongs to it (current, spent, already revoked or expired). Repeating it is safe.
+        Never sets or clears XSRF-TOKEN. Any other outcome, a 5xx or no answer is unconfirmed.
+        Limited to 30 requests per 60 seconds per client IP.
       operationId: logout
       parameters:
+        - {$ref: '#/components/parameters/CsrfHeader'}
         - in: header
-          name: X-CSRF-Token
-          required: true
-          schema: {type: string}
+          name: X-Session-Id
+          required: false
+          schema: {$ref: '#/components/schemas/Uuid'}
+          description: |
+            The session to end. Every client of this contract MUST send it. It is omitted only to end a
+            session still held in the legacy `refresh_token` cookie, until the legacy deadline
+            (ADR-0038, section 14); without it, only that cookie is consulted.
       responses:
-        '204': {description: Logged out}
-        '403': {$ref: '#/components/responses/Forbidden'}
+        '204':
+          description: 'Confirmed: the session is revoked. Clears only `bb_rt_<sessionId>` (or, without the header, `refresh_token`).'
+        '400':
+          description: MALFORMED_REQUEST, X-Session-Id is not one canonical UUID. Nothing read or changed.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+        '401':
+          description: |
+            LOGOUT_UNCONFIRMED: missing, unknown, mismatched or duplicated credential. Identical whether the
+            named session is active, revoked, expired or unknown. Nothing revoked, no cookie set or cleared.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+        '403':
+          description: CSRF_REJECTED. Nothing read or changed; no cookie set or cleared.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+        '429':
+          description: Throttled. Not a confirmation; nothing revoked, no cookie set or cleared.
+          headers:
+            Retry-After:
+              schema: {type: integer}
+              description: Seconds to wait
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
   /auth/me:
     get:
       tags: [Auth]
@@ -1511,7 +1614,20 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
+  headers:
+    SignInCookies:
+      schema: {type: string}
+      description: |
+        `bb_rt_<sessionId>` (HttpOnly, Secure, SameSite=Strict, Path=/api/v1/auth) and XSRF-TOKEN (Secure,
+        SameSite=Strict, Path=/, readable by the page); plus a Max-Age=0 header for each carried cookie whose
+        session the sweep has confirmed revoked, and for no other.
   parameters:
+    CsrfHeader:
+      in: header
+      name: X-CSRF-Token
+      required: true
+      description: Must equal the XSRF-TOKEN cookie. Exactly one of this header, of that cookie (non-empty) and of an allowed Origin header; a repeated one is 403 CSRF_REJECTED.
+      schema: {type: string}
     Slug:
       name: slug
       in: path
@@ -1661,12 +1777,30 @@ components:
         password: {type: string}
     AuthResponse:
       type: object
-      required: [accessToken, tokenType, expiresIn, user]
+      required: [accessToken, tokenType, expiresIn, user, sessionId]
       properties:
+        sessionId:
+          type: string
+          format: uuid
+          description: 'The session (refresh family), unchanged by rotation. Not a secret; send it as X-Session-Id.'
         accessToken: {type: string}
         tokenType: {type: string, enum: [Bearer]}
         expiresIn: {type: integer, description: 'Seconds the access token really lives (an administrator''s is at most 900 and never past the end of the session)'}
         user: {$ref: '#/components/schemas/User'}
+    SignInResponse:
+      allOf:
+        - {$ref: '#/components/schemas/AuthResponse'}
+        - type: object
+          required: [revokedSessionIds, sweepComplete]
+          properties:
+            revokedSessionIds:
+              type: array
+              maxItems: 10
+              items: {$ref: '#/components/schemas/Uuid'}
+              description: Carried sessions this request was authorized to revoke and that are confirmed revoked. A missing id means unknown, not active.
+            sweepComplete:
+              type: boolean
+              description: False if a carried candidate was not confirmed revoked (unknown, mismatched, duplicated, its revocation failed, or over the limit of ten). Its cookie is left as it is.
     MfaChallengeResponse:
       type: object
       description: HTTP 202 from login. Distinguished from AuthResponse by `mfaRequired`, which is always true.

@@ -7,12 +7,14 @@ import {
   input,
   signal,
 } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import type { OrderDetail } from '../../core/api/generated/models';
 import { userMessage } from '../../core/http/problem';
 import { KeepClear } from '../../layout/back-to-top';
 import { BdtPipe } from '../../shared/bdt.pipe';
 import { ExternalNavigation } from '../../shared/external-navigation';
 import { CheckoutApi } from '../checkout/checkout-api';
+import { injectOperationGuard } from '../checkout/checkout-lifecycle';
 import { timeLeft } from './manual-payment-panel';
 
 /**
@@ -29,6 +31,8 @@ import { timeLeft } from './manual-payment-panel';
 export class OnlinePaymentPanel {
   private readonly api = inject(CheckoutApi);
   private readonly external = inject(ExternalNavigation);
+  private readonly destroyRef = inject(DestroyRef);
+  private readonly beginOperation = injectOperationGuard();
 
   readonly order = input.required<OrderDetail>();
 
@@ -50,28 +54,54 @@ export class OnlinePaymentPanel {
 
   constructor() {
     const timer = setInterval(() => this.now.set(Date.now()), 1000);
-    inject(DestroyRef).onDestroy(() => clearInterval(timer));
+    this.destroyRef.onDestroy(() => clearInterval(timer));
   }
 
   protected pay(): void {
     if (this.busy()) {
       return;
     }
+    const owned = this.beginOperation();
+    if (!owned()) {
+      return;
+    }
+    const orderId = this.order().orderId;
+    /** False for an answer to nobody, or about an order this panel no longer shows. */
+    const current = (): boolean => {
+      if (!owned()) {
+        return false;
+      }
+      if (this.order().orderId === orderId) {
+        return true;
+      }
+      this.busy.set(false);
+      return false;
+    };
     this.busy.set(true);
     this.error.set(null);
-    this.api.startOnlinePayment(this.order().orderId).subscribe({
-      next: (url) => {
-        try {
-          this.external.go(url);
-        } catch {
-          this.busy.set(false);
-          this.error.set('We could not open the payment page. Please try again.');
-        }
-      },
-      error: (err: unknown) => {
-        this.busy.set(false);
-        this.error.set(userMessage(err, 'We could not open the payment page. Please try again.'));
-      },
-    });
+    this.api
+      .startOnlinePayment(orderId)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (url) => {
+          if (!current()) {
+            return;
+          }
+          try {
+            this.external.go(url);
+          } catch {
+            this.busy.set(false);
+            this.error.set('We could not open the payment page. Please try again.');
+          }
+        },
+        error: (err: unknown) => {
+          if (current()) {
+            this.busy.set(false);
+            this.error.set(
+              userMessage(err, 'We could not open the payment page. Please try again.'),
+            );
+          }
+        },
+      });
   }
 }

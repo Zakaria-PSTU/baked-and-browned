@@ -4,15 +4,17 @@ import { Router } from '@angular/router';
 import { catchError, of, switchMap, throwError } from 'rxjs';
 import { ApiConfiguration } from '../api/generated/api-configuration';
 import { AuthAttemptSupersededError } from './auth-attempt';
+import { AuthLockTimeoutError, AuthQueueExpiredError } from './auth-deadlines';
 import { AuthService } from './auth.service';
 import { AuthSession } from './auth-session';
 
 /**
  * Public auth operations: never send a bearer token, never refresh-and-retry them. `mfa/verify`
  * is one (ADR-0037 8C.1): its 401 means "wrong code", not "expired token", and refreshing and
- * replaying a one-time code would spend it twice.
+ * replaying a one-time code would spend it twice. `csrf` is one too (ADR-0038): a refresh asks for
+ * it, so making it wait for a refresh would deadlock.
  */
-const PUBLIC_AUTH = /\/auth\/(login|register|refresh|logout|mfa\/verify)$/;
+const PUBLIC_AUTH = /\/auth\/(login|register|refresh|logout|csrf|mfa\/verify)$/;
 
 /**
  * Adds `Authorization: Bearer` to our own API calls (never to other origins) and recovers from
@@ -34,6 +36,10 @@ const PUBLIC_AUTH = /\/auth\/(login|register|refresh|logout|mfa\/verify)$/;
  */
 export const authInterceptor: HttpInterceptorFn = (req, next) => {
   const rootUrl = inject(ApiConfiguration).rootUrl;
+  if (req.url === rootUrl + '/auth/logout') {
+    // Lets the browser finish a logout if the page goes away. It does not guarantee delivery.
+    return next(req.clone({ keepalive: true }));
+  }
   if (!req.url.startsWith(rootUrl + '/') || PUBLIC_AUTH.test(req.url)) {
     return next(req);
   }
@@ -76,7 +82,11 @@ export const authInterceptor: HttpInterceptorFn = (req, next) => {
           const fresh = current !== token ? of(current) : auth.refresh();
           return fresh.pipe(
             catchError((refreshError: unknown) => {
-              if (!(refreshError instanceof AuthAttemptSupersededError) && !replaced()) {
+              // A refresh that was never sent says nothing about the session.
+              const unsent =
+                refreshError instanceof AuthLockTimeoutError ||
+                refreshError instanceof AuthQueueExpiredError;
+              if (!unsent && !(refreshError instanceof AuthAttemptSupersededError) && !replaced()) {
                 session.clear();
                 void router.navigate(['/login'], { queryParams: { returnUrl: router.url } });
               }

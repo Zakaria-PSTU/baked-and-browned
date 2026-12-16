@@ -65,10 +65,11 @@
 
     <form class="mt-6 space-y-4" (submit)="verify(); $event.preventDefault()" novalidate>
       @if (error(); as message) {
-        <p class="bb-alert bb-alert-error" role="alert">{{ message }}</p>
+        <p id="code-error" class="bb-alert bb-alert-error" role="alert">{{ message }}</p>
       }
       @if (cooldownSeconds() > 0 && !waitOutlastsChallenge()) {
-        <p class="bb-alert bb-alert-warning" role="status">
+        <!-- Not a live region: it changes every second. The alert above announces the wait. -->
+        <p class="bb-alert bb-alert-warning">
           You can try again in {{ cooldownSeconds() }}
           {{ cooldownSeconds() === 1 ? 'second' : 'seconds' }}.
         </p>
@@ -88,7 +89,7 @@
           [formControl]="code"
           class="mt-1 w-full bb-field tracking-widest"
           [attr.aria-invalid]="codeInvalid()"
-          aria-describedby="code-hint"
+          [attr.aria-describedby]="codeInvalid() ? 'code-error code-hint' : 'code-hint'"
         />
         <p id="code-hint" class="mt-1 text-sm text-muted">
           Six digits. The code changes every 30 seconds.

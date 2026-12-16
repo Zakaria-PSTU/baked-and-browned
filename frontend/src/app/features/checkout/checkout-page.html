@@ -234,6 +234,9 @@
             @for (choice of item.choices; track $index) {
               <span class="block break-words text-muted">{{ choice }}</span>
             }
+            @if (item.needsText) {
+              <span class="block text-red-700">Personal message needed again.</span>
+            }
           </li>
         }
       </ul>
