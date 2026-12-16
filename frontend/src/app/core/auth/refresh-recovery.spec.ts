@@ -42,7 +42,10 @@ describe('RefreshRecovery (fail-closed, V36)', () => {
   });
 
   it('ignores the superseded v2 marker', () => {
-    localStorage.setItem('bb.auth.refresh-in-flight.v2', JSON.stringify({ ts: Date.now(), xsrf: 'x' }));
+    localStorage.setItem(
+      'bb.auth.refresh-in-flight.v2',
+      JSON.stringify({ ts: Date.now(), xsrf: 'x' }),
+    );
     expect(recovery.isInterrupted('s1')).toBe(false);
   });
 
