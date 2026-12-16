@@ -503,6 +503,35 @@ class AdminProvisioningCommandIntegrationTests extends IdentityIntegrationTest {
 		assertThat(jdbc.queryForList("SELECT key_id FROM admin_totp_factors", String.class)).containsOnly("t2");
 	}
 
+	/** Factors may already have moved, so the operator must not be told that nothing changed. */
+	@Test
+	@EnabledOnOs(OS.LINUX)
+	void aRewrapWhoseFailureCannotBeAuditedNeverClaimsThatNothingChanged() throws Exception {
+		UUID first = firstAdminEnrolled();
+		UUID second = secondAdminEnrolled();
+		jdbc.update("UPDATE admin_totp_factors SET key_id = 'gone' WHERE user_id = ?", second);
+		Path rotated = rotatedKeyringFile("t2", true);
+		jdbc.execute("CREATE FUNCTION qa_rotation_audit_outage() RETURNS trigger LANGUAGE plpgsql AS $$ "
+				+ "BEGIN RAISE EXCEPTION 'simulated audit outage'; END $$");
+		jdbc.execute("CREATE TRIGGER qa_rotation_audit_outage BEFORE INSERT ON audit_events FOR EACH ROW "
+				+ "WHEN (NEW.action = '" + AdminProvisioningService.KEY_ROTATION_FAILED + "') "
+				+ "EXECUTE FUNCTION qa_rotation_audit_outage()");
+		try {
+			assertThatThrownBy(() -> privileged(first, rewrapCommand(rotated, "Scheduled rotation")).close())
+				.hasStackTraceContaining("could not be recorded in audit_events")
+				.hasStackTraceContaining("keep every key")
+				.satisfies(ex -> {
+					java.io.StringWriter trace = new java.io.StringWriter();
+					ex.printStackTrace(new java.io.PrintWriter(trace));
+					org.assertj.core.api.Assertions.assertThat(trace.toString()).doesNotContain("nothing was changed");
+				});
+		}
+		finally {
+			jdbc.execute("DROP TRIGGER qa_rotation_audit_outage ON audit_events");
+			jdbc.execute("DROP FUNCTION qa_rotation_audit_outage()");
+		}
+	}
+
 	private Map<String, String> rewrapCommand(Path keyring, String reason) {
 		return Map.of("ADMIN_PROVISION_MODE", "mfa-rewrap", "ACCOUNT_CHANGE_REASON", reason,
 				"APP_SECURITY_MFA_KEYRING_FILE", keyring.toString());

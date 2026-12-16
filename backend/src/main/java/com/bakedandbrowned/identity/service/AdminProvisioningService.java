@@ -825,11 +825,11 @@ public class AdminProvisioningService {
 			case REWRAP -> KEY_ROTATION_FAILED_CODE;
 			case FIRST, ADDITIONAL -> PROVISIONING_FAILED;
 		};
+		// A rotation that was authorized is not rolled back: its code is spent and factors may have moved.
+		boolean partial = attempt.mode == Mode.REWRAP && attempt.provisionerId != null;
 		try {
 			separateTransaction.executeWithoutResult(status -> {
 				Map<String, Object> details = attempt.details("FAILED");
-				// A rotation that was authorized is not rolled back: its code is spent and factors may have moved.
-				boolean partial = attempt.mode == Mode.REWRAP && attempt.provisionerId != null;
 				details.put("rolledBack", !partial);
 				details.put("proofConsumed", partial);
 				if (attempt.claimedProvisionerId != null) {
@@ -843,7 +843,10 @@ public class AdminProvisioningService {
 					auditFailure.getClass().getName());
 			ProvisioningAuditFailure failure = new ProvisioningAuditFailure(
 					"The " + attempt.mode.name().toLowerCase(Locale.ROOT) + " command ended with " + code
-							+ " and could not be recorded in audit_events; nothing was changed. Check the database before retrying.",
+							+ " and could not be recorded in audit_events; "
+							+ (partial ? "factors may already use the new key, so keep every key in the keyring. "
+									: "nothing was changed. ")
+							+ "Check the database before retrying.",
 					outcome);
 			failure.addSuppressed(auditFailure);
 			throw failure;
