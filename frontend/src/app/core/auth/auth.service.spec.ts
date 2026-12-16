@@ -473,34 +473,34 @@ describe('AuthService', () => {
     expect(session.isAuthenticated()).toBe(false);
   });
 
-  it('a dismissed notice of an unconfirmed sign-out stays away while the sign-out stays pending', async () => {
-    /** A new page over the same storage. */
-    const load = async () => {
-      TestBed.resetTestingModule();
-      TestBed.configureTestingModule({
-        providers: [
-          provideHttpClient(),
-          provideHttpClientTesting(),
-          provideHttpClientRefreshTransport(),
-          { provide: HttpXsrfTokenExtractor, useValue: { getToken: () => csrfCookie } },
-        ],
-      });
-      auth = TestBed.inject(AuthService);
-      http = TestBed.inject(HttpTestingController);
-      await auth.restore();
-      await tick();
-    };
-    const unanswered = () =>
-      http
-        .match('/api/v1/auth/logout')
-        .forEach((request) => request.flush(null, { status: 503, statusText: 'x' }));
+  /** A new page over the same storage. */
+  const load = async () => {
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        provideHttpClientRefreshTransport(),
+        { provide: HttpXsrfTokenExtractor, useValue: { getToken: () => csrfCookie } },
+      ],
+    });
+    auth = TestBed.inject(AuthService);
+    http = TestBed.inject(HttpTestingController);
+    await auth.restore();
+    await tick();
+  };
+  const unanswered = () =>
+    http
+      .match('/api/v1/auth/logout')
+      .forEach((request) => request.flush(null, { status: 503, statusText: 'x' }));
 
+  it('a dismissed notice of an unconfirmed sign-out stays away while the sign-out stays pending', async () => {
     owners().recordLogoutIntent(SID);
     await load();
     expect(auth.logoutStatus()).toBe('earlier');
     unanswered();
     await tick();
-    auth.acknowledgeEarlierLogouts();
+    auth.acknowledgeLogoutNotice();
 
     await load();
     expect(auth.logoutStatus()).toBeNull();
@@ -522,6 +522,36 @@ describe('AuthService', () => {
     await tick();
     expect(owners().pendingLogouts()).toEqual([]);
     expect(Object.keys(localStorage).filter((key) => key.includes('logout-seen'))).toEqual([]);
+  });
+
+  it('a warning dismissed right after the failed sign-out is not shown again on the next load', async () => {
+    signedIn('t1');
+    const done = firstValueFrom(auth.logout());
+    await tick();
+    unanswered();
+    await expect(done).resolves.toBe('unconfirmed');
+    auth.acknowledgeLogoutNotice();
+
+    await load();
+    expect(auth.logoutStatus()).toBeNull();
+    expect(owners().hasLogoutIntent(SID)).toBe(true);
+    expect(owners().isLogoutConfirmed(SID)).toBe(false);
+    expect(http.match('/api/v1/auth/logout')).toHaveLength(1);
+  });
+
+  // Dismissing "waiting for the server" says nothing about the failure that may follow.
+  it('a notice dismissed while the sign-out is still pending is announced on the next load', async () => {
+    signedIn('t1');
+    const done = firstValueFrom(auth.logout());
+    await tick();
+    expect(auth.logoutStatus()).toBe('pending');
+    auth.acknowledgeLogoutNotice();
+    unanswered();
+    await done;
+
+    await load();
+    expect(auth.logoutStatus()).toBe('earlier');
+    unanswered();
   });
 
   describe('ADR-0038 session ownership (CP3-R1b.3a)', () => {

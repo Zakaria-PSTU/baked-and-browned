@@ -727,11 +727,13 @@ export class AuthService {
   }
 
   /**
-   * The person has read that earlier sign-outs are unconfirmed: later pages do not say it again for
-   * the same sessions. Nothing else changes; they stay blocked here and are still sent.
+   * The person has read that sign-outs are unconfirmed, just after one failed or on a later page:
+   * later pages do not say it again for the same sessions. Nothing else changes; they stay blocked
+   * here and are still sent. A notice dismissed while the answer is still awaited does not count.
    */
-  acknowledgeEarlierLogouts(): void {
-    if (this.#logoutStatus() === 'earlier') {
+  acknowledgeLogoutNotice(): void {
+    const status = this.#logoutStatus();
+    if (status === 'earlier' || status === 'unconfirmed') {
       this.unconfirmed.forEach((id) => this.owners.markLogoutNoticeSeen(id));
     }
   }
