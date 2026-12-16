@@ -137,7 +137,18 @@ check "first administrator provisioned under the runtime role" is "$admin" 0
 [ "$admin" = 0 ] || docker exec $APP tail -20 /tmp/provision.log
 
 # docs/operations.md: roles.sql runs again after the first start, when the tables exist.
-docker exec $DB psql -q -U postgres -d bb -v ON_ERROR_STOP=1 -v db=bb -f /opt/bb/roles.sql >/dev/null || die "roles.sql again"
+docker cp "$REPO/infra/db/verify-roles.sql" $DB:/opt/bb/verify-roles.sql || die "copy verify-roles.sql"
+roles_check() { docker exec $DB psql -X -q -t -A -U postgres -d "$1" -f /opt/bb/verify-roles.sql 2>&1; }
+check "verify-roles.sql notices that the second run is missing" has "$(roles_check bb)" 'bb_app can write flyway_schema_history'
+for run in second third; do
+    docker exec $DB psql -q -U postgres -d bb -v ON_ERROR_STOP=1 -v db=bb -f /opt/bb/roles.sql >/dev/null || die "roles.sql $run run"
+    check "after the $run run of roles.sql the roles check passes" has "$(roles_check bb)" '^roles check passed$'
+done
+# What a later migration needs: write the history, create a table, and have the application get its rows.
+migration="BEGIN; UPDATE flyway_schema_history SET success = success WHERE false; CREATE TABLE bb_probe (id int);
+SELECT has_table_privilege('bb_app', 'bb_probe', 'SELECT') AND has_table_privilege('bb_app', 'bb_probe', 'DELETE'); ROLLBACK;"
+migrated=$(printf '%s\n' "$migration" | docker exec -i -e PGPASSWORD="$OWNER_PW" $DB psql -X -q -tA -v ON_ERROR_STOP=1 -h 127.0.0.1 -U bb_owner -d bb 2>&1)
+check "a later migration keeps its rights and grants the application its rows" is "$migrated" t
 as_app() { printf '%s\n' "$2" | docker exec -i -e PGPASSWORD="$APP_PW" $DB psql -tAX -h 127.0.0.1 -U bb_app -d "$1" 2>&1; }
 check "runtime role can read the migration history" has "$(as_app bb 'select count(*) > 0 from flyway_schema_history;')" '^t$'
 check "runtime role cannot rewrite it" has "$(as_app bb 'delete from flyway_schema_history where false;')" 'permission denied'
@@ -324,6 +335,7 @@ refused_copy() { # refused_copy <name> <shell command run inside a copy of the b
 check "restore refuses checksums that leave a file out" refused_copy short "sed -i /proofs.tar/d SHA256SUMS && echo x >> proofs.tar"
 check "restore refuses a proof that differs from its row" refused_copy swapped \
     "mkdir x && tar -xf proofs.tar -C x && echo altered > x/synthetic-proof.pdf && tar -C x -cf proofs.tar . && rm -r x && sha256sum database.dump proofs.tar > SHA256SUMS"
+check "verify-roles.sql rejects a restored copy before roles.sql" has "$(roles_check bb_restore)" 'not owned by bb_owner'
 # Roles re-applied to the restored copy give the runtime role its rights back, and no more.
 docker exec $DB psql -q -U postgres -d bb_restore -v ON_ERROR_STOP=1 -v db=bb_restore -f /opt/bb/roles.sql >/dev/null
 regrant=$(printf 'SELECT count(*) > 0 FROM users;\n' | docker exec -i -e PGPASSWORD="$APP_PW" $DB psql -tAX -h 127.0.0.1 -U bb_app -d bb_restore 2>&1)
@@ -333,6 +345,7 @@ change='BEGIN; ALTER TABLE users ADD COLUMN bb_probe int; ALTER TYPE user_role A
 change=${change//\$q\$/\'}
 migrate=$(printf '%s\n' "$change" | docker exec -i -e PGPASSWORD="$OWNER_PW" $DB psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U bb_owner -d bb_restore 2>&1)
 check "the owner role can still migrate the restored database" lacks "$migrate" 'ERROR'
+check "the restored database passes the roles check" has "$(roles_check bb_restore)" '^roles check passed$'
 live="select count(*) from refresh_tokens where revoked_at is null"
 before=$(pg bb_restore psql -tAXc "$live")
 docker exec $DB psql -q -U postgres -d bb_restore -v ON_ERROR_STOP=1 -f /opt/bb/after-restore.sql >/dev/null

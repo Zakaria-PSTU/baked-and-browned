@@ -65,7 +65,8 @@ Rotation does **not** remedy a compromised key: every administrator then needs a
 | MFA keyring | File on the API host, plus separate backup | Section 3. |
 | SMS and gateway credentials | Secret store | Not needed for cash-on-delivery-only operation. |
 
-- **Database roles:** run `infra/db/roles.sql` as a superuser before the first migration, and **again after the first start**: the tables it restricts exist only then. `bb_owner` runs Flyway; `bb_app` can read and write rows but cannot create, alter, drop or truncate, can only append to `audit_events` and only read `flyway_schema_history`. After a restore it also gives every restored object back to `bb_owner`.
+- **Database roles:** run `infra/db/roles.sql` as a superuser before the first migration, and **again after the first start**: the tables it restricts exist only then. `bb_owner` runs Flyway; `bb_app` can read and write rows but cannot create, alter, drop or truncate, can only append to `audit_events` and only read `flyway_schema_history`. After a restore it also gives every restored object back to `bb_owner`. It is safe to run again.
+- **Check them** with `psql -v ON_ERROR_STOP=1 -d <database> -f infra/db/verify-roles.sql` after that second run, after a restore and after each release. It changes nothing and fails, naming the problem, if the second run is missing, the application can write what it should not, or a later migration could not run.
 - The API runs as a non-root user, with write access to the proof volume only.
 - The database listens on the private network only.
 - Who can run `provision-admin` on the host controls the administrators: limit and log that access.
@@ -90,7 +91,7 @@ It checks the checksums, restores in one transaction, checks the migrations, pri
 **Restoring into service**, after the above:
 
 1. Stop the API. Restore into a new database; keep the damaged one.
-2. `psql -v ON_ERROR_STOP=1 -v db=<name> -f infra/db/roles.sql`.
+2. `psql -v ON_ERROR_STOP=1 -v db=<name> -f infra/db/roles.sql`, then `psql -v ON_ERROR_STOP=1 -d <name> -f infra/db/verify-roles.sql`.
 3. `psql -v ON_ERROR_STOP=1 -d <name> -f infra/backup/after-restore.sql` ends every session, so none revoked since the backup comes back.
 4. Accounts disabled, passwords changed and factors reset **after** the backup are undone by it. Redo them from the audit trail of the damaged database or your own records; if administrator factor state may have rolled back, reset and re-enroll.
 5. Orders, payments and stock changes after the backup are lost: reconcile with the business before reopening.
