@@ -61,7 +61,7 @@ Rate limits are counted per client address and per API instance. People behind o
 ### Errors, headers and logs
 
 - Proxy errors answer with a generic problem body and no internal detail.
-- Sent: `Strict-Transport-Security`, `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy`, and on documents a `Content-Security-Policy` (same origin only; inline styles allowed for Angular; the build's one inline script by hash; product images from any `https:` host). An Angular upgrade can change that script: the verification script then fails and the hash in the Caddyfile must be updated. No violation reporting endpoint is configured.
+- Sent: `Strict-Transport-Security`, `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy`, and on documents a `Content-Security-Policy` (same origin only; inline styles allowed for Angular; the build's one inline script by hash; product images from any `https:` host). An Angular upgrade can change that script: `infra/verify/check-csp.mjs` then fails, in CI and in the verification script, and the hash in the Caddyfile must be updated. No violation reporting endpoint is configured.
 - Access and error logs carry no request or response headers (cookies, tokens, CSRF values, session ids) and no query strings. Paths do carry order ids; treat the logs as personal data.
 
 ## 3. API settings this adds
@@ -87,7 +87,11 @@ Earlier builds kept one `refresh_token` cookie. It never refreshes now; until th
 infra/verify/verify-deployment.sh backend/target/backend-0.0.1-SNAPSHOT.jar frontend/dist/baked-and-browned-web/browser
 ```
 
-It starts PostgreSQL, the API under `prod` (cash on delivery, SMS disabled) and Caddy on a private Docker network with synthetic data, then removes what it created. It needs ports 9443 and 9080 free. It checks start-up refusal, the database roles, caching and headers, the 431 and body limits, the legacy-cookie setting, forwarded-header spoofing, per-client throttling, log redaction, and a backup and restore.
+It starts PostgreSQL, the API under `prod` (cash on delivery, SMS disabled) and Caddy on a private Docker network with synthetic data, then removes what it created. It needs Docker, curl, openssl, Node and free ports 9443 and 9080. It checks start-up refusal, the database roles, caching and headers, paths that try to get round the proxy's routing, the 431 and body limits, the legacy-cookie setting, forwarded-header spoofing, per-client throttling, log redaction, and a backup, restore and later migration.
+
+CI runs it on every pull request. A separate job scans the history for secrets (gitleaks) and the runtime dependencies for known vulnerabilities (`npm audit`, high or critical; OSV for Java, any severity), so a newly published advisory can fail CI without a code change. Development-only npm packages are not gated.
+
+`BB_CADDYFILE=<copy>` runs it against another proxy configuration, to see it fail on a broken one.
 
 ## 6. Still needs a real environment
 

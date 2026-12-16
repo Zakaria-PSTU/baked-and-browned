@@ -60,6 +60,10 @@ jobs:
         run: npm run test:ci
       - name: Production build
         run: npm run build
+      - name: The proxy's Content-Security-Policy fits this build
+        run: |
+          node --test ../infra/verify/check-csp.test.mjs
+          node ../infra/verify/check-csp.mjs ../infra/proxy/Caddyfile dist/baked-and-browned-web/browser/index.html
 
   infra:
     name: Compose config
@@ -85,6 +89,64 @@ jobs:
           sh -n infra/backup/backup.sh
           sh -n infra/backup/restore-verify.sh
           bash -n infra/verify/verify-deployment.sh
+
+  deployment:
+    name: Deployment check (proxy, roles, backup)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build the API and the web app
+        run: |
+          (cd backend && ./mvnw -B -ntp -q -DskipTests package)
+          (cd frontend && npm ci && npm run build)
+      - name: Verify the deployment on a disposable stack (synthetic data)
+        run: bash infra/verify/verify-deployment.sh backend/target/backend-*.jar frontend/dist/baked-and-browned-web/browser
+
+  scan:
+    name: Secrets and runtime dependencies
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: No secrets in the history
+        run: >-
+          docker run --rm --network none -v "$PWD:/repo:ro"
+          -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo
+          ghcr.io/gitleaks/gitleaks@sha256:cdbb7c955abce02001a9f6c9f602fb195b7fadc1e812065883f695d1eeaba854
+          git /repo --redact --no-banner --log-opts=HEAD
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: No known vulnerability in npm runtime dependencies (high or critical)
+        working-directory: frontend
+        run: npm audit --omit=dev --audit-level=high
+      - name: No known vulnerability in Java runtime dependencies
+        run: |
+          (cd backend && ./mvnw -B -ntp -q org.cyclonedx:cyclonedx-maven-plugin:2.9.1:makeAggregateBom -DoutputFormat=json -DincludeTestScope=false)
+          docker run --rm -v "$PWD/backend/target:/sbom:ro" ghcr.io/google/osv-scanner@sha256:fd62daecbaaed24442031574540e8af6dbaf0ab0a3e28c626bec0dd235a28346 scan source -L /sbom/bom.json
 
   spec:
     name: Spec consistency
