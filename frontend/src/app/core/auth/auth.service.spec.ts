@@ -473,6 +473,57 @@ describe('AuthService', () => {
     expect(session.isAuthenticated()).toBe(false);
   });
 
+  it('a dismissed notice of an unconfirmed sign-out stays away while the sign-out stays pending', async () => {
+    /** A new page over the same storage. */
+    const load = async () => {
+      TestBed.resetTestingModule();
+      TestBed.configureTestingModule({
+        providers: [
+          provideHttpClient(),
+          provideHttpClientTesting(),
+          provideHttpClientRefreshTransport(),
+          { provide: HttpXsrfTokenExtractor, useValue: { getToken: () => csrfCookie } },
+        ],
+      });
+      auth = TestBed.inject(AuthService);
+      http = TestBed.inject(HttpTestingController);
+      await auth.restore();
+      await tick();
+    };
+    const unanswered = () =>
+      http
+        .match('/api/v1/auth/logout')
+        .forEach((request) => request.flush(null, { status: 503, statusText: 'x' }));
+
+    owners().recordLogoutIntent(SID);
+    await load();
+    expect(auth.logoutStatus()).toBe('earlier');
+    unanswered();
+    await tick();
+    auth.acknowledgeEarlierLogouts();
+
+    await load();
+    expect(auth.logoutStatus()).toBeNull();
+    // Nothing is claimed or given up: the session stays blocked and is still sent.
+    expect(owners().hasLogoutIntent(SID)).toBe(true);
+    expect(owners().isLogoutConfirmed(SID)).toBe(false);
+    const retried = http.match('/api/v1/auth/logout');
+    expect(retried).toHaveLength(1);
+    retried[0].flush(null, { status: 503, statusText: 'x' });
+    await tick();
+
+    // Another unconfirmed sign-out is still announced.
+    owners().recordLogoutIntent(OTHER_SID);
+    await load();
+    expect(auth.logoutStatus()).toBe('earlier');
+    http
+      .match('/api/v1/auth/logout')
+      .forEach((request) => request.flush(null, { status: 204, statusText: 'No Content' }));
+    await tick();
+    expect(owners().pendingLogouts()).toEqual([]);
+    expect(Object.keys(localStorage).filter((key) => key.includes('logout-seen'))).toEqual([]);
+  });
+
   describe('ADR-0038 session ownership (CP3-R1b.3a)', () => {
     const admin = { ...user, id: 'a1', role: 'ADMIN' as const };
     const challenge = { mfaRequired: true, challengeToken: 'challenge-secret', expiresIn: 300 };

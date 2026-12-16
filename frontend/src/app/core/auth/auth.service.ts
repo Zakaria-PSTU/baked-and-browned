@@ -726,9 +726,21 @@ export class AuthService {
     );
   }
 
+  /**
+   * The person has read that earlier sign-outs are unconfirmed: later pages do not say it again for
+   * the same sessions. Nothing else changes; they stay blocked here and are still sent.
+   */
+  acknowledgeEarlierLogouts(): void {
+    if (this.#logoutStatus() === 'earlier') {
+      this.unconfirmed.forEach((id) => this.owners.markLogoutNoticeSeen(id));
+    }
+  }
+
   /** A sign-out from before this page loaded that the server has not confirmed. */
   private announceEarlierLogouts(): void {
-    const pending = this.owners.unconfirmedLogouts();
+    const pending = this.owners
+      .unconfirmedLogouts()
+      .filter((id) => !this.owners.isLogoutNoticeSeen(id));
     if (pending.length > 0 && this.#logoutStatus() === null) {
       pending.forEach((id) => this.unconfirmed.add(id));
       this.#logoutStatus.set('earlier');
