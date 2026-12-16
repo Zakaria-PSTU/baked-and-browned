@@ -120,6 +120,10 @@
 		handle {
 			root * {$BB_WEB_ROOT}
 			header Cache-Control no-cache
+			# For the documents only. The hash is the build's one inline script (it activates the
+			# stylesheet); the verification script fails when a new build changes it. Inline styles
+			# are needed by Angular's component styles. Product images may live on any https host.
+			header Content-Security-Policy "default-src 'self'; script-src 'self' 'sha256-LMY6wYoFV9I4wWzxaq1N/dTpl4iurQktw706UCHK3vM='; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; media-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
 			encode zstd gzip
 			try_files {path} /index.html
 			file_server

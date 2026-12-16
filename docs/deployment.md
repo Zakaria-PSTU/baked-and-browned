@@ -61,7 +61,7 @@ Rate limits are counted per client address and per API instance. People behind o
 ### Errors, headers and logs
 
 - Proxy errors answer with a generic problem body and no internal detail.
-- Sent: `Strict-Transport-Security`, `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy`. **No Content-Security-Policy yet:** it needs to be written and tested against the built app; open item.
+- Sent: `Strict-Transport-Security`, `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy`, and on documents a `Content-Security-Policy` (same origin only; inline styles allowed for Angular; the build's one inline script by hash; product images from any `https:` host). An Angular upgrade can change that script: the verification script then fails and the hash in the Caddyfile must be updated. No violation reporting endpoint is configured.
 - Access and error logs carry no request or response headers (cookies, tokens, CSRF values, session ids) and no query strings. Paths do carry order ids; treat the logs as personal data.
 
 ## 3. API settings this adds
@@ -95,4 +95,4 @@ It starts PostgreSQL, the API under `prod` (cash on delivery, SMS disabled) and 
 - The host's or CDN's own header, body and caching behaviour, and `trusted_proxies`.
 - Shared-address and IPv6 throttling with real networks.
 - Safari (macOS, iOS) and Android Chrome on physical devices. Desktop emulation does not count.
-- Content-Security-Policy.
+- Content-Security-Policy with the real catalogue images and, when enabled, the payment redirect.

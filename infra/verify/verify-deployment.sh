@@ -6,7 +6,8 @@
 # It is not staging acceptance: no real domain, certificate, CDN or device is involved.
 #
 # Usage: infra/verify/verify-deployment.sh <backend-jar> <web-dist-browser-directory>
-# Needs Docker and curl on the host.
+# Needs Docker, curl and openssl on the host. BB_HOOK, if set, names a script run while the stack is
+# up (for a browser check); it gets BB_URL, BB_PHONE and BB_PASSWORD (synthetic).
 set -u
 export MSYS_NO_PATHCONV=1
 # The null device as curl sees it: with path conversion off, a Windows curl does not know /dev/null.
@@ -16,6 +17,7 @@ if command -v cygpath >/dev/null; then NUL=NUL; else NUL=/dev/null; fi
 native() { if command -v cygpath >/dev/null; then cygpath -m "$1"; else echo "$1"; fi; }
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 JAR=$(native "$(cd "$(dirname "$1")" && pwd)/$(basename "$1")")
+WEB_DIR=$2
 WEB=$(native "$(cd "$2" && pwd)")
 REPO=$(native "$ROOT")
 
@@ -88,7 +90,7 @@ export SPRING_DATASOURCE_PASSWORD="\$(cat /run/bb/app_pw)"
 export SPRING_FLYWAY_USER=bb_owner
 export SPRING_FLYWAY_PASSWORD="\$(cat /run/bb/owner_pw)"
 export APP_SECURITY_JWT_PRIVATE_KEY="\$(cat /run/bb/jwt.pem)"
-export APP_SECURITY_ALLOWED_ORIGINS=https://bb.test
+export APP_SECURITY_ALLOWED_ORIGINS=https://bb.test:9443
 export APP_SECURITY_MFA_KEYRING_FILE=/run/bb/keyring
 export APP_PAYMENTS_ONLINE_RETURN_URL='https://bb.test/orders/{orderId}/payment'
 export APP_PAYMENTS_ONLINE_API_BASE_URL=https://bb.test
@@ -165,6 +167,16 @@ check "hashed script: immutable for a year" has "$h" '^cache-control: public, ma
 h=$(head_of $B/main-AAAAAAAA.js)
 check "missing hashed script: 404" has "$h" '^HTTP/[0-9.]+ 404'
 check "missing hashed script: never cached as immutable" lacks "$h" 'immutable'
+policy=$(grep -i '^content-security-policy:' <<<"$(head_of $B/menu)")
+check "documents carry a Content-Security-Policy" has "$policy" "script-src 'self'"
+inline_allowed() { # every inline script of the built page is allowed by hash
+    local script
+    while IFS= read -r script; do
+        [ -z "$script" ] && continue
+        grep -qF "'sha256-$(printf %s "$script" | openssl dgst -sha256 -binary | openssl base64)'" <<<"$policy" || return 1
+    done < <(grep -oE '<script>[^<]*</script>' "$2/index.html" | sed -E 's#^<script>##; s#</script>$##')
+}
+check "  ... that allows every inline script of this build" inline_allowed "$1" "$WEB_DIR"
 check "plain HTTP is redirected" has "$(curl -sS -o "$NUL" -D - --resolve bb.test:9080:127.0.0.1 http://bb.test:9080/menu | tr -d '\r')" '^location: https://bb.test'
 
 echo "== API through the proxy"
@@ -177,7 +189,7 @@ check "health is forwarded and UP" has "$(c $B/actuator/health)" '"status":"UP"'
 check "other actuator paths are not" is "$(status $B/actuator/env)" 404
 echo "== sessions"
 JAR_FILE=$(native "$T/cookies")
-ORIGIN='Origin: https://bb.test'
+ORIGIN='Origin: https://bb.test:9443'
 docker exec $APP sh -c 'umask 077; openssl rand -hex 12 | sed "s/\$/-Aa1!/" > /run/bb/customer_pw'
 PASSWORD=$(docker exec $APP cat /run/bb/customer_pw)
 printf '{"fullName":"Synthetic Customer","phone":"+8801812345678","password":"%s"}' "$PASSWORD" >"$T/register.json"
@@ -196,6 +208,11 @@ echo "      payment methods: $methods"
 check "payment methods: answered" has "$methods" ' HTTP 200$'
 check "cash on delivery is offered" has "$methods" '"COD"'
 check "no online or manual method" lacks "$methods" 'ONLINE|MANUAL|SSLCOMMERZ|BKASH|NAGAD|ROCKET|BANK'
+
+if [ -n "${BB_HOOK:-}" ]; then
+    echo "== hook"
+    check "hook passed" env BB_URL=$B BB_PHONE=+8801812345678 BB_PASSWORD="$PASSWORD" bash "$BB_HOOK"
+fi
 
 echo "== oversized requests"
 filler() { head -c "$1" /dev/zero | tr '\0' 'a'; }
