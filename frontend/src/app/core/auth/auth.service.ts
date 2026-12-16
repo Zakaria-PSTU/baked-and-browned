@@ -510,13 +510,14 @@ export class AuthService {
           this.recovery.clearInFlight(target);
           return response;
         } catch (error: unknown) {
-          // Status 0 or a timeout: no response reached this page. An unload aborts the page's promise
-          // while the keepalive request still completes, so the marker stays for the next page to
-          // wait on; an aborted request may or may not have stored its rotation.
-          const unanswered =
+          // The marker stays unless the answer shows that nothing was rotated. Status 0 or a
+          // timeout: no response reached this page (an unload aborts the page's promise while the
+          // keepalive request still completes). 5xx: the API failed, or a gateway lost its answer,
+          // perhaps after the rotation committed. Either way the cookie may be spent.
+          const unknown =
             error instanceof AuthRequestTimeoutError ||
-            (error instanceof HttpErrorResponse && error.status === 0);
-          if (!unanswered) {
+            (error instanceof HttpErrorResponse && (error.status === 0 || error.status >= 500));
+          if (!unknown) {
             this.recovery.clearInFlight(target);
           }
           throw error;

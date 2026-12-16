@@ -240,6 +240,41 @@ describe('AuthService', () => {
     expect(localStorage.getItem(inFlightKey(SID))).not.toBeNull();
   });
 
+  // A 5xx, from the API or from a gateway in front of it, does not say whether the rotation
+  // committed. Sending the same cookie again could be read by the server as theft.
+  it.each([500, 502, 503, 504])(
+    'never sends a refresh again after a %i, and claims no server sign-out',
+    async (status) => {
+      signedIn('t1');
+      const first = firstValueFrom(auth.refresh());
+      await tick();
+      http.expectOne('/api/v1/auth/refresh').flush(null, { status, statusText: 'x' });
+      await expect(first).rejects.toMatchObject({ status });
+      expect(localStorage.getItem(inFlightKey(SID))).not.toBeNull();
+      expect(session.isAuthenticated()).toBe(true);
+
+      await expect(firstValueFrom(auth.refresh())).rejects.toBeInstanceOf(
+        RefreshRecoveryUnresolvedError,
+      );
+      http.expectNone('/api/v1/auth/refresh');
+      http.expectNone('/api/v1/auth/logout');
+      expect(session.isAuthenticated()).toBe(false);
+      expect(storedOwner()).toBeNull();
+      expect(owners().pendingLogouts()).toEqual([]);
+      expect(auth.logoutStatus()).toBeNull();
+    },
+  );
+
+  // The request was turned away without rotating, so the cookie is still good.
+  it.each([403, 429])('clears the marker after a %i, a definite refusal', async (status) => {
+    signedIn('t1');
+    const result = firstValueFrom(auth.refresh());
+    await tick();
+    http.expectOne('/api/v1/auth/refresh').flush(null, { status, statusText: 'x' });
+    await expect(result).rejects.toMatchObject({ status });
+    expect(localStorage.getItem(inFlightKey(SID))).toBeNull();
+  });
+
   // V36 (ADR-0023 amendment): the HttpOnly refresh cookie cannot be inspected, so a rotation
   // confirmation (new bb_rot value) never proves the browser holds the new refresh credential.
   describe('V36: an interrupted refresh fails closed, whatever the confirmation cookie says', () => {
