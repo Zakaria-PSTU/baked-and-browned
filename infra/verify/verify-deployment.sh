@@ -7,7 +7,8 @@
 #
 # Usage: infra/verify/verify-deployment.sh <backend-jar> <web-dist-browser-directory>
 # Needs Docker, curl and openssl on the host. BB_HOOK, if set, names a script run while the stack is
-# up (for a browser check); it gets BB_URL, BB_PHONE and BB_PASSWORD (synthetic).
+# up (for a browser check); it gets BB_URL, BB_PHONE and BB_PASSWORD (synthetic). BB_CADDYFILE checks
+# another proxy configuration instead, to prove the checks fail on a broken one. Needs Node too.
 set -u
 export MSYS_NO_PATHCONV=1
 # The null device as curl sees it: with path conversion off, a Windows curl does not know /dev/null.
@@ -20,6 +21,8 @@ JAR=$(native "$(cd "$(dirname "$1")" && pwd)/$(basename "$1")")
 WEB_DIR=$2
 WEB=$(native "$(cd "$2" && pwd)")
 REPO=$(native "$ROOT")
+CADDYFILE=$(native "${BB_CADDYFILE:-$ROOT/infra/proxy/Caddyfile}")
+command -v node >/dev/null || { echo "node is required for the CSP check" >&2; exit 2; }
 
 P=bb-cp4-verify
 LABEL=bb.checkpoint=cp4-verify
@@ -133,12 +136,20 @@ timeout 120 java -jar /app/backend.jar --spring.profiles.active=provision-admin 
 check "first administrator provisioned under the runtime role" is "$admin" 0
 [ "$admin" = 0 ] || docker exec $APP tail -20 /tmp/provision.log
 
+# docs/operations.md: roles.sql runs again after the first start, when the tables exist.
+docker exec $DB psql -q -U postgres -d bb -v ON_ERROR_STOP=1 -v db=bb -f /opt/bb/roles.sql >/dev/null || die "roles.sql again"
+as_app() { printf '%s\n' "$2" | docker exec -i -e PGPASSWORD="$APP_PW" $DB psql -tAX -h 127.0.0.1 -U bb_app -d "$1" 2>&1; }
+check "runtime role can read the migration history" has "$(as_app bb 'select count(*) > 0 from flyway_schema_history;')" '^t$'
+check "runtime role cannot rewrite it" has "$(as_app bb 'delete from flyway_schema_history where false;')" 'permission denied'
+check "runtime role cannot rewrite the audit trail" has "$(as_app bb 'delete from audit_events where false;')" 'permission denied'
+check "runtime role can still append to the audit trail" has "$(as_app bb "select has_table_privilege('audit_events', 'INSERT');")" '^t$'
+
 echo "== proxy"
 mkdir "$T/tls.d"
 echo 'tls internal' >"$T/tls.d/internal.caddy"
 docker create --name $PROXY --label $LABEL --network $EDGE -p 127.0.0.1:9443:443 -p 127.0.0.1:9080:80 \
     -e BB_SITE_ADDRESS=bb.test -e BB_API_UPSTREAM=$APP:8080 -e BB_WEB_ROOT=/srv \
-    -v "$REPO/infra/proxy/Caddyfile:/etc/caddy/Caddyfile:ro" -v "$(native "$T/tls.d"):/etc/caddy/tls.d:ro" \
+    -v "$CADDYFILE:/etc/caddy/Caddyfile:ro" -v "$(native "$T/tls.d"):/etc/caddy/tls.d:ro" \
     -v "$WEB:/srv:ro" caddy:2.10.2-alpine >/dev/null || die proxy
 docker network connect $NET $PROXY
 docker start $PROXY >/dev/null || die "proxy start"
@@ -169,24 +180,23 @@ check "missing hashed script: 404" has "$h" '^HTTP/[0-9.]+ 404'
 check "missing hashed script: never cached as immutable" lacks "$h" 'immutable'
 policy=$(grep -i '^content-security-policy:' <<<"$(head_of $B/menu)")
 check "documents carry a Content-Security-Policy" has "$policy" "script-src 'self'"
-inline_allowed() { # every inline script of the built page is allowed by hash
-    local script
-    while IFS= read -r script; do
-        [ -z "$script" ] && continue
-        grep -qF "'sha256-$(printf %s "$script" | openssl dgst -sha256 -binary | openssl base64)'" <<<"$policy" || return 1
-    done < <(grep -oE '<script>[^<]*</script>' "$2/index.html" | sed -E 's#^<script>##; s#</script>$##')
-}
-check "  ... that allows every inline script of this build" inline_allowed "$1" "$WEB_DIR"
+check "  ... that fits this build's inline scripts" node "$(native "$ROOT/infra/verify/check-csp.mjs")" "$CADDYFILE" "$WEB/index.html"
 check "plain HTTP is redirected" has "$(curl -sS -o "$NUL" -D - --resolve bb.test:9080:127.0.0.1 http://bb.test:9080/menu | tr -d '\r')" '^location: https://bb.test'
 
 echo "== API through the proxy"
 h=$(head_of $B/api/v1/categories)
 check "public API: 200" has "$h" '^HTTP/[0-9.]+ 200'
 check "public API: no-store" has "$h" '^cache-control:.*no-store'
+# A browser obeys the first HSTS header only: a second one from the API would be a silent surprise.
+check "public API: one HSTS header, the proxy's" is "$(grep -ci '^strict-transport-security:' <<<"$h")/$(grep -i '^strict-transport-security:' <<<"$h" | tr 'A-Z' 'a-z')" "1/strict-transport-security: max-age=86400"
 h=$(head_of $B/api/v1/auth/me)
 check "unauthenticated API: 401, no-store" has "$h" '^cache-control:.*no-store'
 check "health is forwarded and UP" has "$(c $B/actuator/health)" '"status":"UP"'
 check "other actuator paths are not" is "$(status $B/actuator/env)" 404
+# Paths the proxy and the API might read differently must not reach the actuator or anything else.
+for path in '/actuator/health/..;/env' '/actuator/health/%2e%2e/env' '/api/..;/actuator/env' '/api/%2e%2e/actuator/env'; do
+    check "no way round through $path" has "$(status --path-as-is "$B$path")" '^(400|401|403|404)$'
+done
 echo "== sessions"
 JAR_FILE=$(native "$T/cookies")
 ORIGIN='Origin: https://bb.test:9443'
@@ -305,10 +315,24 @@ docker exec $DB sh -c "cp -r $backup /tmp/bad && echo x >> /tmp/bad/database.dum
 pg postgres createdb bb_restore2
 bad=$(pg bb_restore2 sh /opt/bb/restore-verify.sh /tmp/bad /tmp/restored2 2>&1)
 check "restore refuses a damaged backup" lacks "$bad" '^restore verified'
+# Each case restores into its own empty database, so only the intended fault can refuse it.
+refused_copy() { # refused_copy <name> <shell command run inside a copy of the backup>
+    docker exec $DB sh -c "cp -r $backup /tmp/$1 && cd /tmp/$1 && $2 && mkdir /tmp/$1-restored" || return 1
+    pg postgres createdb "bb_$1" || return 1
+    lacks "$(pg "bb_$1" sh /opt/bb/restore-verify.sh /tmp/$1 /tmp/$1-restored 2>&1)" '^restore verified'
+}
+check "restore refuses checksums that leave a file out" refused_copy short "sed -i /proofs.tar/d SHA256SUMS && echo x >> proofs.tar"
+check "restore refuses a proof that differs from its row" refused_copy swapped \
+    "mkdir x && tar -xf proofs.tar -C x && echo altered > x/synthetic-proof.pdf && tar -C x -cf proofs.tar . && rm -r x && sha256sum database.dump proofs.tar > SHA256SUMS"
 # Roles re-applied to the restored copy give the runtime role its rights back, and no more.
 docker exec $DB psql -q -U postgres -d bb_restore -v ON_ERROR_STOP=1 -v db=bb_restore -f /opt/bb/roles.sql >/dev/null
 regrant=$(printf 'SELECT count(*) > 0 FROM users;\n' | docker exec -i -e PGPASSWORD="$APP_PW" $DB psql -tAX -h 127.0.0.1 -U bb_app -d bb_restore 2>&1)
 check "roles.sql restores the runtime role's access" is "$regrant" t
+# The next release's migrations run as bb_owner, so it must own what was restored.
+change='BEGIN; ALTER TABLE users ADD COLUMN bb_probe int; ALTER TYPE user_role ADD VALUE $q$PROBE$q$; ROLLBACK;'
+change=${change//\$q\$/\'}
+migrate=$(printf '%s\n' "$change" | docker exec -i -e PGPASSWORD="$OWNER_PW" $DB psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U bb_owner -d bb_restore 2>&1)
+check "the owner role can still migrate the restored database" lacks "$migrate" 'ERROR'
 live="select count(*) from refresh_tokens where revoked_at is null"
 before=$(pg bb_restore psql -tAXc "$live")
 docker exec $DB psql -q -U postgres -d bb_restore -v ON_ERROR_STOP=1 -f /opt/bb/after-restore.sql >/dev/null

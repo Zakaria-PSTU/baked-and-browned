@@ -98,7 +98,11 @@
 		@health path /actuator/health /actuator/health/*
 		handle @health {
 			header ?Cache-Control no-store
-			reverse_proxy {$BB_API_UPSTREAM}
+			reverse_proxy {$BB_API_UPSTREAM} {
+				header_up -Forwarded
+				header_up -X-Forwarded-Port
+				header_up -X-Real-IP
+			}
 		}
 		@actuator path /actuator /actuator/*
 		handle @actuator {

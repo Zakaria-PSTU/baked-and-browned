@@ -65,7 +65,7 @@ Rotation does **not** remedy a compromised key: every administrator then needs a
 | MFA keyring | File on the API host, plus separate backup | Section 3. |
 | SMS and gateway credentials | Secret store | Not needed for cash-on-delivery-only operation. |
 
-- **Database roles:** run `infra/db/roles.sql` once before the first migration. `bb_owner` runs Flyway; `bb_app` can read and write rows but cannot create, alter, drop or truncate.
+- **Database roles:** run `infra/db/roles.sql` as a superuser before the first migration, and **again after the first start**: the tables it restricts exist only then. `bb_owner` runs Flyway; `bb_app` can read and write rows but cannot create, alter, drop or truncate, can only append to `audit_events` and only read `flyway_schema_history`. After a restore it also gives every restored object back to `bb_owner`.
 - The API runs as a non-root user, with write access to the proof volume only.
 - The database listens on the private network only.
 - Who can run `provision-admin` on the host controls the administrators: limit and log that access.

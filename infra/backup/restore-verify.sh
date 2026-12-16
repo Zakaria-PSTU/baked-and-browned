@@ -12,6 +12,10 @@ backup=$1
 proofs=$2
 [ -n "${PGDATABASE:-}" ] || { echo "PGDATABASE is not set" >&2; exit 2; }
 
+# A list that leaves a file out would let that file pass unchecked.
+for file in database.dump proofs.tar; do
+    grep -q "^[0-9a-f]\{64\} [ *]$file\$" "$backup/SHA256SUMS" || { echo "refused: no checksum for $file" >&2; exit 1; }
+done
 (cd "$backup" && sha256sum -c SHA256SUMS)
 
 query() { psql -X -q -t -A -v ON_ERROR_STOP=1 "$@"; }
