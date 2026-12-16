@@ -88,13 +88,15 @@ PGDATABASE=bb_restore infra/backup/restore-verify.sh <backup-directory> <empty-p
 
 It checks the checksums, restores in one transaction, checks the migrations, prints row counts and verifies every proof a row names. It refuses a non-empty target. Then, against the copy: run `roles.sql`, start the API with the restored keyring, check readiness and sign in an admin. Record how long it took.
 
+**The copy holds real customers, orders and unsent notices.** Start its API with `APP_SCHEDULING_ENABLED=false`, so that nothing is dispatched or reconciled from it, without SMS or gateway credentials, and on a network customers cannot reach. Afterwards drop the database and delete the proof copy.
+
 **Restoring into service**, after the above:
 
 1. Stop the API. Restore into a new database; keep the damaged one.
 2. `psql -v ON_ERROR_STOP=1 -v db=<name> -f infra/db/roles.sql`, then `psql -v ON_ERROR_STOP=1 -d <name> -f infra/db/verify-roles.sql`.
 3. `psql -v ON_ERROR_STOP=1 -d <name> -f infra/backup/after-restore.sql` ends every session, so none revoked since the backup comes back.
 4. Accounts disabled, passwords changed and factors reset **after** the backup are undone by it. Redo them from the audit trail of the damaged database or your own records; if administrator factor state may have rolled back, reset and re-enroll.
-5. Orders, payments and stock changes after the backup are lost: reconcile with the business before reopening.
+5. Orders, payments and stock changes after the backup are lost: reconcile with the business before reopening. Keep `APP_SCHEDULING_ENABLED=false` until then: the background jobs would act on the old state at once, expiring holds whose payment was lost and sending notices again. Before reopening, remove the setting and restart.
 
 ## 6. Clock
 
