@@ -60,7 +60,7 @@ class RefreshConcurrencyIntegrationTests extends IdentityIntegrationTest {
 				outcomes.add(pool.submit(() -> {
 					start.await();
 					try {
-						auth.refresh(session.refreshToken());
+						refreshOwnSession(session.refreshToken());
 						return true;
 					}
 					catch (ApiException ex) {
@@ -111,9 +111,9 @@ class RefreshConcurrencyIntegrationTests extends IdentityIntegrationTest {
 		gate("BEFORE INSERT", "true");
 
 		try (ExecutorService pool = Executors.newFixedThreadPool(2); Gate gate = new Gate()) {
-			Future<String> refresh = pool.submit(() -> auth.refresh(target.refreshToken()).refreshToken());
+			Future<String> refresh = pool.submit(() -> refreshOwnSession(target.refreshToken()).refreshToken());
 			awaitPausedAtGate();
-			Future<String> logout = pool.submit(outcome(() -> auth.logout(target.refreshToken())));
+			Future<String> logout = pool.submit(outcome(() -> auth.revokeSession(null, target.refreshToken())));
 			awaitSecondWaitingForTheAccount(userId, family);
 			gate.open();
 
@@ -122,8 +122,8 @@ class RefreshConcurrencyIntegrationTests extends IdentityIntegrationTest {
 			dropGate();
 			assertThat(rows(family)).isEqualTo(2);
 			assertRevoked(family, "LOGOUT");
-			assertThat(attempt(() -> auth.refresh(successor))).isEqualTo("401");
-			assertThat(attempt(() -> auth.refresh(target.refreshToken()))).isEqualTo("401");
+			assertThat(attempt(() -> refreshOwnSession(successor))).isEqualTo("401");
+			assertThat(attempt(() -> refreshOwnSession(target.refreshToken()))).isEqualTo("401");
 		}
 		assertUntouched(bystanders);
 	}
@@ -138,9 +138,9 @@ class RefreshConcurrencyIntegrationTests extends IdentityIntegrationTest {
 		gate("BEFORE UPDATE", "NEW.revoke_reason = 'LOGOUT'");
 
 		try (ExecutorService pool = Executors.newFixedThreadPool(2); Gate gate = new Gate()) {
-			Future<String> logout = pool.submit(outcome(() -> auth.logout(target.refreshToken())));
+			Future<String> logout = pool.submit(outcome(() -> auth.revokeSession(null, target.refreshToken())));
 			awaitPausedAtGate();
-			Future<String> refresh = pool.submit(outcome(() -> auth.refresh(target.refreshToken())));
+			Future<String> refresh = pool.submit(outcome(() -> refreshOwnSession(target.refreshToken())));
 			awaitSecondWaitingForTheAccount(userId, family);
 			gate.open();
 
@@ -167,7 +167,7 @@ class RefreshConcurrencyIntegrationTests extends IdentityIntegrationTest {
 				Future<String> refresh = pool.submit(() -> {
 					start.await();
 					try {
-						return auth.refresh(target.refreshToken()).refreshToken();
+						return refreshOwnSession(target.refreshToken()).refreshToken();
 					}
 					catch (ApiException ex) {
 						// Only the refusal of a revoked session; any other status is a failure.
@@ -179,7 +179,7 @@ class RefreshConcurrencyIntegrationTests extends IdentityIntegrationTest {
 				});
 				Future<String> logout = pool.submit(() -> {
 					start.await();
-					return outcome(() -> auth.logout(target.refreshToken())).call();
+					return outcome(() -> auth.revokeSession(null, target.refreshToken())).call();
 				});
 				start.countDown();
 				String successor = refresh.get(30, TimeUnit.SECONDS);
@@ -187,7 +187,7 @@ class RefreshConcurrencyIntegrationTests extends IdentityIntegrationTest {
 				assertRevoked(family, "LOGOUT");
 				if (successor != null) {
 					rotatedFirst++;
-					assertThat(attempt(() -> auth.refresh(successor))).as("round %d", round).isEqualTo("401");
+					assertThat(attempt(() -> refreshOwnSession(successor))).as("round %d", round).isEqualTo("401");
 				}
 			}
 		}
@@ -204,14 +204,14 @@ class RefreshConcurrencyIntegrationTests extends IdentityIntegrationTest {
 		Session target = login(phone, PASSWORD);
 		List<Session> bystanders = bystanders(phone);
 		UUID family = familyOf(target.refreshToken());
-		String second = auth.refresh(target.refreshToken()).refreshToken();
-		String third = auth.refresh(second).refreshToken();
+		String second = refreshOwnSession(target.refreshToken()).refreshToken();
+		String third = refreshOwnSession(second).refreshToken();
 
 		assertThat(logout(target, "pair", "pair").getResponse().getStatus()).isEqualTo(204);
 
 		assertThat(rows(family)).isEqualTo(3);
 		assertRevoked(family, "LOGOUT");
-		assertThat(attempt(() -> auth.refresh(third))).isEqualTo("401");
+		assertThat(attempt(() -> refreshOwnSession(third))).isEqualTo("401");
 		assertUntouched(bystanders);
 	}
 
@@ -222,13 +222,13 @@ class RefreshConcurrencyIntegrationTests extends IdentityIntegrationTest {
 		List<Session> bystanders = bystanders(phone);
 		UUID family = familyOf(target.refreshToken());
 		UUID userId = userOf(family);
-		String current = auth.refresh(target.refreshToken()).refreshToken();
+		String current = refreshOwnSession(target.refreshToken()).refreshToken();
 		gate("BEFORE INSERT", "true");
 
 		try (ExecutorService pool = Executors.newFixedThreadPool(2); Gate gate = new Gate()) {
-			Future<String> refresh = pool.submit(() -> auth.refresh(current).refreshToken());
+			Future<String> refresh = pool.submit(() -> refreshOwnSession(current).refreshToken());
 			awaitPausedAtGate();
-			Future<String> logout = pool.submit(outcome(() -> auth.logout(target.refreshToken())));
+			Future<String> logout = pool.submit(outcome(() -> auth.revokeSession(null, target.refreshToken())));
 			awaitSecondWaitingForTheAccount(userId, family);
 			gate.open();
 
@@ -236,7 +236,7 @@ class RefreshConcurrencyIntegrationTests extends IdentityIntegrationTest {
 			assertThat(logout.get(30, TimeUnit.SECONDS)).isEqualTo("OK");
 			dropGate();
 			assertRevoked(family, "LOGOUT");
-			assertThat(attempt(() -> auth.refresh(successor))).isEqualTo("401");
+			assertThat(attempt(() -> refreshOwnSession(successor))).isEqualTo("401");
 		}
 		assertUntouched(bystanders);
 	}
@@ -250,14 +250,14 @@ class RefreshConcurrencyIntegrationTests extends IdentityIntegrationTest {
 		List<Session> bystanders = bystanders(phone);
 		UUID family = familyOf(target.refreshToken());
 		UUID userId = userOf(family);
-		String current = auth.refresh(target.refreshToken()).refreshToken();
+		String current = refreshOwnSession(target.refreshToken()).refreshToken();
 		gate("BEFORE UPDATE", "NEW.revoke_reason = 'LOGOUT'");
 
 		try (ExecutorService pool = Executors.newFixedThreadPool(2); Gate gate = new Gate()) {
 			// One with the current token, one with the spent one.
-			Future<String> first = pool.submit(outcome(() -> auth.logout(current)));
+			Future<String> first = pool.submit(outcome(() -> auth.revokeSession(null, current)));
 			awaitPausedAtGate();
-			Future<String> second = pool.submit(outcome(() -> auth.logout(target.refreshToken())));
+			Future<String> second = pool.submit(outcome(() -> auth.revokeSession(null, target.refreshToken())));
 			awaitSecondWaitingForTheAccount(userId, family);
 			gate.open();
 
@@ -285,9 +285,9 @@ class RefreshConcurrencyIntegrationTests extends IdentityIntegrationTest {
 		gate("BEFORE INSERT", "true");
 
 		try (ExecutorService pool = Executors.newFixedThreadPool(2); Gate gate = new Gate()) {
-			Future<String> refresh = pool.submit(() -> auth.refresh(refreshed.refreshToken()).refreshToken());
+			Future<String> refresh = pool.submit(() -> refreshOwnSession(refreshed.refreshToken()).refreshToken());
 			awaitPausedAtGate();
-			Future<String> logout = pool.submit(outcome(() -> auth.logout(loggedOut.refreshToken())));
+			Future<String> logout = pool.submit(outcome(() -> auth.revokeSession(null, loggedOut.refreshToken())));
 			awaitUntil(() -> advisory(IdentityLocks.ACCOUNT_LOCK_CLASS, userId, false) == 1);
 			assertThat(advisory(IdentityLocks.FAMILY_LOCK_CLASS, endedFamily, true)
 					+ advisory(IdentityLocks.FAMILY_LOCK_CLASS, endedFamily, false))
@@ -300,7 +300,7 @@ class RefreshConcurrencyIntegrationTests extends IdentityIntegrationTest {
 			dropGate();
 			assertRevoked(endedFamily, "LOGOUT");
 			assertThat(revoked(keptFamily)).isZero();
-			assertThat(attempt(() -> auth.refresh(successor))).isEqualTo("OK");
+			assertThat(attempt(() -> refreshOwnSession(successor))).isEqualTo("OK");
 		}
 	}
 
@@ -397,7 +397,7 @@ class RefreshConcurrencyIntegrationTests extends IdentityIntegrationTest {
 		for (Session session : sessions) {
 			assertThat(revoked(familyOf(session.refreshToken()))).as("revoked rows of a bystander").isZero();
 			assertThat(status("/api/v1/orders", session)).isEqualTo(200);
-			assertThat(attempt(() -> auth.refresh(session.refreshToken()))).isEqualTo("OK");
+			assertThat(attempt(() -> refreshOwnSession(session.refreshToken()))).isEqualTo("OK");
 		}
 	}
 
