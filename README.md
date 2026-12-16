@@ -122,6 +122,8 @@ openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out jwt-private.pe
 - The SPA must send at most one refresh at a time. Two parallel refreshes with the same token count as reuse and end the session.
 - Per-IP limits on login, register and refresh. Behind the reverse proxy, client IPs come from `X-Forwarded-For` set by a trusted internal proxy (`server.forward-headers-strategy: native`).
 
+Deployment and operations: [docs/deployment.md](docs/deployment.md), [docs/operations.md](docs/operations.md).
+
 ### Provisioning admins
 
 Public registration only ever creates customers. ADMINs are created by a one-off command

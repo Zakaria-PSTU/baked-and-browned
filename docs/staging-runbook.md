@@ -1,6 +1,6 @@
 # Staging runbook — Baked & Browned
 
-**Status:** documentation only (2026-11-22). The repository has no deployment artifacts yet (section 2), so this runbook says what to provision, in what order, and how to prove it works. It contains no commands for tooling the repository does not have. Everything stated about the application was checked against the code and the ADRs it cites.
+**Status:** documentation (2026-11-22; proxy, database roles and backup scripts added 2026-12-16, see [deployment.md](deployment.md) and [operations.md](operations.md)). The repository has only part of the deployment artifacts (section 2), so this runbook says what to provision, in what order, and how to prove it works. It contains no commands for tooling the repository does not have. Everything stated about the application was checked against the code and the ADRs it cites.
 
 Read it with [launch-readiness.md](launch-readiness.md), which lists every setting, and [adr/0030-production-readiness-check.md](adr/0030-production-readiness-check.md), which explains why the application refuses to start on an unsafe configuration.
 
@@ -29,12 +29,13 @@ Staging is a second environment run with `SPRING_PROFILES_ACTIVE=prod`, behind a
 - `infra/docker/compose.yaml`: a **local** PostgreSQL 17.12 only, bound to `127.0.0.1`. It is not a staging database.
 - `.github/workflows/ci.yml`: build, test, lint, the spec check and `docker compose config`. It publishes nothing.
 - `backend/` builds an executable jar (`backend/target/backend-0.0.1-SNAPSHOT.jar` per the README), Java 25. `frontend/` builds static files with `npm run build`; confirm the output folder after building.
+- `infra/proxy/Caddyfile` (reverse proxy and TLS), `infra/db/roles.sql` (least-privilege roles), `infra/backup/` (backup and restore) and `infra/verify/verify-deployment.sh` (local check of all of them);
 - Health endpoints, public by design: `GET /actuator/health`, plus `/actuator/health/liveness` and `/readiness` (probes are enabled).
 
 **Does not provide (to be created before or during staging, outside this documentation-only change):**
 - a Dockerfile or image build, an image registry or publish step, a deploy workflow;
-- a reverse proxy and TLS configuration, a production compose file or runtime manifest;
-- backup and restore scripts, secret-store wiring, process supervision;
+- a production compose file or runtime manifest;
+- backup scheduling, encryption and off-host copy, secret-store wiring, process supervision;
 - a way to set up the catalogue, delivery zones and delivery slots from the web app: the admin API has `/admin/products`, `/admin/delivery-zones` and `/admin/delivery-slots`, but the admin screens in `app.routes.ts` are the dashboard, orders, payments, refunds and reconciliation, with none for products, zones or slots. **Confirm how these will be loaded** (see section 12).
 
 ## 3. Prerequisites
@@ -121,7 +122,7 @@ Work through these in order and record the result of each (section 11). "Expect"
 | 2 | **Start-up refusal drill** (do this once, on a throwaway start): set `APP_SECURITY_ALLOWED_ORIGINS` to `http://localhost:4200` and start the API against an **empty** database | It refuses, naming the setting and not its value; the database has no tables. Then restore the setting. |
 | 3 | The same for a missing JWT key, `…SSL_WIRELESS_ENABLED=false`, and `SPRING_PROFILES_ACTIVE=prod,dev` | Each refuses before the database is touched |
 | 4 | Register a customer, sign in, open **My orders** | Works over HTTPS |
-| 5 | Browser dev tools: cookies `refresh_token` and `XSRF-TOKEN` | Both marked `Secure`; `refresh_token` is `HttpOnly`, `SameSite=Strict`, path `/api/v1/auth` |
+| 5 | Browser dev tools: cookies `bb_rt_<sessionId>` and `XSRF-TOKEN` | Both marked `Secure`; `bb_rt_…` is `HttpOnly`, `SameSite=Strict`, path `/api/v1/auth` |
 | 6 | Stay signed in for more than 15 minutes, then reload | Still signed in (refresh works through the proxy) |
 | 7 | **Two-tab logout:** sign in, open a second tab, log out in the first, make a request in the second | The second tab is signed out at its next request (it was verified on a laptop in dev; repeat here) |
 | 8 | **Real devices:** sign-in, refresh after a reload, checkout, and the return from a payment page on iPhone Safari, Mac Safari and Android Chrome (QA-01, ADR-0023) | All work; record each browser and version |
