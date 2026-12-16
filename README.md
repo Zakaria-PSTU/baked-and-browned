@@ -147,7 +147,7 @@ ADMIN_FULL_NAME='Store Admin' ADMIN_PHONE='+8801XXXXXXXXX' ADMIN_EMAIL='admin@ex
 ```
 
 **Privileged commands need the authorizer's password and a fresh one-time code** (ADR-0037, D7, from
-checkpoint 8B.3). `additional`, `disable`, `enable` and `mfa-reset` run only when an **enabled ADMIN with an
+checkpoint 8B.3). `additional`, `disable`, `enable`, `mfa-reset` and `mfa-rewrap` run only when an **enabled ADMIN with an
 active TOTP factor** supplies its password **and** the current six-digit code of its authenticator. The code is
 read from a protected file named in `PROVISIONER_TOTP_CODE_FILE`, and from nowhere else: not an argument, not
 `-D`, not `spring.application.json`, not a config file, not the process environment (`PROVISIONER_TOTP_CODE` is
@@ -299,7 +299,8 @@ mounts that present the file as a symbolic link (Kubernetes secret volumes) or o
 refused too.
 
 Keep every older `key.<id>` line while stored factors use it. Back the keyring up separately from the
-database: without it, factors cannot be read. There is no default key, and no rotation command yet.
+database: without it, factors cannot be read. There is no default key. To change keys, add a new active key and
+run `ADMIN_PROVISION_MODE=mfa-rewrap` ([docs/operations.md](docs/operations.md), "Key rotation").
 
 Begin, then confirm within 10 minutes with the code the authenticator shows:
 

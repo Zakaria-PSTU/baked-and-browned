@@ -37,10 +37,24 @@ Format and file rules: README, "Administrator TOTP enrollment" (Linux, owned by 
 
 ### Key rotation
 
-**Not available: there is no rotation command.** ADR-0037 D8 requires an audited one, and a drill, before launch. Until then:
+`ADMIN_PROVISION_MODE=mfa-rewrap` moves every stored factor to the keyring's active key (ADR-0037 D8). It is new and **has not been drilled on a production-like host**; drill it on staging before launch.
 
-- Do not remove or change an existing `key.<id>` line while a factor uses it; production start-up refuses.
-- A compromised key is not fixed by re-encrypting: every administrator needs a new TOTP secret (`mfa-reset`, then enroll).
+1. Stop the API and any other operator command.
+2. Back up the database, and separately the keyring.
+3. Edit the keyring: add a new `key.<id>` line and point `active=` at it. **Keep every older key line.** Keep its owner and mode.
+4. Run the command, authorized by an enrolled admin:
+
+   ```sh
+   ADMIN_PROVISION_MODE=mfa-rewrap ACCOUNT_CHANGE_REASON='Scheduled rotation' PROVISIONER_IDENTIFIER='+8801XXXXXXXXX' PROVISIONER_PASSWORD_FILE=/run/secrets/provisioner_password PROVISIONER_TOTP_CODE_FILE=/run/private/provisioner_code APP_SECURITY_MFA_KEYRING_FILE=/run/secrets/mfa_keyring java -jar backend.jar --spring.profiles.active=provision-admin
+   ```
+
+5. It reports how many factors moved. If it stops part way, the ones already moved stay moved: keep all keys, fix the cause and run it again with a new code.
+6. Start the API and sign in as each administrator.
+7. Back up the new keyring. Keep old keys for as long as any database backup that was made with them is kept.
+
+Audited as `admin.mfa_key_rotation_authorized`, `admin.mfa_factor_rewrapped` (per factor) and `admin.mfa_key_rotation_completed`, `_refused` or `_failed`.
+
+Rotation does **not** remedy a compromised key: every administrator then needs a new TOTP secret (`mfa-reset`, then enroll).
 
 ## 4. Secrets and least privilege
 

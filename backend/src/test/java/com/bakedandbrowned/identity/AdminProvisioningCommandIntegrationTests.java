@@ -288,7 +288,7 @@ class AdminProvisioningCommandIntegrationTests extends IdentityIntegrationTest {
 				"ADMIN_PHONE", "+8801711000202", "ADMIN_PASSWORD", SECOND_PASSWORD)))
 			.isInstanceOf(IllegalStateException.class)
 			.hasMessage("ADMIN_PROVISION_MODE must be 'first', 'additional', 'disable', 'enable', 'mfa-reset', "
-					+ "'mfa-recover-compromised', 'mfa-enroll-begin', 'mfa-enroll-confirm' or 'mfa-enroll-cancel'");
+					+ "'mfa-recover-compromised', 'mfa-rewrap', 'mfa-enroll-begin', 'mfa-enroll-confirm' or 'mfa-enroll-cancel'");
 		assertThat(jdbc.queryForObject("SELECT count(*) FROM users WHERE role = 'ADMIN'", Integer.class)).isEqualTo(1);
 	}
 
@@ -298,7 +298,8 @@ class AdminProvisioningCommandIntegrationTests extends IdentityIntegrationTest {
 		command(firstAdminVariables()).close();
 		String unreachable = "jdbc:postgresql://127.0.0.1:1/none";
 
-		for (String mode : List.of("additional", "disable", "enable", "mfa-reset", "mfa-recover-compromised")) {
+		for (String mode : List.of("additional", "disable", "enable", "mfa-reset", "mfa-recover-compromised",
+				"mfa-rewrap")) {
 			// A database that cannot be reached, and secret files that do not exist: neither is touched.
 			assertThatThrownBy(() -> command(Map.of("ADMIN_PROVISION_MODE", mode, "spring.datasource.url", unreachable,
 					"PROVISIONER_IDENTIFIER", FIRST_PHONE, "PROVISIONER_PASSWORD_FILE",
@@ -317,7 +318,8 @@ class AdminProvisioningCommandIntegrationTests extends IdentityIntegrationTest {
 	void aPrivilegedModeWithoutAUsableKeyringFailsBeforeTheDatabase() {
 		String unreachable = "jdbc:postgresql://127.0.0.1:1/none";
 
-		for (String mode : List.of("additional", "disable", "enable", "mfa-reset", "mfa-recover-compromised")) {
+		for (String mode : List.of("additional", "disable", "enable", "mfa-reset", "mfa-recover-compromised",
+				"mfa-rewrap")) {
 			assertThatThrownBy(() -> command(Map.of("ADMIN_PROVISION_MODE", mode, "spring.datasource.url", unreachable)))
 				.as(mode)
 				.isInstanceOf(MfaUnavailableException.class)
@@ -434,6 +436,88 @@ class AdminProvisioningCommandIntegrationTests extends IdentityIntegrationTest {
 	}
 
 	/** The first administrator, provisioned by the command as in production, then given a real active factor. */
+	@Test
+	@EnabledOnOs(OS.LINUX)
+	void theRewrapModeMovesEveryFactorToTheNewKeyWithoutChangingItsState(CapturedOutput output) throws Exception {
+		UUID first = firstAdminEnrolled();
+		UUID second = secondAdminEnrolled();
+		List<Map<String, Object>> before = jdbc.queryForList(
+				"SELECT user_id, generation, state FROM admin_totp_factors ORDER BY user_id");
+		Path rotated = rotatedKeyringFile("t2", true);
+
+		try (ConfigurableApplicationContext rewrap = privileged(first,
+				rewrapCommand(rotated, "Scheduled rotation"))) {
+			assertCommandModeOnly(rewrap);
+		}
+
+		assertThat(jdbc.queryForList("SELECT key_id FROM admin_totp_factors", String.class)).containsOnly("t2");
+		assertThat(jdbc.queryForList(
+				"SELECT user_id, generation, state FROM admin_totp_factors ORDER BY user_id")).isEqualTo(before);
+		assertThat(second).isNotEqualTo(first);
+		assertThat(jdbc.queryForList(
+				"SELECT actor_type::text FROM audit_events WHERE action IN (?, ?) ORDER BY created_at", String.class,
+				AdminProvisioningService.KEY_ROTATION_AUTHORIZED, AdminProvisioningService.KEY_ROTATION_COMPLETED))
+			.containsExactly("ADMIN", "ADMIN");
+		assertThat(output.getAll()).contains("2 factors moved to the active key")
+			.doesNotContain(FIRST_PASSWORD, SECOND_PASSWORD);
+	}
+
+	@Test
+	@EnabledOnOs(OS.LINUX)
+	void aRewrapWithAWrongPasswordMovesNothing() throws Exception {
+		UUID first = firstAdminEnrolled();
+		Map<String, String> command = new HashMap<>(rewrapCommand(rotatedKeyringFile("t2", true), "Scheduled rotation"));
+		command.put("PROVISIONER_IDENTIFIER", FIRST_PHONE);
+		command.put("PROVISIONER_PASSWORD", "not-the-password-at-all");
+		command.put("PROVISIONER_TOTP_CODE_FILE", otpFile(factors.currentCode(first)).toString());
+
+		assertThatThrownBy(() -> run(command).close()).isInstanceOf(Exception.class);
+
+		assertThat(jdbc.queryForList("SELECT key_id FROM admin_totp_factors", String.class)).containsOnly("t");
+		assertThat(jdbc.queryForList("SELECT reason FROM audit_events WHERE action = ?", String.class,
+				AdminProvisioningService.KEY_ROTATION_REFUSED))
+			.containsExactly(AdminProvisioningService.PROVISIONER_BAD_PASSWORD);
+	}
+
+	@Test
+	@EnabledOnOs(OS.LINUX)
+	void aRewrapThatMeetsAnUnreadableFactorSaysItDidNotFinishAndCanBeRunAgain() throws Exception {
+		UUID first = firstAdminEnrolled();
+		UUID second = secondAdminEnrolled();
+		jdbc.update("UPDATE admin_totp_factors SET key_id = 'gone' WHERE user_id = ?", second);
+		Path rotated = rotatedKeyringFile("t2", true);
+
+		assertThatThrownBy(() -> privileged(first, rewrapCommand(rotated, "Scheduled rotation")).close())
+			.hasStackTraceContaining("The key rotation did not finish");
+
+		assertThat(jdbc.queryForList("SELECT reason FROM audit_events WHERE action = ?", String.class,
+				AdminProvisioningService.KEY_ROTATION_FAILED))
+			.containsExactly(AdminProvisioningService.KEY_ROTATION_FAILED_CODE);
+		assertThat(jdbc.queryForList("SELECT 1 FROM audit_events WHERE action = ?",
+				AdminProvisioningService.KEY_ROTATION_COMPLETED))
+			.isEmpty();
+
+		// Repaired, a second run finishes; the authorizer's own factor may already have moved.
+		jdbc.update("UPDATE admin_totp_factors SET key_id = 't' WHERE user_id = ?", second);
+		privileged(first, rewrapCommand(rotated, "Scheduled rotation, repeated")).close();
+		assertThat(jdbc.queryForList("SELECT key_id FROM admin_totp_factors", String.class)).containsOnly("t2");
+	}
+
+	private Map<String, String> rewrapCommand(Path keyring, String reason) {
+		return Map.of("ADMIN_PROVISION_MODE", "mfa-rewrap", "ACCOUNT_CHANGE_REASON", reason,
+				"APP_SECURITY_MFA_KEYRING_FILE", keyring.toString());
+	}
+
+	/** The test keyring with a new active key, keeping the old one if asked. */
+	private Path rotatedKeyringFile(String activeId, boolean keepOld) throws java.io.IOException {
+		String old = new String(OperatorMfaTestConfig.keyringBytes(), java.nio.charset.StandardCharsets.UTF_8);
+		String oldKey = keepOld ? "\n" + old.substring(old.indexOf("key.t=")).strip() : "";
+		Path file = MfaTestFiles.privateDirectory(secrets, "keyring" + files++).resolve("keyring");
+		Files.writeString(file, "active=" + activeId + "\nkey." + activeId + "=" + MfaTestFiles.newKey().strip() + oldKey);
+		MfaTestFiles.ownerOnly(file);
+		return file;
+	}
+
 	private UUID firstAdminEnrolled() {
 		command(firstAdminVariables()).close();
 		UUID id = jdbc.queryForObject("SELECT id FROM users WHERE phone = ?", UUID.class, FIRST_PHONE);
