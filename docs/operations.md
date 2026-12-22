@@ -41,16 +41,21 @@ Format and file rules: README, "Administrator TOTP enrollment" (Linux, owned by 
 
 1. Stop the API and any other operator command.
 2. Back up the database, and separately the keyring.
-3. Edit the keyring: add a new `key.<id>` line and point `active=` at it. **Keep every older key line.** Keep its owner and mode.
-4. Run the command, authorized by an enrolled admin:
+3. Edit the keyring **file the API reads**: add a new `key.<id>` line and point `active=` at it. **Keep every older key line.** Keep its owner and mode.
+4. **Back up the new keyring now, before the command**, to storage that survives this host, and check that the copy is identical (`sha256sum` of both). Once factors move, only this key opens them. If it is lost, only a database backup from before the rotation, with the old key, brings administrator sign-in back.
+5. Run the command, authorized by an enrolled admin. `APP_SECURITY_MFA_KEYRING_FILE` must name the same file as in step 3: a rotation against another file moves the factors to a key the API does not have.
 
    ```sh
    ADMIN_PROVISION_MODE=mfa-rewrap ACCOUNT_CHANGE_REASON='Scheduled rotation' PROVISIONER_IDENTIFIER='+8801XXXXXXXXX' PROVISIONER_PASSWORD_FILE=/run/secrets/provisioner_password PROVISIONER_TOTP_CODE_FILE=/run/private/provisioner_code APP_SECURITY_MFA_KEYRING_FILE=/run/secrets/mfa_keyring java -jar backend.jar --spring.profiles.active=provision-admin
    ```
 
-5. It reports how many factors moved. If it stops part way, the ones already moved stay moved: keep all keys, fix the cause and run it again with a new code.
-6. Start the API and sign in as each administrator.
-7. Back up the new keyring. Keep old keys for as long as any database backup that was made with them is kept.
+6. It reports how many factors moved. If it fails or is interrupted (killed, database lost), the factors already moved stay moved: keep all keys, investigate the cause, and rerun the command with a new code after correcting it.
+
+   If rewrapping repeatedly fails for one administrator while all expected key material is present, investigate the affected factor before proceeding. A damaged or undecryptable factor may require an authorized reset by another enrolled administrator. Follow the documented suspected-compromise procedure where appropriate; this disables the affected account and revokes its sessions. The administrator must then complete the approved recovery and MFA re-enrollment process before regaining access.
+
+   **Important:** Production readiness validates the configured MFA keyring, but this check alone does not establish that every stored administrator factor is decryptable. Do not interpret successful API startup as proof that key rotation is complete or that all administrator factors are healthy.
+
+7. Start the API and sign in as each administrator. Retain all old keys for as long as any relevant database backup depends on them, and until every relevant factor has been successfully rewrapped.
 
 Audited as `admin.mfa_key_rotation_authorized`, `admin.mfa_factor_rewrapped` (per factor) and `admin.mfa_key_rotation_completed`, `_refused` or `_failed`.
 
