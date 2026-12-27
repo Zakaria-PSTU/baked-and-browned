@@ -95,7 +95,7 @@ A refused configuration stops the application **before** it opens a database con
 
 1. **Database.** PostgreSQL 17, empty, reachable from the API host only. Confirm backups are configured before it holds anything you care about.
 2. **Secrets and volume.** Secrets in place, proof volume mounted and writable by the API process.
-3. **API.** Start with the `prod` profile and the settings in section 4. On the first start Flyway applies V1 to V19; confirm 19 successful rows in `flyway_schema_history`. Wait for `/actuator/health/readiness` to report `UP`. Read the start-up log for warnings: the cash-on-delivery-only warning is expected on staging; an ephemeral-key warning is not.
+3. **API.** Start with the `prod` profile and the settings in section 4. On the first start Flyway applies V1 to V23; confirm 23 successful rows in `flyway_schema_history`. Wait for `/actuator/health/readiness` to report `UP`. Read the start-up log for warnings: the cash-on-delivery-only warning is expected on staging; an ephemeral-key warning is not.
 4. **Proxy and web app.** Start the proxy with the static files and the `/api` route.
 5. **Provision the first admin,** only after the API is healthy and idle, with the one-off command described in the README ("Provisioning admins"): the same jar, `--spring.profiles.active=provision-admin`, passwords as secret files with mode `0400` or `0600`, removed after the run. Then provision the **second** admin with `ADMIN_PROVISION_MODE=additional`. Never type passwords inline, and do not run the command while the API is starting.
 6. **Configure the six shipped delivery zones by hand,** once per environment, with the approved values. The seeded zones are inactive and have no fee, and the catalogue loader cannot change them (it is create-only and reports them as `DRIFT`). The commands are in [the loader README, "Shipped delivery zones (configure by hand)"](../tools/catalogue-loader/README.md#shipped-delivery-zones-configure-by-hand). In order, for each zone:
@@ -140,7 +140,7 @@ The target is the database **and** the proof volume restored together; the point
 
 1. With staging holding test orders and at least one proof file, take a backup of the database and of the proof volume at the same time.
 2. Restore both into a **separate** scratch environment (a different database and volume; never over a running staging).
-3. Start the API against the restored copy with the `prod` profile and confirm it is healthy and migrated to V19.
+3. Start the API against the restored copy with the `prod` profile and confirm it is healthy and migrated to V23.
 4. Open a restored order that has a proof, and check the file is served.
 5. Record how long the restore took, and what the defined retention is (architecture: daily backups with a tested restore).
 
@@ -150,7 +150,7 @@ Backups that have never been restored do not count.
 
 - **Start-up refusal:** read the message; it names every setting to fix. No data was touched.
 - **Late refusals:** the SMS adapter checks the address scheme and sender id length after the migrations may have run; an unreachable database fails at connection. Fix the setting and restart.
-- **Roll back the application** to the previous release: V16, V17, V18 and V19 are additive and the previous code ignores their columns and index. The previous code does not move the V18 `version` columns, so its admin edits are unprotected. Sessions created by the older release get token version 0; where an account's version is above 0 those users sign in again (fail closed).
+- **Roll back the application** only after checking compatibility with the previous release: V16–V23 add schema objects or change token/session state. The previous code may ignore the added columns and tables, but V23 has already revoked every live ADMIN refresh token as `SECURITY_CHANGE`; rolling back the application does not restore those sessions. The previous code also does not move the V18 `version` columns, so its admin edits are unprotected. Follow the session invalidation and data-restore safeguards in [operations.md](operations.md); never restore a pre-cutover backup in a way that revives revoked sessions.
 - **Roll back the web app:** keep the previous build's files and switch the proxy back to them, `index.html` included. The F7–F9 changes are web-only (no API or database change), so they roll back on their own.
 - **Roll back data:** restore from backup (section 9). A migration is never edited after it has been applied anywhere.
 - **Do not** run `docker system prune`, delete volumes, or reuse a production key or database in staging.
@@ -169,7 +169,7 @@ Create `docs/qa/<date>-staging-verification.md` in the format of the earlier QA 
    - **Decided:** no admin configuration screen is required for initial launch.
    - **Still open:** the catalogue products and delivery slots. The catalogue loader can create them (create-only, dry run by default). No decision has been recorded on who runs it, or on whether the first launch needs anything beyond it.
 3. **Deployment artifacts.** Decide whether the next step is a Dockerfile and a staging compose draft in the repository, or keeping infrastructure outside it.
-4. **Admin MFA, alerting and a checkout load test** appear under "production hardening" in `docs/architecture.md` but not in the launch checklist. Decide whether they gate launch.
+4. **Admin MFA and audit alerting are already launch gates** in [launch-readiness.md](launch-readiness.md), section 2; complete and record their staging/operational evidence rather than treating them as undecided. The checkout load test remains listed under production hardening in `docs/architecture.md`; the owner must decide whether it is a launch gate.
 5. **Shared office IP.** If staff share one public IP, the login limit (10 per 5 minutes per IP) will apply to all of them together.
 6. **The per-request session query** should be re-checked with `EXPLAIN` on the staging database once it holds realistic volume (ADR-0032, amendment).
 
