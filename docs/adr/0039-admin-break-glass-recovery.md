@@ -229,7 +229,7 @@ The owner-approved policy decisions above are settled as the design direction. T
 5. The independent replay ledger's technology, trust boundary, durable claim semantics, integrity verification, access controls, operational availability and separate restore/reinitialization procedure. It MUST remain outside PostgreSQL and the application's database restore rollback domain.
 6. The staged recovery state machine, durable transition semantics, idempotent interruption handling, audit-destination failure protocol and independent reconciliation procedure.
 7. The trusted sources and verification method for the immutable deployment UUID, environment identifier and database identity tuple.
-8. The host-level lock/fencing implementation and how it prevents or detects concurrent provisioning, MFA rotation, keyring work and other recovery processes.
+8. The global maintenance-fence implementation and how it prevents or detects concurrent provisioning, MFA rotation, keyring work, recovery processes and deployment/maintenance automation across all hosts and control planes.
 9. Audit evidence location, retention period, integrity protection, access controls, local protected evidence handling during destination failure and incident-evidence export.
 10. Exact handling of disabled accounts, compromised approvers, partial execution, interrupted recovery and idempotent operational diagnostics.
 11. Keyring backup custody, integrity verification, restore procedure and the distinct complete-keyring-loss procedure.
