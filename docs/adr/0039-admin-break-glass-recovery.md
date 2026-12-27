@@ -1,6 +1,6 @@
 # ADR-0039: Independently authorized administrator break-glass recovery
 
-- Status: Proposed. The owner approved the Option B design direction, the ten initial policy decisions, and five additional security refinements recorded below on 2026-12-27. Formal ADR acceptance, security review of implementation details, implementation and staging rehearsal remain pending.
+- Status: Proposed. The owner approved the Option B design direction, the ten initial policy decisions, five additional security refinements, and seven further security refinements recorded below on 2026-12-27. Formal ADR acceptance, security review of implementation details, implementation and staging rehearsal remain pending.
 - Date: 2026-12-27
 - Related: ADR-0024 (trusted operator commands), ADR-0025 (session-family locking), ADR-0031 (account token version), ADR-0037 (administrator TOTP MFA), ADR-0038 (session ownership and revocation)
 - Scope: documentation and design decision only. This ADR does not authorize implementation, a production recovery, deployment or release.
@@ -59,6 +59,62 @@ The signed authorization MUST bind to an immutable deployment identity tuple com
 
 The offline command MUST execute under exclusive maintenance fencing. The API MUST be stopped and its stopped state verified; an exclusive host-level recovery lock MUST be acquired; and concurrent provisioning, MFA rotation, keyring operations and other recovery commands MUST be prevented or detected. The command MUST verify no competing recovery operation is active and hold the fence through a verified terminal state or a controlled handoff to independent reconciliation. Failure to acquire or maintain the fence MUST cause refusal or safe suspension without mutation.
 
+The owner also approved seven further policy refinements on 2026-12-27, addressing per-mutation recovery checkpoints, global maintenance fencing, replay-ledger/audit consistency, operation-specific keyring resource binding, approver/verifier eligibility, deployment anti-cloning, and ADR-0038 session ownership. These requirements are normative policy constraints; they do not prescribe particular infrastructure products or authorize implementation.
+
+#### Per-mutation execution journal and reconciliation
+
+Each recovery operation MUST maintain a durable execution journal, independently protected and correlated with the authorization ID and incident ID. The journal MUST identify the exact authorized operation and targets and record each individual mutation with a unique mutation identifier, expected pre-mutation state, verified post-mutation state, transaction outcome and evidence reference.
+
+Each mutation MUST be independently identifiable and MUST have defined idempotency and verification semantics. A committed mutation MUST NOT be repeated because an acknowledgement was lost or a process restarted. An uncommitted mutation MUST NOT be treated as completed. If the outcome cannot be established, the operation MUST enter RECONCILIATION_REQUIRED and MUST NOT continue with dependent mutations until its state is independently established.
+
+Reconciliation MUST use the already-consumed authorization and its execution journal; it MUST NOT attempt to consume or replay that authorization again. A materially different operation or target scope requires a new authorization. The journal and reconciliation evidence MUST be protected against alteration and retained independently of the primary application database.
+
+The operation state model MUST include RECONCILIATION_REQUIRED in addition to PREPARED, CLAIMED, EXECUTING and the verified terminal states COMPLETED or FAILED. RECONCILIATION_REQUIRED is non-terminal: it records that execution cannot safely continue until independent reconciliation establishes the durable outcome. A transition to COMPLETED MUST require verified evidence for every authorized mutation and required postcondition.
+
+#### Replay-ledger and audit consistency
+
+The replay ledger, application database, execution journal and independent audit destination are separate durability boundaries. The implementation design MUST define the authoritative evidence for each state transition, acknowledgement-loss handling and reconciliation across these boundaries.
+
+A failed replay claim MUST prevent mutation. If the replay claim succeeds but the initial protected audit write fails, no mutation may begin and the authorization remains consumed. If an audit acknowledgement is lost, the command MUST independently determine whether the evidence was durably recorded; it MUST NOT infer success or failure from the missing acknowledgement alone. If a mutation commits but its audit acknowledgement or destination becomes unavailable, the operation MUST suspend, preserve protected local evidence, and require independent reconciliation. No consumed authorization may become reusable as a consequence of any such failure or reconciliation.
+
+The replay ledger MUST remain authoritative for single-use authorization consumption. The execution journal MUST establish mutation-level progress. The independent audit destination MUST retain protected evidence of transitions and outcomes. No one of these records may be treated as a substitute for the others. If any required record is missing, inconsistent or of uncertain integrity, the operation MUST fail closed and require reconciliation; successful completion MUST NOT be reported without independently verified completion evidence.
+
+#### Global maintenance fencing
+
+A host-local lock alone is not sufficient to establish exclusive execution where another host or process can reach the same security state. The maintenance fence MUST cover every process and control plane capable of mutating the affected administrator, session, factor, keyring or recovery state, including API instances, provisioning and MFA operator commands, keyring operations, other recovery processes, and deployment or maintenance automation.
+
+The fence MUST be effective across all hosts and execution locations that can access the relevant mutation boundary. Every authorized mutation path MUST respect or be blocked by the fence. The mechanism MUST have independently verifiable ownership and operation identity, detect stale processes and lost-lock conditions, and prevent a stale or partitioned process from continuing mutations after losing the fence. Loss of fence ownership MUST cause safe suspension before any further mutation. The fence MUST remain effective through verified completion or controlled handoff to independent reconciliation.
+
+The implementation MUST demonstrate that a second host cannot bypass the fence merely because it can access the same database or key-management resources. The particular fencing technology remains an implementation choice subject to security review.
+
+#### Operation-specific keyring resource binding
+
+Authorizations MUST bind operation-specific resources, not merely a broad operation label and administrator target list:
+
+- ADMIN_FACTOR_RECOVERY MUST identify each exact administrator account and factor generation in scope.
+- MFA_KEYRING_RESTORE MUST identify the keyring resource, the exact approved backup identity and provenance, and the expected keyring version or equivalent independently verifiable identity.
+- MFA_KEYRING_REINITIALIZE MUST identify the existing keyring resource, the newly established keyring identity, the affected factor scope and the explicit consequences requiring factor retirement and fresh enrollment.
+
+A keyring restore MUST reject an unverified, substituted or ambiguously identified backup. A keyring reinitialization MUST NOT authorize arbitrary resource replacement or destruction of historical audit evidence. Authorization for one operation class MUST NOT imply permission for another.
+
+#### Approver and verifier eligibility
+
+A target administrator MUST NOT approve their own recovery. An administrator suspected of compromise MUST NOT approve an operation related to that incident. Approver eligibility and key trust/revocation status MUST be checked at authorization verification and again immediately before execution. If an approver's key is revoked, compromised or no longer trusted before execution, the authorization MUST be refused and fresh approvals obtained.
+
+The identity verifier MUST be independent of the execution operator and both approvers. The two approvers MUST be distinct from one another and from the target administrator. No individual may satisfy more than one of the target, verifier, approver or execution-operator roles for the same recovery. The verifier's identity and verification outcome MUST be recorded without retaining unnecessary sensitive evidence.
+
+#### Deployment identity anti-cloning
+
+The deployment UUID MUST be uniquely provisioned from a trusted deployment-identity authority and verified independently of values copied from the application database, configuration or a backup. The trust model MUST define uniqueness, provenance, integrity protection and the behavior of restored, cloned, rebuilt or migrated deployments.
+
+A restored or cloned deployment MUST NOT automatically inherit the authorization eligibility of its source deployment. Its deployment identity MUST be independently re-established under a controlled process, and any authorization bound to the source deployment MUST be refused on the clone. If uniqueness, provenance or the relationship between deployment and database identity cannot be established, recovery MUST fail closed. The particular identity authority and provisioning mechanism remain implementation choices subject to security review.
+
+#### ADR-0038 session ownership and revocation
+
+Recovery MUST preserve ADR-0038's session ownership and targeted-revocation guarantees. A sessionId is an identifier, not authority; a client-supplied session identifier MUST NOT authorize session lookup, mutation or revocation. Recovery MUST identify affected sessions and refresh-token families through trusted server-side account and family relationships.
+
+Account-wide security-generation advancement MUST invalidate the affected account's sessions and challenges, and refresh-token-family revocation MUST follow the trusted server-side relationships and ADR-0037/ADR-0038 locking, transaction and ownership requirements. Recovery MUST NOT broaden revocation to unrelated accounts or customer sessions. No pre-recovery session may become valid after retry, restore or reconciliation.
+
 The precise canonical serialization, envelope schema, key-generation and custody procedures, public-key distribution, rotation/revocation mechanics, and replay-store implementation remain subject to security review before implementation.
 
 ### 2. Recovery execution
@@ -116,6 +172,13 @@ The following operation classes MUST remain distinct:
 14. If authorization, signer independence, immutable deployment identity, key material, independent replay ledger, audit protocol or exclusive process fence cannot be verified, recovery fails closed.
 15. Recovery MUST preserve ADR-0037's account security-generation advancement, token-version, factor-generation, session-family revocation, MFA challenge invalidation and lock-order/transaction-safety guarantees.
 16. The recovery process MUST hold exclusive maintenance fencing through verified completion or controlled reconciliation; concurrent state mutation MUST NOT be allowed.
+17. Each mutation MUST have a durable, independently verifiable execution checkpoint; ambiguous outcomes require RECONCILIATION_REQUIRED and MUST NOT cause a committed mutation to be repeated.
+18. Replay consumption, execution journal and independent audit evidence are separate durability requirements; uncertainty or inconsistency in any required record MUST fail closed, and reconciliation MUST NOT make an authorization reusable.
+19. Maintenance fencing MUST cover every host and process capable of mutating the relevant security state; a host-local lock alone is insufficient where other mutation paths exist.
+20. Keyring authorizations MUST bind the exact keyring resource and, where applicable, backup provenance/version or new keyring identity and affected factor scope.
+21. A target administrator MUST NOT approve their own recovery; a suspected-compromised administrator MUST NOT approve a related recovery; the verifier MUST be independent of both approvers and the operator.
+22. Deployment identity MUST be uniquely provisioned and independently trusted; cloned or restored deployments MUST NOT inherit source authorization eligibility automatically.
+23. ADR-0038 sessionId values are identifiers, not authority; recovery MUST use trusted server-side account/family relationships and preserve targeted revocation and session ownership.
 
 ### 5. Audit evidence
 
@@ -165,6 +228,13 @@ The owner-approved policy decisions above are settled as the design direction. T
 10. Exact handling of disabled accounts, compromised approvers, partial execution, interrupted recovery and idempotent operational diagnostics.
 11. Keyring backup custody, integrity verification, restore procedure and the distinct complete-keyring-loss procedure.
 12. The precise authorization and verification ceremony for MFA_KEYRING_RESTORE and MFA_KEYRING_REINITIALIZE, including any additional security review required by their impact.
+13. The per-mutation execution-journal schema, transaction outcome proof, idempotency rules, RECONCILIATION_REQUIRED transition and independent reconciliation authority/procedure.
+14. The authoritative evidence and acknowledgement-loss protocol across the replay ledger, application database, execution journal and independent audit destination.
+15. The global maintenance-fence trust boundary across hosts and control planes, including stale-process detection, lease/ownership verification, partition behavior and fencing-token or equivalent enforcement.
+16. The operation-specific keyring resource identifiers, backup provenance verification, keyring versioning and reinitialization identity ceremony.
+17. The eligibility registry and live verification process for targets, identity verifiers, approvers and operators, including approver-key revocation/compromise handling.
+18. The trusted deployment-identity authority, uniqueness/provisioning process, restore/clone/rebuild behavior and anti-cloning verification.
+19. The exact server-side account-to-session/family discovery and revocation procedure that preserves ADR-0038 ownership semantics without trusting client-supplied session identifiers.
 
 ## Verification and release requirements
 
@@ -178,6 +248,13 @@ Before production launch, implementation and operational evidence MUST demonstra
 - Verification that the authorization claim precedes mutation and staged transitions remain durable and single-use across restart/interruption.
 - Audit-destination failure before execution prevents start; failure after start preserves protected local evidence, prevents false success and requires independent reconciliation.
 - Verification that the exclusive maintenance lock prevents or detects concurrent provisioning, MFA rotation, keyring operations and recovery commands.
+- Mutation-level interruption tests proving committed mutations are not repeated, uncommitted mutations are not marked complete, ambiguous outcomes enter RECONCILIATION_REQUIRED, and reconciliation does not reuse authorization.
+- Failure-injection tests across replay claim, database commit, execution-journal write, audit write and acknowledgement loss, proving no false completion and no authorization reuse.
+- Cross-host and cross-control-plane fencing tests, including stale process, lost lock, network partition and a second host attempting concurrent mutation.
+- Refusal when keyring resource identity, backup provenance/version or reinitialization target identity does not match the signed authorization.
+- Refusal when a target approves their own recovery, a suspected-compromised administrator approves a related incident, verifier/operator/approver roles overlap, or an approver key is revoked before execution.
+- Clone/restore/rebuild tests proving a deployment cannot inherit source authorization eligibility or accept an authorization bound to another deployment.
+- ADR-0038 tests proving client-supplied session IDs grant no authority, only server-identified affected families are revoked, and unrelated sessions/accounts remain unchanged.
 - Enforcement of the maximum 24-hour authorization lifetime.
 - Ed25519 verification using the reviewed implementation and canonical signed payload.
 - No session or credential issuance during recovery.
