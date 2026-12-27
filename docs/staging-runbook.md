@@ -128,11 +128,11 @@ Work through these in order and record the result of each (section 11). "Expect"
 | 8 | **Real devices:** sign-in, refresh after a reload, checkout, and the return from a payment page on iPhone Safari, Mac Safari and Android Chrome (QA-01, ADR-0023) | All work; record each browser and version |
 | 9 | Restart the API | Signed-in users stay signed in (the JWT key is stable) |
 | 10 | Place an order by cash on delivery; with a manual account, upload a proof just under 5 MB | The order is created; the proof is accepted, stored on the proof volume, and appears in the volume's backup |
-| 11 | An ADMIN moves an order to delivery; the **second** ADMIN approves a test refund requested by the first | The refund is recorded; the requester cannot approve their own |
+| 11 | **BLOCKED until Angular administrator sign-in (8C) is implemented and accepted:** an ADMIN moves an order to delivery; the **second** ADMIN approves a test refund requested by the first | After 8C is deployed with the matching backend, both administrators can sign in through the web app; the refund is recorded and the requester cannot approve their own. Until then record `BLOCKED`; do not substitute operator commands or treat CI as administrator acceptance. |
 | 12 | One real SMS to an agreed number (mode `ssl-wireless`). With mode `disabled`: place a cash order instead | Delivered, not rejected (error 4003 means the IP is not allowlisted). Notices end as SENT, FAILED or EXPIRED. In disabled mode no SMS is sent, the notice ends SKIPPED, the admin order shows "Not sent: SMS is disabled" and the dashboard counts it. |
 | 13 | Rate limit by real client IP: from two different networks, exceed the login limit from one | Only that client is limited, not the other (proves forwarded headers work) |
 | 14 | Disable an account with the operator command, then try to use its session | Its access tokens are refused from the next request (ADR-0028, ADR-0032) |
-| 15 | The §4 launch-day smoke test in [launch-readiness.md](launch-readiness.md) | Passes |
+| 15 | **BLOCKED until Angular administrator sign-in (8C) is implemented and accepted:** the §4 launch-day smoke test in [launch-readiness.md](launch-readiness.md) | After 8C is deployed with the matching backend, the complete smoke test, including administrator order/refund actions, passes. Until then record `BLOCKED`; customer-only checks do not satisfy this check. |
 
 ## 9. Backup and restore drill
 
@@ -159,7 +159,7 @@ Backups that have never been restored do not count.
 
 Create `docs/qa/<date>-staging-verification.md` in the format of the earlier QA reports: environment, commit SHA, one row per check in section 8 with PASS, FAIL or BLOCKED, the browser and device versions, and any finding. Screenshots stay out of Git unless they are redacted. Do not record tokens, passwords, keys or full phone numbers.
 
-**Staging is done when** checks 1 to 15 pass (or each failure has an owner and a decision), the backup was restored once, and the results are recorded.
+**Staging acceptance is complete only when** every mandatory check (including administrator sign-in, authorization, security, backup and restore checks) is `PASS`, the backup was restored once, and the results are recorded. A `FAIL` or `BLOCKED` mandatory check means staging acceptance is **incomplete**; assigning an owner or recording a decision documents the issue but does not turn it into a pass or authorize production. Only a check explicitly classified as non-mandatory may be deferred by an owner decision, and that deferral must not waive a separate launch blocker. In particular, checks 11 and 15 remain `BLOCKED` until Angular administrator sign-in (8C) is implemented, deployed with the matching backend and accepted.
 
 ## 12. Open decisions and gaps
 
