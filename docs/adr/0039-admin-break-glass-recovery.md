@@ -1,6 +1,6 @@
 # ADR-0039: Independently authorized administrator break-glass recovery
 
-- Status: Proposed. The owner approved the Option B design direction, the ten initial policy decisions, five additional security refinements, and seven further security refinements recorded below on 2026-12-27. Formal ADR acceptance, security review of implementation details, implementation and staging rehearsal remain pending.
+- Status: Proposed. On 2026-12-27, the owner approved the Option B design direction, ten initial policy decisions, five additional security refinements, seven further security refinements, and three focused clarifications on global fencing, recovery-state handling and keyring factor inventory. All approved design and policy decisions are reconciled below. Formal ADR acceptance, security review of implementation details, implementation and staging rehearsal remain pending.
 - Date: 2026-12-27
 - Related: ADR-0024 (trusted operator commands), ADR-0025 (session-family locking), ADR-0031 (account token version), ADR-0037 (administrator TOTP MFA), ADR-0038 (session ownership and revocation)
 - Scope: documentation and design decision only. This ADR does not authorize implementation, a production recovery, deployment or release.
