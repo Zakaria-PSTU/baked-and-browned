@@ -4,7 +4,7 @@ Procedures for running a deployment. Command syntax for the operator modes is in
 
 ## 1. Two administrators
 
-Two different people, each with their own account and authenticator. A refund's requester cannot approve it, and there is no recovery if the only administrator loses their factor.
+Two different people, each with their own account and authenticator. A refund's requester cannot approve it. If the only administrator loses their factor, no executable or rehearsed recovery procedure is currently available; all-admin recovery remains governed by the Proposed ADR-0039 policy direction and is a production launch blocker.
 
 1. Put the keyring in place (section 3). Administrator sign-in works on Linux only.
 2. Start the API once so the migrations run, and check readiness.
