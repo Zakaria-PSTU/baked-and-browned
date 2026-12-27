@@ -42,4 +42,4 @@ Format: Context / Decision / Consequences. An accepted ADR is never edited to ch
 | [0036](0036-cod-order-safeguards.md) | Cash-on-delivery limits and staff confirmation | Proposed | 2026-12-07 |
 | [0037](0037-mandatory-admin-totp-mfa.md) | Mandatory administrator TOTP MFA (8A, 8B.1 and the backend enforcement of 8B.2 are implemented; the web app, operator TOTP and recovery are not) | Proposed | 2026-12-08 |
 | [0038](0038-per-session-refresh-cookies.md) | One refresh cookie per session, explicit session ownership and targeted revocation | Proposed | 2026-12-12 |
-| [0039](0039-admin-break-glass-recovery.md) | Independently authorized administrator break-glass recovery | Proposed (design direction approved; policy and implementation pending) | 2026-12-27 |
+| [0039](0039-admin-break-glass-recovery.md) | Independently authorized administrator break-glass recovery | Proposed (design direction and policy approved; formal acceptance, implementation and rehearsal pending) | 2026-12-27 |
