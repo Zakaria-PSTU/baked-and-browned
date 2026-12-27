@@ -58,3 +58,11 @@ Online bakery ordering platform for Dhaka, Bangladesh.
 3. Implement one vertical slice.
 4. Run tests and static checks.
 5. Report changes and remaining risks.
+
+## Current Development State and Session Handoff
+- Before making any change, read `docs/SESSION-HANDOFF.md`. It lists the current branch, open findings, approved and pending decisions, next steps, and the actions that need explicit approval.
+- Re-verify its facts first (`git status`, `git branch -vv`, `gh pr list`). Treat anything it marks as unverified as unverified.
+- Do not merge, push, deploy, mark ADRs Accepted, or start the next task without the user's explicit approval.
+
+- `docs/PROJECT-FREEZE-2026-12-22.md` is the freeze and resume record. Read its original freeze rules and subsequent dated amendments before proposing work.
+- A later dated handoff or amendment may update the current status, but does not grant permission to perform actions prohibited by the approval rules above.
