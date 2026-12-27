@@ -24,8 +24,8 @@ Passwords go in as secret files with mode `0400` or `0600`, never as arguments.
 | One admin lost their phone | The other admin runs `mfa-reset` with `MFA_RESET_KIND=lost-device`, after identifying the person out of band. Then enroll again. |
 | Password or secret may be compromised | `mfa-reset` with `MFA_RESET_KIND=suspected-compromise` (disables the account). Once the owner approves the return: `mfa-recover-compromised` with a new password, then enroll. |
 | Ten wrong codes | The account's code checks pause for 15 minutes. A reset does not clear the pause. |
-| **Every admin lost their factor** | **No procedure exists.** ADR-0037 requires an owner-approved break-glass ceremony before launch: **launch blocker.** Do not improvise one with SQL. |
-| Keyring lost | Restore it from its own backup. Without it no stored factor can be read and production refuses to start. |
+| **Every admin lost their factor** | **No executable or rehearsed procedure exists.** ADR-0039 records the owner-approved design and policy: two independent approvers, an independent verifier, a separate operator, scoped signed authorization, independent replay/audit evidence, global maintenance fencing and staged reconciliation. ADR-0039 remains Proposed; tested recovery is a **launch blocker**. Do not improvise one with SQL. |
+| Keyring lost | Do not treat this as an ordinary file restore. Follow the separately authorized ADR-0039 `MFA_KEYRING_RESTORE` procedure, including exact keyring identity/version, approved backup provenance and integrity, and a trusted factor inventory. If the keyring must be reinitialized rather than restored, use the distinct `MFA_KEYRING_REINITIALIZE` operation and its complete affected-factor scope. Without usable key material no stored factor can be read and production refuses to start. |
 
 ## 3. Keyring
 
@@ -33,7 +33,8 @@ Format and file rules: README, "Administrator TOTP enrollment" (Linux, owned by 
 
 - Create it on the server from `openssl rand -base64 32`. Never copy it into the repository, an image or a ticket.
 - **Back it up separately from the database**, in the secret store or offline, readable by two named people. A database backup plus this file exposes every TOTP secret.
-- After any change, check the backup by restoring it beside a restored database (section 5) and signing in an admin.
+- A production recovery from this backup is not authorized by possession of the file alone. The proposed ADR-0039 `MFA_KEYRING_RESTORE` operation requires separate scoped authorization, verified backup provenance and keyring identity/version, and comparison against the trusted factor inventory. A complete loss requiring a new keyring is the distinct `MFA_KEYRING_REINITIALIZE` operation, not a restore; it requires the complete affected-factor inventory and authorized retirement/re-enrollment.
+- After any change, check the backup by restoring it beside a restored database (section 5) and signing in an admin. This operational drill does not replace ADR-0039 authorization or its independent replay, audit and fencing requirements.
 
 ### Key rotation
 
