@@ -1,10 +1,10 @@
-﻿# Baked & Browned — Project Freeze & Resume Record
+# Baked & Browned — Project Freeze & Resume Record
 
-**Record date:** 2026-12-22  
-**Project:** Baked & Browned  
-**Repository:** `Zakaria-PSTU/baked-and-browned`  
-**Status:** PAUSED — engineering freeze  
-**Production status:** HOLD — not approved for production deployment
+- **Record date:** 2026-12-22  
+- **Project:** Baked & Browned  
+- **Repository:** `Zakaria-PSTU/baked-and-browned`  
+- **Status:** PAUSED — engineering freeze  
+- **Production status:** HOLD — not approved for production deployment
 
 ## 1. Purpose of this freeze
 
@@ -180,7 +180,7 @@ No such decision is implied by this freeze record.
 **Amendment date:** 2026-12-27  
 **Original freeze record:** 2026-12-22  
 **Project status:** PAUSED for engineering; limited documentation work authorized  
-**Production status:** HOLD — unchanged
+- **Production status:** HOLD — unchanged
 
 ## A1. Owner authorization
 
@@ -238,4 +238,3 @@ Do not stage, commit, push, merge, or deploy the documentation changes without s
 **Amendment decision:** Limited documentation reconciliation authorized.  
 **Engineering freeze:** Remains in force.  
 **Production decision:** HOLD.
-

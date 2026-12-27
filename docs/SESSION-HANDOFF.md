@@ -1,9 +1,9 @@
 
 # Baked & Browned — Current Session Handoff
 
-**Status date:** 2026-12-27  
-**Project status:** RESUMED FOR DOCUMENTATION RECONCILIATION ONLY  
-**Production status:** HOLD — not approved for production deployment  
+- **Status date:** 2026-12-27  
+- **Project status:** RESUMED FOR DOCUMENTATION RECONCILIATION ONLY  
+- **Production status:** HOLD — not approved for production deployment  
 **Repository:** `Zakaria-PSTU/baked-and-browned`
 
 ## 1. Scope of this resumption
@@ -1199,8 +1199,8 @@ No engineering task is outstanding: the next real progress is on the launch item
 
 ## 0c. Update 2026-11-20: step 4a (QA report)
 - Step 4 approved as three PRs: 4a QA report, 4b QA-02 banner fix, 4c QA-03 message + N-06 reconciliation page (N-05 refund screen is a separate follow-up). Each phase starts only after the previous one is approved and merged.
-- 4a: branch `docs/qa-report` (`ba134e3` cherry-pick of `be09275` with QA phone numbers blacked out in 9 screenshots; `bd2a13b` dated status note). **PR #24 squash-merged into `main` as `369e3ab`; main CI green.** 
-- 4b (approved): branch `bugfix/qa-02-admin-order-banner` from `main` `369e3ab`, commit `6189236`, **PR #25 squash-merged into `main` as `5af9bec`; main CI green.** 
+- 4a: branch `docs/qa-report` (`ba134e3` cherry-pick of `be09275` with QA phone numbers blacked out in 9 screenshots; `bd2a13b` dated status note). **PR #24 squash-merged into `main` as `369e3ab`; main CI green.**
+- 4b (approved): branch `bugfix/qa-02-admin-order-banner` from `main` `369e3ab`, commit `6189236`, **PR #25 squash-merged into `main` as `5af9bec`; main CI green.**
 - 4c (approved): branch `feature/qa-03-reconciliation` from `main` `5af9bec`. **User decision mid-phase:** NO_ACTION leaves an EXPIRED, paid, unrefunded order indistinguishable from "under review", so an additive API field was approved: `OrderPaymentSummary.underReview` (contract v1.6.0; true while an OPEN reconciliation case exists for the order). Customer message shows only when EXPIRED + payment SUCCEEDED + underReview + no refundStatus. Admin page `/admin/reconciliation` (requireAdmin) with case card (REINSTATE / REQUEST_REFUND / NO_ACTION, note 3–500, confirm step, 409 SLOT_UNAVAILABLE/INSUFFICIENT_STOCK → "Nothing was changed. You can request a refund instead.", CASE_ALREADY_RESOLVED → list refresh); dashboard tile links to it. N-05 refund screen still not built (follow-up). Commit `a46d3dd`, **PR #26 squash-merged into `main` as `0a13743`; main CI green. Step 4 complete.** Open next: N-05 refund screen, SMS provider (NEW-2, launch blocker), ADR acceptance (0023–0026), disabled-account gap, real Safari/Android, same-origin hosting check. Backend 548/0, frontend 163/163, lint/format/api:check/build OK, spec PASS. Admin order page re-reads the order before showing the success message; on a failed re-read: message + "may be out of date" notice, actions paused, Reload button (`stale` is a `linkedSignal` on `orderId`). New `admin-order-page.spec.ts` (5 tests). Frontend 149/149, lint, format, api:check, build OK.
 - The local branch `qa/full-application-verification` still has the **unredacted** screenshots. It has never been pushed; never push it.
 - Approved customer message for 4c (show only while accurate: EXPIRED order, payment received, case not resolved, no refund note taking precedence):
