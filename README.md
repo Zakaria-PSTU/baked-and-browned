@@ -254,9 +254,7 @@ to the person by a separate trusted channel. Until they run `mfa-enroll-begin` a
 sign in with a valid code, they can obtain no session and authorize no command (their sign-in answers
 `MFA_ENROLLMENT_REQUIRED`). Delete the replacement-password file afterwards. It does not clear a pause.
 
-**There is no break-glass** for the loss of every administrator or of the keyring (that is deliberate and
-needs an owner decision); keep the keyring backed up apart from the database and at least two administrators
-enrolled.
+**No executable or rehearsed break-glass procedure is currently available** for the loss of every administrator factor or for keyring recovery. The owner-approved recovery design and policy direction is recorded in Proposed ADR-0039; formal ADR acceptance, implementation and staging rehearsal remain pending. All-admin recovery and keyring recovery remain production launch blockers until their separately scoped procedures are implemented and successfully rehearsed. Keep the keyring backed up apart from the database and at least two administrators enrolled.
 
 ### Administrator TOTP enrollment
 
