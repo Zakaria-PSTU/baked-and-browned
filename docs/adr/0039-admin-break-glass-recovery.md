@@ -11,7 +11,7 @@ The words MUST, MUST NOT and SHOULD are normative.
 
 ADR-0037 requires password plus TOTP for administrator authentication and privileged operator actions. It provides a second-enrolled-administrator path for an individual administrator's lost factor and a separate containment/recovery path when compromise is suspected. It deliberately provides no web recovery route and no password-only bypass.
 
-If every enabled administrator loses access to their TOTP factor, the normal authorization path is unavailable. The service must fail closed rather than inventing an authenticated administrator or weakening MFA. The current operational documentation identifies an owner-approved all-administrator recovery ceremony as a production launch blocker, but does not yet define a sufficiently precise, independently authorized procedure.
+If every enabled administrator loses access to their TOTP factor, the normal authorization path is unavailable. The service must fail closed rather than inventing an authenticated administrator or weakening MFA. The owner has approved the ADR-0039 all-administrator recovery design direction and policy constraints, but ADR-0039 remains Proposed. No executable or rehearsed recovery procedure exists; formal ADR acceptance, implementation and staging rehearsal remain prerequisites, and tested recovery remains a production launch blocker.
 
 The MFA keyring is separate cryptographic infrastructure. Loss of administrator factors while the keyring remains usable is not the same incident as loss or corruption of the keyring. A recoverable keyring backup and a complete loss of keyring material require different procedures.
 
