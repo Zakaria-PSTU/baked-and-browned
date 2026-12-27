@@ -122,6 +122,8 @@ openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out jwt-private.pe
 - The SPA must send at most one refresh at a time. Two parallel refreshes with the same token count as reuse and end the session.
 - Per-IP limits on login, register and refresh. Behind the reverse proxy, client IPs come from `X-Forwarded-For` set by a trusted internal proxy (`server.forward-headers-strategy: native`).
 
+Deployment and operations: [docs/deployment.md](docs/deployment.md), [docs/operations.md](docs/operations.md).
+
 ### Provisioning admins
 
 Public registration only ever creates customers. ADMINs are created by a one-off command
@@ -145,7 +147,7 @@ ADMIN_FULL_NAME='Store Admin' ADMIN_PHONE='+8801XXXXXXXXX' ADMIN_EMAIL='admin@ex
 ```
 
 **Privileged commands need the authorizer's password and a fresh one-time code** (ADR-0037, D7, from
-checkpoint 8B.3). `additional`, `disable`, `enable` and `mfa-reset` run only when an **enabled ADMIN with an
+checkpoint 8B.3). `additional`, `disable`, `enable`, `mfa-reset`, `mfa-recover-compromised` and `mfa-rewrap` run only when an **enabled ADMIN with an
 active TOTP factor** supplies its password **and** the current six-digit code of its authenticator. The code is
 read from a protected file named in `PROVISIONER_TOTP_CODE_FILE`, and from nowhere else: not an argument, not
 `-D`, not `spring.application.json`, not a config file, not the process environment (`PROVISIONER_TOTP_CODE` is
@@ -252,9 +254,7 @@ to the person by a separate trusted channel. Until they run `mfa-enroll-begin` a
 sign in with a valid code, they can obtain no session and authorize no command (their sign-in answers
 `MFA_ENROLLMENT_REQUIRED`). Delete the replacement-password file afterwards. It does not clear a pause.
 
-**There is no break-glass** for the loss of every administrator or of the keyring (that is deliberate and
-needs an owner decision); keep the keyring backed up apart from the database and at least two administrators
-enrolled.
+**No executable or rehearsed break-glass procedure is currently available** for the loss of every administrator factor or for keyring recovery. The owner-approved recovery design and policy direction is recorded in Proposed ADR-0039; formal ADR acceptance, implementation and staging rehearsal remain pending. All-admin recovery and keyring recovery remain production launch blockers until their separately scoped procedures are implemented and successfully rehearsed. Keep the keyring backed up apart from the database and at least two administrators enrolled.
 
 ### Administrator TOTP enrollment
 
@@ -297,7 +297,8 @@ mounts that present the file as a symbolic link (Kubernetes secret volumes) or o
 refused too.
 
 Keep every older `key.<id>` line while stored factors use it. Back the keyring up separately from the
-database: without it, factors cannot be read. There is no default key, and no rotation command yet.
+database: without it, factors cannot be read. There is no default key. To change keys, add a new active key and
+run `ADMIN_PROVISION_MODE=mfa-rewrap` ([docs/operations.md](docs/operations.md), "Key rotation").
 
 Begin, then confirm within 10 minutes with the code the authenticator shows:
 

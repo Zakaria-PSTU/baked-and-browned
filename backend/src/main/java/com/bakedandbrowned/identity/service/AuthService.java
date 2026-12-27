@@ -307,17 +307,9 @@ public class AuthService {
 	}
 
 	/**
-	 * Rotates {@code presentedToken}. Does not roll back on its own 401s: a detected reuse must
-	 * stay revoked.
-	 */
-	@Transactional(noRollbackFor = ApiException.class)
-	public AuthSession refresh(@Nullable String presentedToken) {
-		return rotate(null, presentedToken);
-	}
-
-	/**
-	 * {@link #refresh(String)} for the session the caller named (ADR-0038): a token of any other family
-	 * is refused before anything is locked, spent or revoked. No named session is refused too.
+	 * Rotates {@code presentedToken} for the session the caller named (ADR-0038): a token of any other
+	 * family is refused before anything is locked, spent or revoked. No named session is refused too.
+	 * Does not roll back on its own 401s: a detected reuse must stay revoked.
 	 * @throws SessionEndedException if the presented token's own session is confirmed unusable
 	 */
 	@Transactional(noRollbackFor = ApiException.class)
@@ -328,14 +320,14 @@ public class AuthService {
 		return rotate(sessionId, presentedToken);
 	}
 
-	private AuthSession rotate(@Nullable UUID expectedSession, @Nullable String presentedToken) {
+	private AuthSession rotate(UUID expectedSession, @Nullable String presentedToken) {
 		if (presentedToken == null || presentedToken.isEmpty()) {
 			throw invalidRefreshToken();
 		}
 		String hash = OpaqueTokens.sha256Hex(presentedToken);
 		SessionKeys keys = refreshTokens.findSessionKeysByTokenHash(hash)
 			.orElseThrow(AuthService::invalidRefreshToken);
-		if (expectedSession != null && !expectedSession.equals(keys.familyId())) {
+		if (!expectedSession.equals(keys.familyId())) {
 			throw invalidRefreshToken();
 		}
 		lockSession(keys);
@@ -395,15 +387,9 @@ public class AuthService {
 		return new Assurance(verifiedAt, generation);
 	}
 
-	/** Revokes the presented token's family. Unknown or already revoked tokens are ignored. */
-	@Transactional
-	public void logout(@Nullable String presentedToken) {
-		revoke(null, presentedToken);
-	}
-
 	/**
 	 * Revokes the family of a stored credential, current, spent, expired or already revoked, in one
-	 * transaction of its own (logout and the sign-in sweep, ADR-0038).
+	 * transaction of its own (logout and the sign-in sweep, ADR-0038). Unknown credentials are ignored.
 	 * @param expectedSession the session the credential must belong to, or {@code null} only for the
 	 * legacy cookie, which names none
 	 * @return the revoked session, or empty if the credential authorizes nothing

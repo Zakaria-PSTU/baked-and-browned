@@ -24,6 +24,13 @@ export function problemOf(error: unknown): Problem | null {
 }
 
 /**
+ * HTTP 431: the browser holds so much data for this site that the request is refused. Only the person
+ * can clear it; the app cannot read the HttpOnly cookies and never clears browser data itself.
+ */
+export const TOO_MUCH_SITE_DATA =
+  "Your browser is holding too much data for this site, so the request was refused. Clear this site's cookies and site data, then try again.";
+
+/**
  * A message safe to show the user. Server `detail` texts are written for customers and contain no
  * internal data; Angular renders them as text, never HTML.
  */
@@ -33,6 +40,9 @@ export function userMessage(
 ): string {
   if (error instanceof HttpErrorResponse && error.status === 0) {
     return 'Cannot reach Baked & Browned right now. Check your connection and try again.';
+  }
+  if (error instanceof HttpErrorResponse && error.status === 431) {
+    return TOO_MUCH_SITE_DATA;
   }
   const problem = problemOf(error);
   if (problem?.code === 'RATE_LIMITED') {

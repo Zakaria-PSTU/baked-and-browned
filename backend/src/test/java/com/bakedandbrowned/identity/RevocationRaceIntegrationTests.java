@@ -78,9 +78,9 @@ class RevocationRaceIntegrationTests extends IdentityIntegrationTest {
 		Session session = login(register(phone(), null), PASSWORD);
 		delayInsertsOfRefreshTokens();
 
-		List<Future<String>> outcomes = race(() -> auth.refresh(session.refreshToken()).refreshToken(),
+		List<Future<String>> outcomes = race(() -> refreshOwnSession(session.refreshToken()).refreshToken(),
 				() -> {
-					auth.logout(session.refreshToken());
+					auth.revokeSession(null, session.refreshToken());
 					return "LOGGED_OUT";
 				});
 
@@ -89,7 +89,7 @@ class RevocationRaceIntegrationTests extends IdentityIntegrationTest {
 		dropDelays();
 		report("logout vs refresh", successor);
 		int live = liveTokens();
-		String usable = attempt(() -> auth.refresh(successor));
+		String usable = attempt(() -> refreshOwnSession(successor));
 		System.out.println("[race] logout vs refresh -> refreshing with the surviving successor: " + usable);
 		assertThat(live).as("live refresh tokens after the logout completed").isZero();
 		assertThat(usable).as("refreshing with the racing successor").isEqualTo("401");
@@ -99,12 +99,12 @@ class RevocationRaceIntegrationTests extends IdentityIntegrationTest {
 	void reuseDetectionRacingARefreshLeavesNoUsableToken() throws Exception {
 		Session session = login(register(phone(), null), PASSWORD);
 		String spent = session.refreshToken();
-		String current = auth.refresh(spent).refreshToken();
+		String current = refreshOwnSession(spent).refreshToken();
 		delayInsertsOfRefreshTokens();
 
 		// One holder refreshes the current token while the spent one is replayed.
-		List<Future<String>> outcomes = race(() -> auth.refresh(current).refreshToken(),
-				() -> attempt(() -> auth.refresh(spent)));
+		List<Future<String>> outcomes = race(() -> refreshOwnSession(current).refreshToken(),
+				() -> attempt(() -> refreshOwnSession(spent)));
 
 		String successor = outcomes.get(0).get(30, TimeUnit.SECONDS);
 		assertThat(outcomes.get(1).get(30, TimeUnit.SECONDS)).isEqualTo("401");
@@ -115,7 +115,7 @@ class RevocationRaceIntegrationTests extends IdentityIntegrationTest {
 			.as("reuse was detected")
 			.isPositive();
 		int live = liveTokens();
-		String usable = attempt(() -> auth.refresh(successor));
+		String usable = attempt(() -> refreshOwnSession(successor));
 		System.out.println("[race] reuse detection vs refresh -> refreshing with the surviving successor: " + usable);
 		assertThat(live).as("live refresh tokens after reuse detection completed").isZero();
 		assertThat(usable).as("refreshing with the racing successor").isEqualTo("401");
@@ -127,7 +127,7 @@ class RevocationRaceIntegrationTests extends IdentityIntegrationTest {
 		Session session = login(phone, PASSWORD);
 		delayInsertsOfRefreshTokens();
 
-		List<Future<String>> outcomes = race(() -> auth.refresh(session.refreshToken()).refreshToken(), () -> {
+		List<Future<String>> outcomes = race(() -> refreshOwnSession(session.refreshToken()).refreshToken(), () -> {
 			jdbc.update("UPDATE users SET enabled = false WHERE phone = ?", phone);
 			return "DISABLED";
 		});
@@ -138,7 +138,7 @@ class RevocationRaceIntegrationTests extends IdentityIntegrationTest {
 		// Disabling is lazy (there is no disable API; the next refresh revokes the family). The
 		// racing refresh succeeded after the disable committed: record it, then check the successor.
 		report("disable vs refresh", successor);
-		assertThat(attempt(() -> auth.refresh(successor))).as("refreshing after the disable").isEqualTo("401");
+		assertThat(attempt(() -> refreshOwnSession(successor))).as("refreshing after the disable").isEqualTo("401");
 		assertThat(liveTokens()).as("live refresh tokens once the next refresh has run").isZero();
 	}
 
@@ -151,7 +151,7 @@ class RevocationRaceIntegrationTests extends IdentityIntegrationTest {
 		delayInsertsOfRefreshTokens();
 
 		List<Future<String>> outcomes = race(() -> {
-			var rotated = auth.refresh(session.refreshToken());
+			var rotated = refreshOwnSession(session.refreshToken());
 			return rotated.refreshToken() + " " + rotated.response().accessToken();
 		}, () -> {
 			provisioning.disableAccount(op("+8801711000301", admin), phone, "Phone reported stolen");
@@ -166,8 +166,8 @@ class RevocationRaceIntegrationTests extends IdentityIntegrationTest {
 		assertThat(liveTokens()).as("live refresh tokens right after the disable, before any refresh").isZero();
 
 		provisioning.enableAccount(op("+8801711000301", admin), phone, "Phone recovered");
-		assertThat(attempt(() -> auth.refresh(successor))).as("the racing successor after re-enabling").isEqualTo("401");
-		assertThat(attempt(() -> auth.refresh(session.refreshToken()))).isEqualTo("401");
+		assertThat(attempt(() -> refreshOwnSession(successor))).as("the racing successor after re-enabling").isEqualTo("401");
+		assertThat(attempt(() -> refreshOwnSession(session.refreshToken()))).isEqualTo("401");
 		// ADR-0031: neither access token, the original nor the racing one, is accepted again.
 		assertThat(ordersStatus(racing[1])).as("the racing access token after re-enabling").isEqualTo(401);
 		assertThat(ordersStatus(session.accessToken())).as("the original access token after re-enabling")
@@ -198,7 +198,7 @@ class RevocationRaceIntegrationTests extends IdentityIntegrationTest {
 
 		provisioning.enableAccount(op("+8801711000302", admin), phone, "Phone recovered");
 		assertThat(ordersStatus(racing[1])).as("the racing access token after re-enabling").isEqualTo(401);
-		assertThat(attempt(() -> auth.refresh(racing[0]))).as("the racing session after re-enabling").isEqualTo("401");
+		assertThat(attempt(() -> refreshOwnSession(racing[0]))).as("the racing session after re-enabling").isEqualTo("401");
 		assertThat(liveTokens()).as("live refresh tokens once the racing session was presented").isZero();
 		// A sign-in after the re-enable works.
 		assertThat(ordersStatus(((AuthSession) auth.login(new com.bakedandbrowned.identity.dto.LoginRequest(phone, PASSWORD)))
@@ -219,8 +219,8 @@ class RevocationRaceIntegrationTests extends IdentityIntegrationTest {
 	void twoConcurrentReuseDetectionsBothEndInA401() throws Exception {
 		Session session = login(register(phone(), null), PASSWORD);
 		String first = session.refreshToken();
-		String second = auth.refresh(first).refreshToken();
-		auth.refresh(second);
+		String second = refreshOwnSession(first).refreshToken();
+		refreshOwnSession(second);
 		// Hold each family-revocation row update, so both replays lock their own token first.
 		jdbc.execute("""
 				CREATE FUNCTION qa_race_delay() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -230,8 +230,8 @@ class RevocationRaceIntegrationTests extends IdentityIntegrationTest {
 				WHEN (OLD.revoked_at IS NULL AND NEW.revoke_reason = 'REUSE_DETECTED')
 				EXECUTE FUNCTION qa_race_delay()""");
 
-		List<Future<String>> outcomes = race(() -> attempt(() -> auth.refresh(first)),
-				() -> attempt(() -> auth.refresh(second)));
+		List<Future<String>> outcomes = race(() -> attempt(() -> refreshOwnSession(first)),
+				() -> attempt(() -> refreshOwnSession(second)));
 
 		List<String> results = List.of(outcomes.get(0).get(30, TimeUnit.SECONDS),
 				outcomes.get(1).get(30, TimeUnit.SECONDS));
@@ -251,15 +251,15 @@ class RevocationRaceIntegrationTests extends IdentityIntegrationTest {
 		for (int round = 0; round < ROUNDS; round++) {
 			Session session = login(register(phone(), null), PASSWORD);
 			String spent = session.refreshToken();
-			String current = auth.refresh(spent).refreshToken();
+			String current = refreshOwnSession(spent).refreshToken();
 			boolean viaLogout = round % 2 == 0;
 
-			List<String> results = together(() -> attempt(() -> auth.refresh(current)), () -> viaLogout
+			List<String> results = together(() -> attempt(() -> refreshOwnSession(current)), () -> viaLogout
 					? attempt(() -> {
-						auth.logout(current);
+						auth.revokeSession(null, current);
 						return null;
 					})
-					: attempt(() -> auth.refresh(spent)));
+					: attempt(() -> refreshOwnSession(spent)));
 
 			assertThat(results).as("round %d (%s)", round, viaLogout ? "logout" : "reuse").allMatch(
 					r -> r.equals("OK") || r.equals("401"));

@@ -25,6 +25,7 @@ import org.springframework.stereotype.Component;
 
 import com.bakedandbrowned.common.value.PhoneNumber;
 import com.bakedandbrowned.identity.mfa.AdminTotpEnrollment;
+import com.bakedandbrowned.identity.mfa.AdminTotpKeyRewrap;
 import com.bakedandbrowned.identity.mfa.MfaHost;
 import com.bakedandbrowned.identity.mfa.OneTimeCodeFile;
 import com.bakedandbrowned.identity.mfa.PrivateSecretFile;
@@ -50,6 +51,9 @@ import com.bakedandbrowned.identity.service.PrivilegedOperator;
  * {@code lost-device} or {@code suspected-compromise}, {@code ACCOUNT_CHANGE_REASON} says why and
  * {@code TARGET_IDENTITY_VERIFICATION} states how the target was identified out of band, which the
  * application records and cannot check. The target must then enroll afresh.</li>
+ * <li>{@code ADMIN_PROVISION_MODE=mfa-rewrap} (ADR-0037, D8): after the keyring has gained a new active
+ * key, moves every stored factor to it, with {@code ACCOUNT_CHANGE_REASON}, authorized by the
+ * provisioner. Old keys must still be in the keyring. Run it with the API stopped.</li>
  * <li>{@code ADMIN_PROVISION_MODE=mfa-enroll-begin}, {@code mfa-enroll-confirm} or
  * {@code mfa-enroll-cancel} (ADR-0037): the ADMIN named by {@code ACCOUNT_IDENTIFIER}, with their
  * {@code ACCOUNT_PASSWORD}. Begin writes the new secret to {@code MFA_SECRET_OUTPUT_FILE}; confirm
@@ -83,7 +87,8 @@ class AdminProvisioningRunner implements ApplicationRunner {
 	static final String PROVISIONER_TOTP_CODE = "PROVISIONER_TOTP_CODE";
 
 	/** The modes that need the MFA host: every one but the bootstrap. */
-	static final Set<String> PRIVILEGED_MODES = Set.of("additional", "disable", "enable", "mfa-reset", "mfa-recover-compromised");
+	static final Set<String> PRIVILEGED_MODES = Set.of("additional", "disable", "enable", "mfa-reset",
+			"mfa-recover-compromised", "mfa-rewrap");
 
 	/** Spring Boot's attached view over all property sources (ConfigurationPropertySources). */
 	private static final String ATTACHED_VIEW = "configurationProperties";
@@ -172,6 +177,12 @@ class AdminProvisioningRunner implements ApplicationRunner {
 						+ "It can sign in or authorize nothing until it enrolls (mfa-enroll-begin) and confirms",
 						recovered.accountId(), recovered.sessionsRevoked());
 			}
+			case "mfa-rewrap" -> {
+				String reason = required("ACCOUNT_CHANGE_REASON");
+				AdminTotpKeyRewrap.Summary summary = provisioning.rotateFactorKeys(provisioner(), reason);
+				log.info("Key rotation finished: {} factors moved to the active key, {} already on it. Keep the old keys "
+						+ "as long as any backup that needs them", summary.rewrapped(), summary.alreadyCurrent());
+			}
 			case "mfa-enroll-begin" -> {
 				AdminTotpEnrollment.Started started = enrollment.begin(required("ACCOUNT_IDENTIFIER"),
 						secret("ACCOUNT_PASSWORD"), new PrivateSecretFile(path("MFA_SECRET_OUTPUT_FILE")));
@@ -188,8 +199,8 @@ class AdminProvisioningRunner implements ApplicationRunner {
 				log.info("Cancelled the pending TOTP enrollment of account {}", id);
 			}
 			default -> throw new IllegalStateException("ADMIN_PROVISION_MODE must be 'first', 'additional', 'disable', "
-					+ "'enable', 'mfa-reset', 'mfa-recover-compromised', 'mfa-enroll-begin', 'mfa-enroll-confirm' or "
-					+ "'mfa-enroll-cancel'");
+					+ "'enable', 'mfa-reset', 'mfa-recover-compromised', 'mfa-rewrap', 'mfa-enroll-begin', "
+					+ "'mfa-enroll-confirm' or 'mfa-enroll-cancel'");
 		}
 	}
 

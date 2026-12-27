@@ -22,6 +22,8 @@ import { webLocksAvailable, withCrossTabLock } from './cross-tab-lock';
  *   restore and refresh, whatever it holds; only a server confirmation removes it. No expiry.
  *   `confirmed: true` in it records a confirmation whose clean-up is still owed, so it is not sent
  *   again.
+ * - `bb.auth.logout-seen.<sessionId>`: the person dismissed the notice that this sign-out is
+ *   unconfirmed. It only quiets that notice; the intention above is unaffected.
  *
  * A read that fails is never taken to mean "nothing there": every such case fails closed.
  *
@@ -36,6 +38,7 @@ export const GENERATION_KEY = 'bb.auth.logout-generation';
 export const OWNER_LOCK = 'bb-auth-owner';
 export const LOGOUT_KEY_PREFIX = 'bb.auth.logout.';
 export const PROBE_KEY_PREFIX = 'bb.auth.storage-probe.';
+export const NOTICE_SEEN_KEY_PREFIX = 'bb.auth.logout-seen.';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -448,6 +451,19 @@ export class SessionOwnerStore {
     }
   }
 
+  /** Quiets the notice about this unconfirmed sign-out. Unsaved, the notice simply returns. */
+  markLogoutNoticeSeen(sessionId: string): void {
+    try {
+      globalThis.localStorage.setItem(NOTICE_SEEN_KEY_PREFIX + sessionId, '1');
+    } catch {
+      // Shown again on the next load.
+    }
+  }
+
+  isLogoutNoticeSeen(sessionId: string): boolean {
+    return this.get(NOTICE_SEEN_KEY_PREFIX + sessionId).status === 'ok';
+  }
+
   /**
    * The server confirmed that `sessionId` is revoked. The intention is removed only once no owner
    * record names that session, so removing it can never make the session restorable. Call it
@@ -469,6 +485,11 @@ export class SessionOwnerStore {
         // Judged by the read-back below.
       }
       if (this.get(key).status === 'absent') {
+        try {
+          globalThis.localStorage.removeItem(NOTICE_SEEN_KEY_PREFIX + sessionId);
+        } catch {
+          // A leftover only quiets a notice for a session that no longer exists.
+        }
         this.unpersisted.delete(sessionId);
         this.confirmed.delete(sessionId);
         return true;

@@ -28,6 +28,7 @@ import com.bakedandbrowned.common.value.PhoneNumber;
 import com.bakedandbrowned.identity.entity.RevokeReason;
 import com.bakedandbrowned.identity.entity.Role;
 import com.bakedandbrowned.identity.lock.IdentityLocks;
+import com.bakedandbrowned.identity.mfa.AdminTotpKeyRewrap;
 import com.bakedandbrowned.identity.mfa.AdminTotpVerifier;
 import com.bakedandbrowned.identity.mfa.MfaUnavailableException;
 import com.bakedandbrowned.identity.mfa.OperatorMfaAccess;
@@ -122,6 +123,15 @@ public class AdminProvisioningService {
 			COMPROMISE_RECOVERY_REFUSED = "admin.mfa_compromise_recovery_refused",
 			COMPROMISE_RECOVERY_FAILED = "admin.mfa_compromise_recovery_failed";
 
+	/**
+	 * Audit actions of the key rotation (ADR-0037, D8): who authorized it, and what it moved. Each factor
+	 * moved is recorded too ({@code admin.mfa_factor_rewrapped}).
+	 */
+	public static final String KEY_ROTATION_AUTHORIZED = "admin.mfa_key_rotation_authorized",
+			KEY_ROTATION_COMPLETED = "admin.mfa_key_rotation_completed",
+			KEY_ROTATION_REFUSED = "admin.mfa_key_rotation_refused",
+			KEY_ROTATION_FAILED = "admin.mfa_key_rotation_failed";
+
 	/** Audit reason codes for refused status changes and resets. */
 	public static final String INVALID_REASON = "INVALID_REASON", ACCOUNT_NOT_FOUND = "ACCOUNT_NOT_FOUND",
 			ALREADY_DISABLED = "ALREADY_DISABLED", ALREADY_ENABLED = "ALREADY_ENABLED",
@@ -130,10 +140,11 @@ public class AdminProvisioningService {
 			SELF_RESET = "SELF_RESET", TARGET_NOT_ADMIN = "TARGET_NOT_ADMIN", TARGET_NOT_ENROLLED = "TARGET_NOT_ENROLLED",
 			TARGET_DISABLED = "TARGET_DISABLED", FACTOR_RESET_FAILED_CODE = "FACTOR_RESET_FAILED",
 			TARGET_NOT_DISABLED = "TARGET_NOT_DISABLED", PASSWORD_REUSED = "PASSWORD_REUSED",
-			COMPROMISE_RECOVERY_FAILED_CODE = "COMPROMISE_RECOVERY_FAILED";
+			COMPROMISE_RECOVERY_FAILED_CODE = "COMPROMISE_RECOVERY_FAILED",
+			KEY_ROTATION_FAILED_CODE = "KEY_ROTATION_FAILED";
 
 	public enum Mode {
-		FIRST, ADDITIONAL, DISABLE, ENABLE, RESET, RECOVER;
+		FIRST, ADDITIONAL, DISABLE, ENABLE, RESET, RECOVER, REWRAP;
 
 		boolean changesStatus() {
 			return this == DISABLE || this == ENABLE;
@@ -145,6 +156,7 @@ public class AdminProvisioningService {
 				case DISABLE, ENABLE -> STATUS_CHANGE_REFUSED;
 				case RESET -> FACTOR_RESET_REFUSED;
 				case RECOVER -> COMPROMISE_RECOVERY_REFUSED;
+				case REWRAP -> KEY_ROTATION_REFUSED;
 			};
 		}
 
@@ -154,6 +166,7 @@ public class AdminProvisioningService {
 				case DISABLE, ENABLE -> STATUS_CHANGE_FAILED;
 				case RESET -> FACTOR_RESET_FAILED;
 				case RECOVER -> COMPROMISE_RECOVERY_FAILED;
+				case REWRAP -> KEY_ROTATION_FAILED;
 			};
 		}
 	}
@@ -220,6 +233,8 @@ public class AdminProvisioningService {
 
 	private final OperatorMfaAccess mfa;
 
+	private final AdminTotpKeyRewrap rewrap;
+
 	private final TransactionTemplate transaction;
 
 	private final TransactionTemplate separateTransaction;
@@ -229,8 +244,9 @@ public class AdminProvisioningService {
 
 	public AdminProvisioningService(UserAccountRepository users, RefreshTokenRepository refreshTokens,
 			PasswordEncoder passwordEncoder, JdbcTemplate jdbc, IdentityLocks locks, AuditLog audit,
-			AdminTotpVerifier verifier, OperatorMfaAccess mfa, PlatformTransactionManager transactionManager,
-			Clock clock) {
+			AdminTotpVerifier verifier, OperatorMfaAccess mfa, AdminTotpKeyRewrap rewrap,
+			PlatformTransactionManager transactionManager, Clock clock) {
+		this.rewrap = rewrap;
 		this.users = users;
 		this.refreshTokens = refreshTokens;
 		this.clock = clock;
@@ -554,6 +570,55 @@ public class AdminProvisioningService {
 		return new Outcome.Done<>(new StatusChange(id, revoked));
 	}
 
+	/**
+	 * Moves every stored factor to the keyring's active key (ADR-0037, D2 and D8), on behalf of an
+	 * enabled, enrolled ADMIN with a correct password and a fresh code.
+	 * <p>
+	 * The authorization and its record commit first. The factors are then moved one transaction each
+	 * ({@link AdminTotpKeyRewrap}), so a run that fails part way leaves those already moved on the new
+	 * key and the rest on their old one: every old key stays needed, and running it again finishes. No
+	 * secret, generation, state or replay counter changes, and no session ends. It is not a remedy for
+	 * an exposed key, which needs new secrets.
+	 */
+	public AdminTotpKeyRewrap.Summary rotateFactorKeys(PrivilegedOperator authorizer, String reason) {
+		Attempt attempt = new Attempt(Mode.REWRAP, null, null);
+		String why = reason == null ? "" : reason.strip();
+		UUID actor = execute(attempt, () -> {
+			if (why.length() < 3 || why.length() > 500) {
+				return invalid(attempt, new InvalidAdminInput(INVALID_REASON, "The reason must be 3-500 characters"));
+			}
+			locks.lockProvisioning();
+			Optional<UUID> found = findId(authorizer.identifier());
+			locks.lockAccounts(found.stream().toList());
+			Map<UUID, Row> rows = lockRows(found.stream().toList());
+			RuntimeException rejected = authorize(attempt, authorizer, found, rows);
+			if (rejected != null) {
+				return refuse(attempt, codeOf(rejected), rejected);
+			}
+			UUID id = authenticated(attempt);
+			audit.admin(id, KEY_ROTATION_AUTHORIZED, "USER", id, why, attempt.details("SUCCEEDED"));
+			return new Outcome.Done<>(id);
+		});
+		try {
+			AdminTotpKeyRewrap.Summary summary = rewrap.rewrapAll();
+			Map<String, Object> details = attempt.details("SUCCEEDED");
+			details.put("rewrapped", summary.rewrapped());
+			details.put("alreadyCurrent", summary.alreadyCurrent());
+			separateTransaction.executeWithoutResult(
+					status -> audit.admin(actor, KEY_ROTATION_COMPLETED, "USER", actor, why, details));
+			return summary;
+		}
+		catch (RuntimeException ex) {
+			// Not rolled back: each factor commits by itself, so say exactly what is left.
+			String detail = ex instanceof MfaUnavailableException ? ": " + ex.getMessage() : "";
+			ProvisioningFailed failed = new ProvisioningFailed("The key rotation did not finish ("
+					+ ex.getClass().getSimpleName() + detail + "). Factors already moved use the new key; others may "
+					+ "still need an old one. Keep every key in the keyring and run it again.", ex);
+			recordFailure(attempt, failed);
+			throw failed;
+		}
+	}
+
 	/** The name and password of a new ADMIN, judged before any code is: nothing is consumed by a refusal here. */
 	private <T> @Nullable Outcome<T> validateNewAdmin(Attempt attempt, String fullName, String password) {
 		if (fullName == null || fullName.isBlank() || fullName.strip().length() < 2 || fullName.strip().length() > 150) {
@@ -735,6 +800,7 @@ public class AdminProvisioningService {
 			case DISABLE, ENABLE -> "The account status change failed and was rolled back; nothing was changed (";
 			case RESET -> "The factor reset failed and was rolled back; nothing was changed (";
 			case RECOVER -> "The compromise recovery failed and was rolled back; nothing was changed (";
+			case REWRAP -> "The key rotation was not authorized and moved no factor (";
 			case FIRST, ADDITIONAL -> "Provisioning failed and was rolled back; no administrator was created (";
 		};
 		// The messages of these are written to name the problem and never a key, secret or file content.
@@ -756,13 +822,16 @@ public class AdminProvisioningService {
 			case DISABLE, ENABLE -> STATUS_CHANGE_FAILED_CODE;
 			case RESET -> FACTOR_RESET_FAILED_CODE;
 			case RECOVER -> COMPROMISE_RECOVERY_FAILED_CODE;
+			case REWRAP -> KEY_ROTATION_FAILED_CODE;
 			case FIRST, ADDITIONAL -> PROVISIONING_FAILED;
 		};
+		// A rotation that was authorized is not rolled back: its code is spent and factors may have moved.
+		boolean partial = attempt.mode == Mode.REWRAP && attempt.provisionerId != null;
 		try {
 			separateTransaction.executeWithoutResult(status -> {
 				Map<String, Object> details = attempt.details("FAILED");
-				details.put("rolledBack", true);
-				details.put("proofConsumed", false);
+				details.put("rolledBack", !partial);
+				details.put("proofConsumed", partial);
 				if (attempt.claimedProvisionerId != null) {
 					details.put("claimedProvisionerId", attempt.claimedProvisionerId.toString());
 				}
@@ -774,7 +843,10 @@ public class AdminProvisioningService {
 					auditFailure.getClass().getName());
 			ProvisioningAuditFailure failure = new ProvisioningAuditFailure(
 					"The " + attempt.mode.name().toLowerCase(Locale.ROOT) + " command ended with " + code
-							+ " and could not be recorded in audit_events; nothing was changed. Check the database before retrying.",
+							+ " and could not be recorded in audit_events; "
+							+ (partial ? "factors may already use the new key, so keep every key in the keyring. "
+									: "nothing was changed. ")
+							+ "Check the database before retrying.",
 					outcome);
 			failure.addSuppressed(auditFailure);
 			throw failure;

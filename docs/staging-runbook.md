@@ -1,6 +1,6 @@
 # Staging runbook — Baked & Browned
 
-**Status:** documentation only (2026-11-22). The repository has no deployment artifacts yet (section 2), so this runbook says what to provision, in what order, and how to prove it works. It contains no commands for tooling the repository does not have. Everything stated about the application was checked against the code and the ADRs it cites.
+**Status:** documentation (2026-11-22; proxy, database roles and backup scripts added 2026-12-16, see [deployment.md](deployment.md) and [operations.md](operations.md)). The repository has only part of the deployment artifacts (section 2), so this runbook says what to provision, in what order, and how to prove it works. It contains no commands for tooling the repository does not have. Everything stated about the application was checked against the code and the ADRs it cites.
 
 Read it with [launch-readiness.md](launch-readiness.md), which lists every setting, and [adr/0030-production-readiness-check.md](adr/0030-production-readiness-check.md), which explains why the application refuses to start on an unsafe configuration.
 
@@ -29,12 +29,13 @@ Staging is a second environment run with `SPRING_PROFILES_ACTIVE=prod`, behind a
 - `infra/docker/compose.yaml`: a **local** PostgreSQL 17.12 only, bound to `127.0.0.1`. It is not a staging database.
 - `.github/workflows/ci.yml`: build, test, lint, the spec check and `docker compose config`. It publishes nothing.
 - `backend/` builds an executable jar (`backend/target/backend-0.0.1-SNAPSHOT.jar` per the README), Java 25. `frontend/` builds static files with `npm run build`; confirm the output folder after building.
+- `infra/proxy/Caddyfile` (reverse proxy and TLS), `infra/db/roles.sql` (least-privilege roles), `infra/backup/` (backup and restore) and `infra/verify/verify-deployment.sh` (local check of all of them);
 - Health endpoints, public by design: `GET /actuator/health`, plus `/actuator/health/liveness` and `/readiness` (probes are enabled).
 
 **Does not provide (to be created before or during staging, outside this documentation-only change):**
 - a Dockerfile or image build, an image registry or publish step, a deploy workflow;
-- a reverse proxy and TLS configuration, a production compose file or runtime manifest;
-- backup and restore scripts, secret-store wiring, process supervision;
+- a production compose file or runtime manifest;
+- backup scheduling, encryption and off-host copy, secret-store wiring, process supervision;
 - a way to set up the catalogue, delivery zones and delivery slots from the web app: the admin API has `/admin/products`, `/admin/delivery-zones` and `/admin/delivery-slots`, but the admin screens in `app.routes.ts` are the dashboard, orders, payments, refunds and reconciliation, with none for products, zones or slots. **Confirm how these will be loaded** (see section 12).
 
 ## 3. Prerequisites
@@ -94,7 +95,7 @@ A refused configuration stops the application **before** it opens a database con
 
 1. **Database.** PostgreSQL 17, empty, reachable from the API host only. Confirm backups are configured before it holds anything you care about.
 2. **Secrets and volume.** Secrets in place, proof volume mounted and writable by the API process.
-3. **API.** Start with the `prod` profile and the settings in section 4. On the first start Flyway applies V1 to V19; confirm 19 successful rows in `flyway_schema_history`. Wait for `/actuator/health/readiness` to report `UP`. Read the start-up log for warnings: the cash-on-delivery-only warning is expected on staging; an ephemeral-key warning is not.
+3. **API.** Start with the `prod` profile and the settings in section 4. On the first start Flyway applies V1 to V23; confirm 23 successful rows in `flyway_schema_history`. Wait for `/actuator/health/readiness` to report `UP`. Read the start-up log for warnings: the cash-on-delivery-only warning is expected on staging; an ephemeral-key warning is not.
 4. **Proxy and web app.** Start the proxy with the static files and the `/api` route.
 5. **Provision the first admin,** only after the API is healthy and idle, with the one-off command described in the README ("Provisioning admins"): the same jar, `--spring.profiles.active=provision-admin`, passwords as secret files with mode `0400` or `0600`, removed after the run. Then provision the **second** admin with `ADMIN_PROVISION_MODE=additional`. Never type passwords inline, and do not run the command while the API is starting.
 6. **Configure the six shipped delivery zones by hand,** once per environment, with the approved values. The seeded zones are inactive and have no fee, and the catalogue loader cannot change them (it is create-only and reports them as `DRIFT`). The commands are in [the loader README, "Shipped delivery zones (configure by hand)"](../tools/catalogue-loader/README.md#shipped-delivery-zones-configure-by-hand). In order, for each zone:
@@ -121,17 +122,17 @@ Work through these in order and record the result of each (section 11). "Expect"
 | 2 | **Start-up refusal drill** (do this once, on a throwaway start): set `APP_SECURITY_ALLOWED_ORIGINS` to `http://localhost:4200` and start the API against an **empty** database | It refuses, naming the setting and not its value; the database has no tables. Then restore the setting. |
 | 3 | The same for a missing JWT key, `…SSL_WIRELESS_ENABLED=false`, and `SPRING_PROFILES_ACTIVE=prod,dev` | Each refuses before the database is touched |
 | 4 | Register a customer, sign in, open **My orders** | Works over HTTPS |
-| 5 | Browser dev tools: cookies `refresh_token` and `XSRF-TOKEN` | Both marked `Secure`; `refresh_token` is `HttpOnly`, `SameSite=Strict`, path `/api/v1/auth` |
+| 5 | Browser dev tools: cookies `bb_rt_<sessionId>` and `XSRF-TOKEN` | Both marked `Secure`; `bb_rt_…` is `HttpOnly`, `SameSite=Strict`, path `/api/v1/auth` |
 | 6 | Stay signed in for more than 15 minutes, then reload | Still signed in (refresh works through the proxy) |
 | 7 | **Two-tab logout:** sign in, open a second tab, log out in the first, make a request in the second | The second tab is signed out at its next request (it was verified on a laptop in dev; repeat here) |
 | 8 | **Real devices:** sign-in, refresh after a reload, checkout, and the return from a payment page on iPhone Safari, Mac Safari and Android Chrome (QA-01, ADR-0023) | All work; record each browser and version |
 | 9 | Restart the API | Signed-in users stay signed in (the JWT key is stable) |
 | 10 | Place an order by cash on delivery; with a manual account, upload a proof just under 5 MB | The order is created; the proof is accepted, stored on the proof volume, and appears in the volume's backup |
-| 11 | An ADMIN moves an order to delivery; the **second** ADMIN approves a test refund requested by the first | The refund is recorded; the requester cannot approve their own |
+| 11 | **BLOCKED until Angular administrator sign-in (8C) is implemented and accepted:** an ADMIN moves an order to delivery; the **second** ADMIN approves a test refund requested by the first | After 8C is deployed with the matching backend, both administrators can sign in through the web app; the refund is recorded and the requester cannot approve their own. Until then record `BLOCKED`; do not substitute operator commands or treat CI as administrator acceptance. |
 | 12 | One real SMS to an agreed number (mode `ssl-wireless`). With mode `disabled`: place a cash order instead | Delivered, not rejected (error 4003 means the IP is not allowlisted). Notices end as SENT, FAILED or EXPIRED. In disabled mode no SMS is sent, the notice ends SKIPPED, the admin order shows "Not sent: SMS is disabled" and the dashboard counts it. |
 | 13 | Rate limit by real client IP: from two different networks, exceed the login limit from one | Only that client is limited, not the other (proves forwarded headers work) |
 | 14 | Disable an account with the operator command, then try to use its session | Its access tokens are refused from the next request (ADR-0028, ADR-0032) |
-| 15 | The §4 launch-day smoke test in [launch-readiness.md](launch-readiness.md) | Passes |
+| 15 | **BLOCKED until Angular administrator sign-in (8C) is implemented and accepted:** the §4 launch-day smoke test in [launch-readiness.md](launch-readiness.md) | After 8C is deployed with the matching backend, the complete smoke test, including administrator order/refund actions, passes. Until then record `BLOCKED`; customer-only checks do not satisfy this check. |
 
 ## 9. Backup and restore drill
 
@@ -139,7 +140,7 @@ The target is the database **and** the proof volume restored together; the point
 
 1. With staging holding test orders and at least one proof file, take a backup of the database and of the proof volume at the same time.
 2. Restore both into a **separate** scratch environment (a different database and volume; never over a running staging).
-3. Start the API against the restored copy with the `prod` profile and confirm it is healthy and migrated to V19.
+3. Start the API against the restored copy with the `prod` profile and confirm it is healthy and migrated to V23.
 4. Open a restored order that has a proof, and check the file is served.
 5. Record how long the restore took, and what the defined retention is (architecture: daily backups with a tested restore).
 
@@ -149,7 +150,7 @@ Backups that have never been restored do not count.
 
 - **Start-up refusal:** read the message; it names every setting to fix. No data was touched.
 - **Late refusals:** the SMS adapter checks the address scheme and sender id length after the migrations may have run; an unreachable database fails at connection. Fix the setting and restart.
-- **Roll back the application** to the previous release: V16, V17, V18 and V19 are additive and the previous code ignores their columns and index. The previous code does not move the V18 `version` columns, so its admin edits are unprotected. Sessions created by the older release get token version 0; where an account's version is above 0 those users sign in again (fail closed).
+- **Roll back the application** only after checking compatibility with the previous release: V16–V23 add schema objects or change token/session state. The previous code may ignore the added columns and tables, but V23 has already revoked every live ADMIN refresh token as `SECURITY_CHANGE`; rolling back the application does not restore those sessions. The previous code also does not move the V18 `version` columns, so its admin edits are unprotected. Follow the session invalidation and data-restore safeguards in [operations.md](operations.md); never restore a pre-cutover backup in a way that revives revoked sessions.
 - **Roll back the web app:** keep the previous build's files and switch the proxy back to them, `index.html` included. The F7–F9 changes are web-only (no API or database change), so they roll back on their own.
 - **Roll back data:** restore from backup (section 9). A migration is never edited after it has been applied anywhere.
 - **Do not** run `docker system prune`, delete volumes, or reuse a production key or database in staging.
@@ -158,7 +159,7 @@ Backups that have never been restored do not count.
 
 Create `docs/qa/<date>-staging-verification.md` in the format of the earlier QA reports: environment, commit SHA, one row per check in section 8 with PASS, FAIL or BLOCKED, the browser and device versions, and any finding. Screenshots stay out of Git unless they are redacted. Do not record tokens, passwords, keys or full phone numbers.
 
-**Staging is done when** checks 1 to 15 pass (or each failure has an owner and a decision), the backup was restored once, and the results are recorded.
+**Staging acceptance is complete only when** every mandatory check (including administrator sign-in, authorization, security, backup and restore checks) is `PASS`, the backup was restored once, and the results are recorded. A `FAIL` or `BLOCKED` mandatory check means staging acceptance is **incomplete**; assigning an owner or recording a decision documents the issue but does not turn it into a pass or authorize production. Only a check explicitly classified as non-mandatory may be deferred by an owner decision, and that deferral must not waive a separate launch blocker. In particular, checks 11 and 15 remain `BLOCKED` until Angular administrator sign-in (8C) is implemented, deployed with the matching backend and accepted.
 
 ## 12. Open decisions and gaps
 
@@ -168,7 +169,7 @@ Create `docs/qa/<date>-staging-verification.md` in the format of the earlier QA 
    - **Decided:** no admin configuration screen is required for initial launch.
    - **Still open:** the catalogue products and delivery slots. The catalogue loader can create them (create-only, dry run by default). No decision has been recorded on who runs it, or on whether the first launch needs anything beyond it.
 3. **Deployment artifacts.** Decide whether the next step is a Dockerfile and a staging compose draft in the repository, or keeping infrastructure outside it.
-4. **Admin MFA, alerting and a checkout load test** appear under "production hardening" in `docs/architecture.md` but not in the launch checklist. Decide whether they gate launch.
+4. **Admin MFA and audit alerting are already launch gates** in [launch-readiness.md](launch-readiness.md), section 2; complete and record their staging/operational evidence rather than treating them as undecided. The checkout load test remains listed under production hardening in `docs/architecture.md`; the owner must decide whether it is a launch gate.
 5. **Shared office IP.** If staff share one public IP, the login limit (10 per 5 minutes per IP) will apply to all of them together.
 6. **The per-request session query** should be re-checked with `EXPLAIN` on the staging database once it holds realistic volume (ADR-0032, amendment).
 

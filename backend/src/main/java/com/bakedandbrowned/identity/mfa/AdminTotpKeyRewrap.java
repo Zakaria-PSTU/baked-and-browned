@@ -19,8 +19,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  * It owns its transactions, one per factor, and refuses to run inside a caller's, which would turn
  * the whole run into one transaction holding every account lock.
  * <p>
- * A primitive only: no command or endpoint runs it yet. Rewrapping does not help if a key was
- * exposed; that needs new secrets.
+ * Run only by the {@code mfa-rewrap} operator command, which authorizes it first; no endpoint
+ * reaches it. Rewrapping does not help if a key was exposed; that needs new secrets.
  */
 @Service
 public class AdminTotpKeyRewrap {
