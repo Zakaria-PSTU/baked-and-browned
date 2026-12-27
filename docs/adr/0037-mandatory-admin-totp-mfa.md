@@ -289,7 +289,7 @@ A lost device is recovered by the reset and a new enrollment. A **suspected comp
 
 ### Still required before launch
 
-Enrollment of real administrators and two verified sign-ins; the Angular flow (8C); a key-rotation command and drill; a staging drill of the suspected-compromise recovery (R1); an owner decision on a break-glass for the loss of every administrator (none exists; it needs owner approval); host clock-drift alerting; a staging drill of reset and enrollment.
+Enrollment of real administrators and two verified sign-ins; the Angular flow (8C); a key-rotation command and drill; a staging drill of the suspected-compromise recovery (R1); formal acceptance, implementation and staging rehearsal of the owner-approved ADR-0039 policy direction for loss of every administrator factor; host clock-drift alerting; a staging drill of reset and enrollment.
 
 ## Corrections R1 to checkpoint 8B.3 (focused security corrections)
 
@@ -305,7 +305,7 @@ Owner-approved (F01 to F03). D1 to D8 are unchanged; no migration, dependency, A
 - **One transaction** (D6 lock order, same as reset): ends live challenges, removes any residual factor row, replaces the password hash, increments `security_generation` and enables the account in one statement (the V22 trigger moves `token_version`), revokes every session as the new `COMPROMISE_RECOVERY` reason (an existing unconstrained column), and writes `admin.mfa_compromise_recovered` with the authenticated authorizer as actor. Refusals and failures are `admin.mfa_compromise_recovery_refused` and `_failed`, with the same outcome table as reset (a valid code followed by an expected refusal is consumed; an unexpected error rolls everything back and the code stays usable; input-level refusals, including a weak password, spend no code). No password appears in any audit row, log or exception.
 - **Controlled re-enabling of a disabled administrator without a factor.** The generic `enable` is unchanged and still refuses an ADMIN with no ACTIVE factor (`ADMIN_NOT_ENROLLED`). A recovered account is enabled with no factor: with the new password it gets 403 `MFA_ENROLLMENT_REQUIRED` and no session or challenge, with the old password 401, and as a provisioner it is refused `PROVISIONER_NOT_ENROLLED`, until `mfa-enroll-begin` and `mfa-enroll-confirm` give it a factor and a valid code opens a session.
 - **Attempt budget** is not touched by containment or recovery, as for reset.
-- Out-of-scope and unchanged: no break-glass for the loss of every administrator, no key rotation, no self-recovery, no web route.
+- Out-of-scope and unchanged: no executable or rehearsed break-glass procedure for the loss of every administrator factor yet exists; the owner-approved policy direction is documented in proposed ADR-0039, whose formal acceptance, implementation and staging rehearsal remain pending. No key rotation, no self-recovery and no web route are introduced by this correction.
 
 ## Key rotation command (2026-12-16, pending owner review)
 
