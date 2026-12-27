@@ -147,7 +147,7 @@ ADMIN_FULL_NAME='Store Admin' ADMIN_PHONE='+8801XXXXXXXXX' ADMIN_EMAIL='admin@ex
 ```
 
 **Privileged commands need the authorizer's password and a fresh one-time code** (ADR-0037, D7, from
-checkpoint 8B.3). `additional`, `disable`, `enable`, `mfa-reset` and `mfa-rewrap` run only when an **enabled ADMIN with an
+checkpoint 8B.3). `additional`, `disable`, `enable`, `mfa-reset`, `mfa-recover-compromised` and `mfa-rewrap` run only when an **enabled ADMIN with an
 active TOTP factor** supplies its password **and** the current six-digit code of its authenticator. The code is
 read from a protected file named in `PROVISIONER_TOTP_CODE_FILE`, and from nowhere else: not an argument, not
 `-D`, not `spring.application.json`, not a config file, not the process environment (`PROVISIONER_TOTP_CODE` is
